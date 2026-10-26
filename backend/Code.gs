@@ -451,6 +451,7 @@ function promoteClass(data, identity) {
 function setStatus(data, identity) {
   const status = String(data.status || '');
   if (!['Passed Out', 'Left School', 'Active'].includes(status)) throw new Error('Choose Passed Out, Left School or Active.');
+  if (status === 'Left School' && !String(data.reason || '').trim()) throw new Error('Enter a reason for leaving school.');
   const sheet = sheetFor('Students');
   const found = findByKey(sheet, 1, String(data.studentId || ''));
   if (!found) throw new Error('Student not found.');
