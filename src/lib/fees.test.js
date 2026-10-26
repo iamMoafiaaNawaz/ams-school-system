@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { assignMissingFamilyIds, parseWorkbook } from '../data/adapter.js'
+import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, getPaymentStatus } from './fees.js'
+
+describe('school fee calculations', () => {
+  it('applies 50% tuition discount only to the third sibling by admission order', () => {
+    const students = ['3', '1', '2'].map((regNo) => ({ regNo, familyId: 'F1', class: 'One', admissionDate: regNo }))
+    const bills = calculateFamilyBills(students, { month: 'May', feeRates: { One: 1500 } })
+    expect(bills.get('3').tuition).toBe(1500)
+    expect(bills.get('3').siblingDiscount).toBe(750)
+    expect(bills.get('3').totalPayable).toBe(750)
+  })
+
+  it('waives all fees for no-fee students', () => {
+    const bill = calculateStudentBill({ class: 'One', exemptionStatus: 'No Fee (Orphan)' }, { month: 'October', previousRemaining: 300 })
+    expect(bill.totalPayable).toBe(0)
+    expect(bill.paymentStatus).toBe('No Fee')
+  })
+
+  it('carries previous remaining into arrears', () => {
+    expect(calculateStudentBill({ class: 'One' }, { month: 'May', feeRates: { One: 1500 }, previousRemaining: 250 }).totalPayable).toBe(1750)
+  })
+
+  it('applies paper fund only in configured months', () => {
+    const student = { class: 'One' }
+    expect(calculateStudentBill(student, { month: 'October' }).paperFund).toBe(500)
+    expect(calculateStudentBill(student, { month: 'May' }).paperFund).toBe(0)
+  })
+
+  it('calculates Paid, Partial, and Unpaid balances', () => {
+    expect(getPaymentStatus(100, 100).paymentStatus).toBe('Paid')
+    expect(getPaymentStatus(100, 30)).toMatchObject({ paymentStatus: 'Partial', remaining: 70 })
+    expect(getPaymentStatus(100, 0).paymentStatus).toBe('Unpaid')
+  })
+
+  it('ranks ties as 1, 2, 2, 4 and computes grade and average', () => {
+    const results = [
+      { id: 'a', marks: [{ written: 90, oral: 10 }] },
+      { id: 'b', marks: [{ written: 80, oral: 10 }] },
+      { id: 'c', marks: [{ written: 80, oral: 10 }] },
+      { id: 'd', marks: [{ written: 70, oral: 10 }] },
+    ]
+    expect(calculateClassResults(results).map((result) => result.position)).toEqual([1, 2, 2, 4])
+    expect(calculateGrade(92)).toBe('A+')
+    expect(calculateClassResults(results)[0].classAverage).toBe(60)
+  })
+
+  it('loads all students, fee bills, exemption statuses, and results from the supplied workbook', () => {
+    const workbook = readFileSync(new URL('../../public/AMS_Dummy_Data.xlsx', import.meta.url))
+    const data = parseWorkbook(workbook)
+    expect(data.errors).toEqual([])
+    expect(data.students).toHaveLength(30)
+    expect(data.bills).toHaveLength(30)
+    expect(data.marks).toHaveLength(180)
+    expect(data.bills.reduce((total, bill) => total + bill.received, 0)).toBe(7100)
+    expect(data.bills.filter((bill) => bill.received > 0).map((bill) => bill.received)).toEqual([2600, 2500, 2000])
+    expect(data.payments.reduce((total, payment) => total + payment.amount, 0)).toBe(7100)
+    expect(data.students.filter((student) => student.exemptionStatus)).toHaveLength(2)
+    expect(data.bills.filter((bill) => bill.siblingDiscountApplied)).toHaveLength(2)
+    expect(data.bills.filter((bill) => bill.noFee).every((bill) => bill.totalPayable === 0)).toBe(true)
+    const fixed = assignMissingFamilyIds(data)
+    expect(fixed.errors).toEqual([])
+    expect(fixed.students.every((student) => student.familyId)).toBe(true)
+  })
+})

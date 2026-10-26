@@ -1,0 +1,12 @@
+{
+  "name": "AMS Model School",
+  "short_name": "AMS School",
+  "description": "AMS Model School management system",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    { "src": "/ams_logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

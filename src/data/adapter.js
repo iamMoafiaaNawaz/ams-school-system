@@ -1,0 +1,478 @@
+import * as XLSX from 'xlsx'
+import { DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
+
+const STORAGE_KEY = 'ams-school-data-v3'
+const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
+const environment = import.meta.env || {}
+
+const initialState = () => ({
+  students: [],
+  bills: [],
+  marks: [],
+  payments: [],
+  history: [],
+  settings: structuredClone(DEFAULT_SETTINGS),
+  initialized: false,
+})
+
+const numeric = (value) => {
+  const parsed = Number(String(value ?? '').replace(/[,%\s]/g, ''))
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function normalizeStudent(row, index) {
+  const student = Object.fromEntries(Object.entries(row).map(([key, value]) => [
+    key.toLowerCase().replace(/[^a-z0-9]/g, ''),
+    value,
+  ]))
+  const regNo = String(student.regno || student.registrationno || student.studentid || index + 1)
+  return {
+    id: regNo,
+    regNo,
+    name: student.name || `Student ${regNo}`,
+    sex: student.sex || 'Male',
+    fatherName: student.fathersname || student.fathername || '',
+    familyId: student.familyid || '',
+    className: student.class || student.classname || '',
+    classId: student.classid || '',
+    rollNo: student.rollno || '',
+    status: /left|passed/i.test(String(student.status || '')) ? student.status : 'Active',
+    exemptionStatus: student.exemptionstatus || (/no fee|orphan|staff child/i.test(String(student.status || '')) ? student.status : ''),
+    discountPercent: numeric(student.discount ?? student.discountpercent),
+    admissionDate: student.admissiondate || '',
+    classFee: numeric(student.classfee ?? student.tuition),
+    discountedFee: numeric(student.discountedfee ?? student.discountedtuition ?? student.classfee),
+    paperFund: numeric(student.paperfund),
+    other: numeric(student.other),
+    photoLink: student.photolink || '',
+  }
+}
+
+export function parseWorkbook(buffer) {
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
+  const output = { students: [], bills: [], marks: [], settings: structuredClone(DEFAULT_SETTINGS), errors: [] }
+  const feeSheetName = workbook.SheetNames.find((name) => /fee entry/i.test(name))
+  const feeSheet = feeSheetName && workbook.Sheets[feeSheetName]
+  if (feeSheet) {
+    const rows = XLSX.utils.sheet_to_json(feeSheet, { defval: '', raw: false })
+    output.students = rows
+      .filter((row) => row.Name || row['Reg. No.'])
+      .map(normalizeStudent)
+    const regIds = new Set()
+    const duplicateIds = new Set()
+    output.students.forEach((student) => {
+      if (regIds.has(student.regNo)) duplicateIds.add(student.regNo)
+      regIds.add(student.regNo)
+    })
+    output.students.forEach((student, index) => {
+      if (!student.name || !student.regNo) output.errors.push({ row: index + 2, message: 'Student name and Reg. No. are required.' })
+      if (!student.familyId) output.errors.push({ row: index + 2, message: 'Family ID is missing.' })
+    })
+    for (const regNo of duplicateIds) output.errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
+  } else {
+    output.errors.push({ row: 1, message: 'No “Fee Entry” sheet was found. Check that this is the school workbook.' })
+  }
+
+  const ratesSheet = workbook.Sheets[workbook.SheetNames.find((name) => /fee structure/i.test(name))]
+  if (ratesSheet) {
+    const rows = XLSX.utils.sheet_to_json(ratesSheet, { defval: '', raw: false })
+    for (const row of rows) {
+      const values = Object.entries(row).map(([key, value]) => [key.toLowerCase(), value])
+      const className = values.find(([key]) => key === 'class')?.[1]
+      const rate = values.find(([key]) => /base tuition fee/.test(key))?.[1]
+      if (className && Number.isFinite(numeric(rate))) output.settings.feeRates[className] = numeric(rate)
+    }
+  }
+  const feeEntryRows = feeSheet ? XLSX.utils.sheet_to_json(feeSheet, { defval: '', raw: false }) : []
+  const billingByRegNo = new Map(feeEntryRows.map((row) => {
+    const data = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), value]))
+    return [String(data.regno), data]
+  }))
+  const registerName = workbook.SheetNames.find((name) => /fee register/i.test(name))
+  const registerRows = registerName ? XLSX.utils.sheet_to_json(workbook.Sheets[registerName], { header: 1, defval: '' }) : []
+  const registerByRegNo = new Map()
+  const familyPayments = new Map()
+  for (const row of registerRows.slice(3)) {
+    const studentLine = String(row[0] || '')
+    if (studentLine.startsWith('*')) {
+      const familyId = studentLine.match(/\[(F\d+)\]/i)?.[1]
+      if (familyId) familyPayments.set(familyId, { received: numeric(row[4]), date: row[5] || '' })
+      continue
+    }
+    const match = studentLine.match(/\[(\d+)\]\s*$/)
+    if (match) registerByRegNo.set(match[1], { fee: numeric(row[1]), arrears: numeric(row[2]), total: numeric(row[3]), received: numeric(row[4]), date: row[5] || '' })
+  }
+  for (const student of output.students) {
+    const familyPayment = familyPayments.get(student.familyId)
+    if (!familyPayment?.received) continue
+    const siblings = output.students
+      .filter((sibling) => sibling.familyId === student.familyId)
+      .sort((a, b) => a.regNo.localeCompare(b.regNo, undefined, { numeric: true }))
+    if (siblings[0]?.id !== student.id) continue
+    let remainingPayment = familyPayment.received
+    for (const sibling of siblings) {
+      const childBill = registerByRegNo.get(sibling.regNo)
+      if (!childBill) continue
+      const allocation = Math.min(remainingPayment, Math.max(0, childBill.total - childBill.received))
+      childBill.received += allocation
+      childBill.date = familyPayment.date
+      remainingPayment -= allocation
+      if (remainingPayment <= 0) break
+    }
+  }
+  output.payments = output.students.flatMap((student) => {
+    const payment = registerByRegNo.get(student.regNo)
+    if (!payment?.received) return []
+    const date = /^\d{1,2}\s+[a-z]{3,}/i.test(String(payment.date))
+      ? new Date(`${payment.date} 2026`).toISOString().slice(0, 10)
+      : payment.date
+    return [{
+      id: `${student.id}-October-2026-imported-payment`,
+      studentId: student.id,
+      familyId: student.familyId,
+      month: 'October 2026',
+      amount: payment.received,
+      date,
+    }]
+  })
+  const resultName = workbook.SheetNames.find((name) => /result gazette/i.test(name))
+  const resultRows = resultName ? XLSX.utils.sheet_to_json(workbook.Sheets[resultName], { defval: '', raw: false }) : []
+  output.marks = resultRows.flatMap((row) => {
+    const data = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), value]))
+    const id = String(data.regno || '')
+    const student = output.students.find((item) => item.regNo === id)
+    if (!student) return []
+    const subjects = [
+      ['English', 'englishw100', 'englisho50'], ['Mathematics', 'mathw100', 'matho50'],
+      ['Urdu', 'urduw100', 'urduo50'], ['Islamic Studies', 'islamicstudiesw100', 'islamicstudieso50'],
+      ['Science', 'sciencew100', 'scienceo50'], ['Social Studies', 'socialstudiesw100', 'socialstudieso50'],
+    ]
+    return subjects.map(([subject, writtenKey, oralKey]) => ({
+      id: `${id}-Final-${subject}`,
+      studentId: id,
+      className: student.className,
+      term: 'Final',
+      subject,
+      written: Number(data[writtenKey] || 0),
+      oral: Number(data[oralKey] || 0),
+      maxWritten: 100,
+      maxOral: 50,
+    }))
+  })
+  output.settings.subjects = ['English', 'Mathematics', 'Urdu', 'Islamic Studies', 'Science', 'Social Studies']
+  const resultsByRegNo = new Map(resultRows.map((row) => {
+    const data = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), value]))
+    return [String(data.regno), data]
+  }))
+  const orderedByFamily = new Map()
+  for (const student of output.students) {
+    if (!orderedByFamily.has(student.familyId)) orderedByFamily.set(student.familyId, [])
+    orderedByFamily.get(student.familyId).push(student)
+  }
+  for (const family of orderedByFamily.values()) family.sort((a, b) => a.regNo.localeCompare(b.regNo, undefined, { numeric: true }))
+  output.bills = output.students.map((student) => {
+    const family = orderedByFamily.get(student.familyId) || []
+    const siblingDiscountApplied = family.indexOf(student) === 2
+    const row = billingByRegNo.get(student.regNo) || {}
+    const previous = registerByRegNo.get(student.regNo) || {}
+    const result = resultsByRegNo.get(student.regNo)
+    const noFee = /no fee|orphan|staff child/i.test(student.exemptionStatus)
+    const tuition = numeric(row.classfee || student.classFee)
+    const siblingDiscount = siblingDiscountApplied ? Math.round(tuition * 0.5) : Math.round(tuition * numeric(row.discount) / 100)
+    const feeTotal = numeric(row.finalfee)
+    const totalPayable = previous.total || feeTotal
+    const received = Math.min(totalPayable, previous.received || 0)
+    return {
+      id: `${student.id}-October-2026`,
+      studentId: student.id,
+      month: 'October 2026',
+      tuition,
+      siblingDiscount,
+      siblingDiscountApplied,
+      paperFund: numeric(row.paperfund),
+      examFee: 0,
+      other: numeric(row.other),
+      arrears: previous.arrears || 0,
+      totalPayable,
+      received,
+      remaining: Math.max(0, totalPayable - received),
+      paymentStatus: noFee ? 'No Fee' : received === totalPayable ? 'Paid' : received ? 'Partial' : 'Unpaid',
+      noFee,
+      importedMarksTotal: result?.total || 0,
+      importedMarksPercentage: result?.percentage || 0,
+      importedMarksGrade: result?.grade || '',
+      importedMarksPosition: result?.classposition || 0,
+      paymentDate: previous.date || '',
+    }
+  })
+  return output
+}
+
+export function assignMissingFamilyIds(data) {
+  let nextNumber = data.students.reduce((largest, student) => Math.max(largest, Number(String(student.familyId || '').replace(/\D/g, '')) || 0), 0)
+  const knownFamilies = new Map()
+  for (const student of data.students) {
+    const father = String(student.fatherName || '').trim().toLowerCase()
+    if (father && student.familyId && !knownFamilies.has(father)) knownFamilies.set(father, student.familyId)
+  }
+  const students = data.students.map((student) => {
+    if (student.familyId) return student
+    const father = String(student.fatherName || '').trim().toLowerCase()
+    if (!father) return student
+    let familyId = knownFamilies.get(father)
+    if (!familyId) {
+      nextNumber += 1
+      familyId = `F${String(nextNumber).padStart(4, '0')}`
+      knownFamilies.set(father, familyId)
+    }
+    return { ...student, familyId }
+  })
+  return {
+    ...data,
+    students,
+    errors: data.errors.filter((error) => error.message !== 'Family ID is missing.'),
+  }
+}
+
+export class LocalAdapter {
+  constructor() {
+    this.memory = null
+  }
+
+  async initialize() {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (stored) {
+      this.memory = { ...initialState(), ...JSON.parse(stored), settings: { ...DEFAULT_SETTINGS, ...JSON.parse(stored).settings } }
+      return this.memory
+    }
+    this.memory = initialState()
+    try {
+      const response = await fetch(SAMPLE_PATH)
+      if (response.ok) {
+        const imported = parseWorkbook(await response.arrayBuffer())
+        this.memory = { ...this.memory, ...imported, initialized: true }
+      }
+    } catch (error) {
+      console.warn('Sample workbook could not be loaded. You can import it from Excel Import.', error)
+    }
+    await this.persist()
+    return this.memory
+  }
+
+  async persist() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(this.memory))
+    return this.memory
+  }
+
+  async getState() {
+    if (!this.memory) await this.initialize()
+    return structuredClone(this.memory)
+  }
+
+  async save(collection, record, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const rows = this.memory[collection]
+    if (!Array.isArray(rows)) throw new Error(`Unknown school data collection: ${collection}`)
+    const id = String(record.id || record.regNo || record.studentId || record.ledgerId || crypto.randomUUID())
+    const index = rows.findIndex((item) => String(item.id || item.regNo || item.studentId || item.ledgerId) === id)
+    const oldValue = index < 0 ? null : rows[index]
+    const next = { ...record, id, updatedAt: new Date().toISOString() }
+    if (index < 0) rows.push(next)
+    else rows[index] = next
+    this.recordHistory({ user, action: index < 0 ? 'Created' : 'Updated', record: `${collection}/${id}`, oldValue, newValue: next })
+    await this.persist()
+    return next
+  }
+
+  async setReceived(bill, amount, date, user = 'Admin') {
+    const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
+    const received = Number(amount)
+    if (!Number.isFinite(received) || received < 0) throw new Error('Enter an amount of zero or more.')
+    if (received > Number(currentBill.totalPayable || 0)) throw new Error('Received cannot be greater than the bill total.')
+    if (received < Number(currentBill.received || 0)) throw new Error('Received amounts cannot be reduced here. Contact the Owner to correct a payment.')
+    const next = { ...currentBill, ...getPaymentStatus(currentBill.totalPayable, received), paymentDate: date || currentBill.paymentDate || '' }
+    await this.save('bills', next, user)
+    const difference = received - Number(currentBill.received || 0)
+    if (difference > 0) {
+      await this.save('payments', {
+        id: crypto.randomUUID(),
+        studentId: currentBill.studentId,
+        month: currentBill.month,
+        amount: difference,
+        date: date || new Date().toISOString().slice(0, 10),
+        receiptNo: currentBill.receiptNo || '',
+      }, user)
+    }
+    return next
+  }
+
+  async removeStudent(id, user = 'Owner') {
+    const index = this.memory.students.findIndex((student) => student.id === String(id))
+    if (index < 0) throw new Error('That student could not be found.')
+    const [student] = this.memory.students.splice(index, 1)
+    this.recordHistory({ user, action: 'Deleted', record: `students/${id}`, oldValue: student, newValue: null })
+    await this.persist()
+    return student
+  }
+
+  recordHistory(entry) {
+    this.memory.history.push({ id: crypto.randomUUID(), time: new Date().toISOString(), ...entry })
+  }
+
+  async importData(data) {
+    if (!this.memory) await this.initialize()
+    const duplicates = new Set()
+    const seen = new Set()
+    for (const student of data.students || []) {
+      if (seen.has(student.regNo)) duplicates.add(student.regNo)
+      seen.add(student.regNo)
+    }
+    if (duplicates.size) throw new Error(`Duplicate Reg. No. values: ${[...duplicates].join(', ')}. Fix the Excel file before importing.`)
+    this.memory.students = data.students || []
+    this.memory.bills = data.bills || []
+    this.memory.marks = data.marks || []
+    this.memory.payments = data.payments || []
+    this.memory.settings = { ...this.memory.settings, ...data.settings }
+    this.memory.initialized = true
+    this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${this.memory.students.length} students`, oldValue: null, newValue: null })
+    await this.persist()
+    return this.getState()
+  }
+
+  async updateSettings(settings, user = 'Owner') {
+    const oldValue = this.memory.settings
+    this.memory.settings = { ...this.memory.settings, ...settings }
+    this.recordHistory({ user, action: 'Updated settings', record: 'Settings', oldValue, newValue: this.memory.settings })
+    await this.persist()
+    return structuredClone(this.memory.settings)
+  }
+}
+
+export class SheetsAdapter extends LocalAdapter {
+  constructor(url) {
+    super()
+    this.url = url
+    window.addEventListener('online', () => this.syncQueue())
+  }
+
+  async request(action, data = {}, token = '') {
+    if (!this.url) throw new Error('Set VITE_APPS_SCRIPT_URL to your deployed Google Apps Script URL before using Sheets mode.')
+    const response = await fetch(this.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, data, token }),
+      credentials: 'omit',
+      redirect: 'follow',
+    })
+    if (!response.ok) throw new Error(`Google Sheets request failed (${response.status}). Check your Apps Script deployment URL.`)
+    const result = await response.json()
+    if (!result.ok) throw new Error(result.error || 'The Google Sheets request was not successful.')
+    return result.data
+  }
+
+  async login(name, password, role) {
+    const user = await this.request('login', { name, password, role })
+    localStorage.setItem('ams-sheets-token', user.token)
+    localStorage.setItem('ams-sheets-user', JSON.stringify(user))
+    return user
+  }
+
+  async initialize() {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    this.memory = stored ? { ...initialState(), ...JSON.parse(stored) } : initialState()
+    return this.memory
+  }
+
+  async getState() {
+    try {
+      const result = await this.request('getAllData', {}, localStorage.getItem('ams-sheets-token') || '')
+      this.memory = { ...initialState(), ...result }
+      await this.persist()
+    } catch (error) {
+      if (navigator.onLine) throw error
+      if (!localStorage.getItem(STORAGE_KEY)) throw new Error('School records are not available offline on this device yet. Connect to the internet and sign in first.')
+    }
+    return structuredClone(this.memory)
+  }
+
+  async save(collection, record, user = 'Admin') {
+    const action = collection === 'payments' ? 'recordPayment' : 'saveRecord'
+    const data = collection === 'payments'
+      ? { studentId: record.studentId, month: record.month, amount: record.amount, date: record.date, familyId: record.familyId }
+      : { collection, record, user }
+    if (!navigator.onLine) {
+      this.enqueue(action, data)
+      return super.save(collection, record, user)
+    }
+    return this.request(action, data, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async setReceived(bill, amount, date) {
+    const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
+    const received = Number(amount)
+    if (!Number.isFinite(received) || received < Number(currentBill.received || 0)) throw new Error('Received amounts cannot be reduced here. Contact the Owner to correct a payment.')
+    if (received > Number(currentBill.totalPayable || 0)) throw new Error('Received cannot be greater than the bill total.')
+    const difference = received - Number(currentBill.received || 0)
+    if (!difference) return bill
+    const request = { studentId: currentBill.studentId, month: currentBill.month, amount: difference, date, familyId: currentBill.familyId }
+    if (navigator.onLine) return this.request('recordPayment', request, localStorage.getItem('ams-sheets-token') || '')
+    const next = { ...currentBill, ...getPaymentStatus(currentBill.totalPayable, received), paymentDate: date || currentBill.paymentDate || '' }
+    this.enqueue('recordPayment', request)
+    const index = this.memory.bills.findIndex((entry) => String(entry.id) === String(currentBill.id))
+    if (index >= 0) this.memory.bills[index] = next
+    else this.memory.bills.push(next)
+    this.memory.payments.push({ id: crypto.randomUUID(), studentId: currentBill.studentId, month: currentBill.month, amount: difference, date: date || new Date().toISOString().slice(0, 10) })
+    this.recordHistory({ user: 'Admin', action: 'Queued payment', record: `bills/${currentBill.id}`, oldValue: currentBill, newValue: next })
+    await this.persist()
+    return next
+  }
+
+  async updateSettings(settings, user = 'Owner') {
+    if (!navigator.onLine) {
+      this.memory.settings = { ...this.memory.settings, ...settings }
+      this.enqueue('saveSettings', { settings, user })
+      await this.persist()
+      return this.memory.settings
+    }
+    return this.request('saveSettings', { settings, user }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async importData(data) {
+    if (!navigator.onLine) {
+      await super.importData(data)
+      this.enqueue('importData', { ...data, user: 'Owner' })
+      return this.getState()
+    }
+    return this.request('importData', { ...data, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  enqueue(action, data) {
+    const queue = JSON.parse(localStorage.getItem('ams-pending-writes') || '[]')
+    queue.push({ id: crypto.randomUUID(), action, data, queuedAt: new Date().toISOString() })
+    localStorage.setItem('ams-pending-writes', JSON.stringify(queue))
+    window.dispatchEvent(new CustomEvent('ams-queue-change', { detail: { count: queue.length } }))
+  }
+
+  async syncQueue() {
+    if (!navigator.onLine) return
+    const queue = JSON.parse(localStorage.getItem('ams-pending-writes') || '[]')
+    const token = localStorage.getItem('ams-sheets-token') || ''
+    while (queue.length) {
+      const item = queue[0]
+      try {
+        await this.request(item.action, item.data, token)
+        queue.shift()
+        localStorage.setItem('ams-pending-writes', JSON.stringify(queue))
+        window.dispatchEvent(new CustomEvent('ams-queue-change', { detail: { count: queue.length } }))
+      } catch (error) {
+        window.dispatchEvent(new CustomEvent('ams-sync-error', { detail: error.message }))
+        break
+      }
+    }
+    if (queue.length === 0) await this.getState()
+  }
+}
+
+export const dataAdapter = environment.VITE_DATA_MODE === 'sheets'
+  ? new SheetsAdapter(environment.VITE_APPS_SCRIPT_URL)
+  : new LocalAdapter()
