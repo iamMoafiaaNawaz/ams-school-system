@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import * as XLSX from 'xlsx'
 import {
   Activity, ArrowDownToLine, BarChart3, BookOpen, CheckCircle2, ChevronDown, ChevronRight,
@@ -58,6 +58,7 @@ function App() {
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
+  const [editingStudent, setEditingStudent] = useState(null)
 
   useEffect(() => {
     dataAdapter.initialize().then(setState).catch((error) => flash(error.message, 'error'))
@@ -77,7 +78,11 @@ function App() {
     }
   }, [])
 
-  const refresh = async () => setState(await dataAdapter.getState())
+  const refresh = async () => {
+    const next = await dataAdapter.getState()
+    setState(next)
+    return next
+  }
   const activeStudents = state?.students?.filter((student) => (student.status || 'Active') === 'Active') || []
   const classes = useMemo(() => ['All Classes', ...new Set(activeStudents.map((student) => student.className).filter(Boolean))], [activeStudents])
   const visibleStudents = activeStudents.filter((student) => {
@@ -111,11 +116,11 @@ function App() {
   const receivedTotal = visibleStudents.reduce((sum, student) => sum + Number(billFor(student).received || 0), 0)
   const waived = visibleStudents.filter((student) => billFor(student).noFee).length
 
-  const flash = (message, type = 'success') => {
+  const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
     setToasts((current) => [...current, { id, message, type }])
-  }
-  const dismissToast = (id) => setToasts((current) => current.filter((toast) => toast.id !== id))
+  }, [])
+  const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
   const save = async (collection, record) => {
     try {
       await dataAdapter.save(collection, record, username)
@@ -154,6 +159,58 @@ function App() {
     } catch (error) {
       flash(`Could not add student: ${error.message}`, 'error')
       return false
+    }
+  }
+
+  const editStudent = async (form) => {
+    try {
+      await dataAdapter.saveStudent({ ...editingStudent, ...form, id: editingStudent.id }, username, 'update')
+      const next = await refresh()
+      setSelectedStudent(next.students.find((student) => String(student.id) === String(editingStudent.id)) || null)
+      setEditingStudent(null)
+      flash('Student details updated successfully.')
+      return true
+    } catch (error) {
+      flash(`Could not update student: ${error.message}`, 'error')
+      return false
+    }
+  }
+
+  const changeStudentStatus = async (student, status) => {
+    let reason = ''
+    if (status === 'Left School') {
+      const answer = window.prompt(`Why is ${student.name} leaving the school?`)
+      if (answer === null) return
+      reason = answer
+      if (!reason.trim()) {
+        flash('Enter a reason before marking this student as Left School.', 'error')
+        return
+      }
+    }
+    const message = status === 'Left School'
+      ? `Mark ${student.name} as Left School? The date and reason will be saved and their fee/result history will remain.`
+      : `Mark ${student.name} as ${status}? Their fee and result history will remain.`
+    if (!window.confirm(message)) return
+    try {
+      await dataAdapter.setStudentStatus(student.id, status, reason, username, role)
+      await refresh()
+      setPage('Students')
+      flash(`${student.name} marked as ${status}.`)
+    } catch (error) {
+      flash(`Could not update student status: ${error.message}`, 'error')
+    }
+  }
+
+  const deleteStudent = async (student) => {
+    if (!window.confirm(`Permanently delete ${student.name} (Reg. No. ${student.regNo})? The student record will be removed; existing fee, payment and marks history will be retained.`)) return
+    try {
+      await dataAdapter.removeStudent(student.id, username, role)
+      await refresh()
+      setSelectedStudent(null)
+      setPage('Students')
+      flash(`${student.name} was deleted.`)
+    } catch (error) {
+      flash(`Could not delete student: ${error.message}`, 'error')
     }
   }
 
@@ -250,16 +307,20 @@ function App() {
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { setPage(label); setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
-        <main className="page-content">
+        <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <div className="page-heading"><div><div className="eyebrow">AMS MODEL SCHOOL <span>/</span> SCHOOL OFFICE</div><h1>{page === 'Student Profile' && selectedStudent ? selectedStudent.name : page}</h1><p>{PAGE_DESCRIPTIONS[page] || PAGE_DESCRIPTIONS.Dashboard}</p></div>
             {page === 'Students' && <button className="primary-button" onClick={() => setShowAdmission(true)}><Plus size={18} />Add student</button>}
             {page === 'Students' && <button className="secondary-button" onClick={() => setPage('Excel Import')}><Upload size={18} />Import Excel</button>}
             {page === 'Results' && <button className="secondary-button" onClick={() => setPage('Settings')}>Manage class subjects</button>}
+            {page === 'Student Profile' && selectedStudent && <button className="secondary-button" onClick={() => setEditingStudent(selectedStudent)}>Edit student</button>}
+            {page === 'Student Profile' && selectedStudent && <button className="secondary-button" onClick={() => changeStudentStatus(selectedStudent, selectedStudent.status === 'Passed Out' ? 'Active' : 'Passed Out')}>{selectedStudent.status === 'Passed Out' ? 'Return to active' : 'Mark Passed Out'}</button>}
+            {page === 'Student Profile' && selectedStudent && <button className="secondary-button" onClick={() => changeStudentStatus(selectedStudent, 'Left School')}>Mark Left School</button>}
+            {page === 'Student Profile' && selectedStudent && role === 'Owner' && <button className="danger-button" onClick={() => deleteStudent(selectedStudent)}>Delete student</button>}
           </div>
           {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} />}
           {page === 'Students' && <StudentsPage students={visibleStudents} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} />}
           {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} onBack={() => setPage('Students')} />}
-          {page === 'Fee Register' && <FeeRegister students={visibleStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
+          {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
           {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSave={save} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} />}
           {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} />}
@@ -271,6 +332,7 @@ function App() {
         </main>
       </div>
       {showAdmission && <AdmissionModal students={activeStudents} onClose={() => setShowAdmission(false)} onSubmit={addStudent} />}
+      {editingStudent && <AdmissionModal key={editingStudent.id} students={activeStudents} initialStudent={editingStudent} title="Edit student" submitLabel="Save changes" onClose={() => setEditingStudent(null)} onSubmit={editStudent} />}
       {preview && <PrintPreview preview={preview} students={activeStudents} state={state} month={month} onClose={() => setPreview(null)} />}
       <nav className="mobile-tabs">{[['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign], ['Bills & Print', Printer]].map(([label, Icon]) => <button key={label} className={tab === label ? 'selected' : ''} onClick={() => { setTab(label); setPage(label) }}><Icon size={19} /><span>{label === 'Fee Register' ? 'Fees' : label.split(' ')[0]}</span></button>)}</nav>
     </div>
@@ -336,8 +398,10 @@ function StudentsPage({ students, classes, classFilter, setClassFilter, onProfil
   return <section className="panel grid-panel"><div className="grid-toolbar"><div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((name) => <option key={name}>{name}</option>)}</select></div><span className="result-count">{students.length} students</span><button className="secondary-button compact-button" onClick={() => onNavigate('Excel Import')}><Upload size={16} />Import Excel</button></div>{students.length ? <div className="table-wrap"><table className="data-table"><thead><tr>{[['name', 'Student name'], ['regNo', 'Reg. No.'], ['fatherName', 'Father / family'], ['className', 'Class'], ['familyId', 'Family ID']].map(([key, title]) => <th key={key} onClick={() => setSort(key)}>{title} <ChevronDown size={13} /></th>)}<th>Status</th></tr></thead><tbody>{sorted.map((student) => <tr key={student.id} onDoubleClick={() => onProfile(student)}><td><button className="student-name-link" onClick={() => onProfile(student)}><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span>{student.name}<small>Reg. No. {student.regNo}</small></span></button></td><td className="mono-cell">{student.regNo}</td><td>{student.fatherName || '—'}</td><td><span className="class-tag">{student.className || '—'}</span></td><td className="mono-cell">{student.familyId || '—'}</td><td><span className="status-chip status-paid">Active</span></td></tr>)}</tbody></table></div> : <EmptyState title="No students found" message="Try a different search, or add your first student." action="Add student" onClick={() => onNavigate('Add Student')} />}</section>
 }
 
-function AdmissionModal({ students, onClose, onSubmit }) {
-  const [form, setForm] = useState({ name: '', regNo: '', sex: 'Male', fatherName: '', className: 'Nursery', rollNo: '', exemptionStatus: '', discountPercent: 0 })
+function AdmissionModal({ students, onClose, onSubmit, initialStudent = null, title = 'New admission', submitLabel = 'Add student' }) {
+  const [form, setForm] = useState(() => initialStudent
+    ? { ...initialStudent, discountPercent: Number(initialStudent.discountPercent || 0) }
+    : { name: '', regNo: '', sex: 'Male', fatherName: '', className: 'Nursery', rollNo: '', exemptionStatus: '', discountPercent: 0 })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const update = (event) => {
@@ -350,14 +414,15 @@ function AdmissionModal({ students, onClose, onSubmit }) {
     setError('')
     setSaving(true)
     try {
-      await onSubmit(form)
+      const saved = await onSubmit(form)
+      if (saved === false) setError('The record was not saved. Review the error notification and try again.')
     } catch (submitError) {
       setError(submitError.message || 'The student could not be saved. Please try again.')
     } finally {
       setSaving(false)
     }
   }
-  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>New admission</h2><p>Enter the student details to add them to your register.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<input min="0" max="100" type="number" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : 'Add student'}</button></div></form></section></div>
+  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>{title}</h2><p>{initialStudent ? 'Update student details. The registration number cannot be changed.' : 'Enter the student details to add them to your register.'}</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} disabled={Boolean(initialStudent)} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus || ''} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<input min="0" max="100" type="number" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : submitLabel}</button></div></form></section></div>
 }
 
 function ProfilePage({ student, state, onBack }) {
@@ -397,9 +462,10 @@ function ProfilePage({ student, state, onBack }) {
   return <div className="profile-layout"><section className="panel profile-hero"><button className="back-link" onClick={onBack}><ChevronRight className="back-arrow" size={16} /> Back to Students</button><div className="profile-main"><img src={student.photoLink || avatar} alt="" /><div><span className="status-chip status-paid">{student.status || 'Active'}</span><h2>{student.name}</h2><p>{student.fatherName || 'Family details not recorded'} · Reg. No. {student.regNo}</p><div className="profile-tags"><span><GraduationCap size={14} />Class {student.className}</span><span><Users size={14} />Family {student.familyId || 'Not assigned'}</span></div></div></div></section><div className="profile-quick-actions">{[['Print voucher', Printer], ['Print result card', BookOpen], ['Print fee receipt', WalletCards]].map(([name, Icon]) => <button key={name} className="secondary-button" onClick={() => window.print()}><Icon size={16} />{name}</button>)}</div><div className="profile-panels"><section className="panel profile-panel"><div className="panel-heading"><div><h3>Fee history</h3><p>Monthly bills and recorded payments.</p></div></div>{bills.length ? <div className="mini-list">{bills.map((bill) => <div className="mini-row" key={bill.id}><span>{bill.month}</span><strong>{formatMoney(bill.totalPayable)}</strong><span className={`status-chip ${bill.paymentStatus === 'Paid' ? 'status-paid' : 'status-unpaid'}`}>{bill.paymentStatus}</span></div>)}</div> : <p className="muted">No bills have been generated yet.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Family members</h3><p>Students registered with this family.</p></div></div>{family.length ? family.map((sibling) => <div className="recent-row" key={sibling.id}><img src={sibling.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{sibling.name}</strong><small>Class {sibling.className} · Reg. {sibling.regNo}</small></span></div>) : <p className="muted">No other students in this family.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Results</h3><p>Examination history and class position.</p></div></div>{results.length ? results.map((result) => <div className="mini-row" key={result.id}><span>{result.term || 'Examination'}</span><strong>{result.percentage.toFixed(1)}% · {result.grade}</strong><span>#{result.position}</span></div>) : <p className="muted">No examination results recorded yet.</p>}</section></div></div>
 }
 
-function FeeRegister({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onSetReceived, expanded, setExpanded }) {
+function FeeRegister({ students, allStudents = students, month, setMonth, classFilter, classes, setClassFilter, bills, onSetReceived, expanded, setExpanded }) {
   const familyGroups = new Map()
-  for (const student of students) {
+  const visibleIds = new Set(students.map((student) => String(student.id)))
+  for (const student of allStudents) {
     const id = student.familyId || student.fatherName || student.id
     if (!familyGroups.has(id)) familyGroups.set(id, [])
     familyGroups.get(id).push(student)
@@ -428,6 +494,8 @@ function FeeRegister({ students, month, setMonth, classFilter, classes, setClass
           <thead><tr><th>Student / Family</th><th>Fee</th><th>Arrears</th><th>Total</th><th>Received · type here</th><th>Date</th><th>Remaining</th><th>Status</th></tr></thead>
           <tbody>
             {[...familyGroups.entries()].map(([familyId, group]) => {
+              const visibleGroup = group.filter((student) => visibleIds.has(String(student.id)))
+              if (!visibleGroup.length) return null
               const familyOpen = expanded[familyId] !== false
               const familyTotal = group.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0)
               return (
@@ -439,7 +507,7 @@ function FeeRegister({ students, month, setMonth, classFilter, classes, setClass
                     <td className="strong-cell">{formatMoney(familyTotal)}</td>
                     <td colSpan="4">{group.length} student{group.length === 1 ? '' : 's'} in family</td>
                   </tr>
-                  {familyOpen && group.map((student) => {
+                  {familyOpen && visibleGroup.map((student) => {
                     const bill = bills.get(String(student.id)) || {}
                     const paid = Number(bill.received || 0)
                     const remaining = Math.max(0, bill.totalPayable - paid)

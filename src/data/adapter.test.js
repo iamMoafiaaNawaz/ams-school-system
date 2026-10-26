@@ -100,4 +100,45 @@ describe('student persistence', () => {
     expect(state.bills[0].paymentDate).toBe('2026-10-02')
     expect(state.payments[0].date).toBe('2026-10-02')
   })
+
+  it('records Left School status and reason while restricting permanent deletion to the Owner', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const student = await adapter.saveStudent({
+      name: 'Amina Khan',
+      regNo: '26001',
+      fatherName: 'Imran Khan',
+      className: 'Nursery',
+      sex: 'Female',
+    }, 'Admin', 'create')
+
+    await adapter.setStudentStatus(student.id, 'Left School', 'Family moved', 'Admin', 'Admin')
+    await expect(adapter.removeStudent(student.id, 'Admin', 'Admin'))
+      .rejects.toThrow('Only the Owner')
+    const state = await adapter.getState()
+    expect(state.students[0]).toMatchObject({ status: 'Left School', leavingReason: 'Family moved' })
+    expect(state.history.at(-1).action).toBe('Updated')
+
+    await adapter.removeStudent(student.id, 'School Owner', 'Owner')
+    const deletedState = await adapter.getState()
+    expect(deletedState.students).toHaveLength(0)
+    expect(deletedState.history.at(-1)).toMatchObject({ user: 'School Owner', action: 'Deleted' })
+  })
+
+  it('persists reordered subject names and maxima for each class after reload', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const state = await adapter.getState()
+    const subjectsByClass = structuredClone(state.settings.subjectsByClass)
+    subjectsByClass.Nursery = [
+      { subject: 'Reading', maxWritten: 25, maxOral: 15, order: 1 },
+      { subject: 'Mathematics', maxWritten: 40, maxOral: 10, order: 2 },
+    ]
+
+    await adapter.updateSettings({ subjectsByClass }, 'Admin')
+
+    const reloaded = new LocalAdapter()
+    await reloaded.initialize()
+    expect((await reloaded.getState()).settings.subjectsByClass.Nursery).toEqual(subjectsByClass.Nursery)
+  })
 })

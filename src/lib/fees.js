@@ -121,7 +121,7 @@ export function calculateGrade(percentage, gradeBands = DEFAULT_SETTINGS.grades)
 export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades) {
   const normalized = results.map((result) => {
     const total = (result.marks || []).reduce((sum, mark) => sum + Number(mark.written || 0) + Number(mark.oral || 0), 0)
-    const maximum = (result.marks || []).reduce((sum, mark) => sum + Number(mark.maxWritten ?? 100) + Number(mark.maxOral ?? 50), 0)
+    const maximum = (result.marks || []).reduce((sum, mark) => sum + Number(mark.maxWritten ?? 0) + Number(mark.maxOral ?? 0), 0)
     const percentage = maximum > 0 ? total / maximum * 100 : 0
     return { ...result, total, maximum, percentage }
   })

@@ -405,7 +405,24 @@ export class LocalAdapter {
     return next
   }
 
-  async removeStudent(id, user = 'Owner') {
+  async setStudentStatus(id, status, reason = '', user = 'Admin', role = 'Admin') {
+    if (!this.memory) await this.initialize()
+    if (!['Admin', 'Owner'].includes(role)) throw new Error('Only an Admin or Owner can change a student’s status.')
+    if (!['Active', 'Passed Out', 'Left School'].includes(status)) throw new Error('Choose Active, Passed Out or Left School.')
+    if (status === 'Left School' && !String(reason).trim()) throw new Error('Enter a reason for leaving school.')
+    const student = this.memory.students.find((item) => String(item.id || item.regNo) === String(id))
+    if (!student) throw new Error('That student could not be found.')
+    return this.save('students', {
+      ...student,
+      status,
+      statusDate: new Date().toISOString().slice(0, 10),
+      leavingReason: status === 'Left School' ? String(reason).trim() : '',
+    }, user)
+  }
+
+  async removeStudent(id, user = 'Owner', role = 'Owner') {
+    if (!this.memory) await this.initialize()
+    if (role !== 'Owner') throw new Error('Only the Owner can permanently delete a student.')
     const index = this.memory.students.findIndex((student) => student.id === String(id))
     if (index < 0) throw new Error('That student could not be found.')
     const [student] = this.memory.students.splice(index, 1)
@@ -531,6 +548,23 @@ export class SheetsAdapter extends LocalAdapter {
     const saved = await super.saveStudent(student, user, mode)
     this.enqueue('saveStudent', { student: saved, mode })
     return saved
+  }
+
+  async setStudentStatus(id, status, reason = '', user = 'Admin', role = 'Admin') {
+    if (!navigator.onLine) {
+      this.enqueue('setStatus', { studentId: id, status, reason })
+      return super.setStudentStatus(id, status, reason, user, role)
+    }
+    return this.request('setStatus', { studentId: id, status, reason }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async removeStudent(id, user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can permanently delete a student.')
+    if (!navigator.onLine) {
+      this.enqueue('deleteStudent', { studentId: id })
+      return super.removeStudent(id, user, role)
+    }
+    return this.request('deleteStudent', { studentId: id }, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async generateBills({ month, className = '' }, user = 'Admin') {

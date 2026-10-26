@@ -49,10 +49,10 @@ describe('school fee calculations', () => {
 
   it('ranks ties as 1, 2, 2, 4 and computes grade and average', () => {
     const results = [
-      { id: 'a', marks: [{ written: 90, oral: 10 }] },
-      { id: 'b', marks: [{ written: 80, oral: 10 }] },
-      { id: 'c', marks: [{ written: 80, oral: 10 }] },
-      { id: 'd', marks: [{ written: 70, oral: 10 }] },
+      { id: 'a', marks: [{ written: 90, oral: 10, maxWritten: 100, maxOral: 50 }] },
+      { id: 'b', marks: [{ written: 80, oral: 10, maxWritten: 100, maxOral: 50 }] },
+      { id: 'c', marks: [{ written: 80, oral: 10, maxWritten: 100, maxOral: 50 }] },
+      { id: 'd', marks: [{ written: 70, oral: 10, maxWritten: 100, maxOral: 50 }] },
     ]
     expect(calculateClassResults(results).map((result) => result.position)).toEqual([1, 2, 2, 4])
     expect(calculateGrade(92)).toBe('A+')

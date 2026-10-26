@@ -98,7 +98,7 @@ function setupSchoolSheets() {
     ['Paper_Fund_Months', JSON.stringify(['October', 'January', 'April'])],
     ['Paper_Fund_Rate', '500'], ['Exam_Fee_Rate', '0'], ['Exam_Fee_Months', '[]'],
     ['Slips_Per_Page', '4'], ['Receipt_Counter', '1'], ['Session', String(new Date().getFullYear())],
-    ['Grade_Bands', JSON.stringify([{ grade: 'A+', minimum: 90 }, { grade: 'A', minimum: 80 }, { grade: 'B', minimum: 70 }, { grade: 'C', minimum: 60 }, { grade: 'D', minimum: 50 }, { grade: 'F', minimum: 0 }])],
+    ['Grade_Bands', JSON.stringify([{ grade: 'A+', minimum: 80 }, { grade: 'A', minimum: 70 }, { grade: 'B', minimum: 60 }, { grade: 'C', minimum: 50 }, { grade: 'D', minimum: 40 }, { grade: 'F', minimum: 0 }])],
   ];
   const settings = spreadsheet.getSheetByName('Settings');
   defaults.forEach(function (pair) { if (!findByKey(settings, 1, pair[0])) settings.appendRow(pair); });
@@ -369,8 +369,8 @@ function saveMarks(data, identity) {
   if (!subject) throw new Error('This subject is not configured for the selected class.');
   const maxWritten = Number(subject.Max_Written);
   const maxOral = Number(subject.Max_Oral);
-  if (written < 0 || written > maxWritten) throw new Error('Written marks must be between 0 and ' + maxWritten + '.');
-  if (oral < 0 || oral > maxOral) throw new Error('Oral marks must be between 0 and ' + maxOral + '.');
+  if (!Number.isFinite(written) || written < 0 || written > maxWritten) throw new Error('Written marks must be between 0 and ' + maxWritten + '.');
+  if (!Number.isFinite(oral) || oral < 0 || oral > maxOral) throw new Error('Oral marks must be between 0 and ' + maxOral + '.');
   mark.total = written + oral;
   return upsert(sheetFor('Marks'), mapRecord('Marks', mark), identity, mark.id);
 }
@@ -544,7 +544,7 @@ function normalizeBill(row) {
 }
 
 function normalizeMark(row) {
-  return { id: row.Marks_ID, studentId: String(row.Student_ID), className: row.Class, term: row.Term_Type, subject: row.Subject, written: Number(row.Written || 0), oral: Number(row.Oral || 0), total: Number(row.Total || 0), position: Number(row.Position || 0) };
+  return { id: row.Marks_ID, studentId: String(row.Student_ID), className: row.Class, session: String(row.Session || ''), term: row.Term_Type, subject: row.Subject, written: Number(row.Written || 0), oral: Number(row.Oral || 0), total: Number(row.Total || 0), position: Number(row.Position || 0) };
 }
 
 function normalizePayment(row) {

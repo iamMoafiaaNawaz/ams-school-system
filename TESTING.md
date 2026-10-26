@@ -22,3 +22,16 @@ Run `npm test` and `npm run build` first. Use the included dummy workbook for th
 | Mobile install and print | Use a mobile browser at the deployed HTTPS site; add it to the home screen, then preview a voucher and use print/PDF. | Manifest, app-shell service worker and responsive layout are present. |
 
 **First checks for the school owner:** compare at least ten original fee rows and one complete class result with the dummy Excel layout; verify all assumed fee exemptions and paper-fund months; then set the official fee rates and passwords before importing real student records.
+
+## Repair regression checklist
+
+Run `npm.cmd test` and `npm.cmd run build` in PowerShell before these manual checks. The unit suite covers local persistence/calculations; deployed Google Sheets behavior still requires the configured Apps Script deployment.
+
+| Fix | Reproduce the old problem | Expected result now |
+|---|---|---|
+| Save notifications | Save a student or fee, then trigger a validation or sync error. | Success appears green at the top-right and closes after about three seconds. Errors are red and remain until dismissed. The page heading/actions shift below the toast stack rather than being covered. |
+| Class subjects and maxima | Open Settings → Subjects by class; edit Nursery, copy its list to KG, reorder a subject, and save. Reload and open Results. | Each class retains its own ordered subjects and Written/Oral maximums. Results reject a mark above that subject's maximum, and totals/percentage use the configured maximum. Deleting a subject warns that its saved marks are retained but excluded from current results. |
+| Student admission and edit | Add a student with a missing required field, then a duplicate Reg. No.; finally add a valid student and reload. Edit the valid student's name and reload again. | Invalid records are not saved and show a plain-language error. The valid student gets/reuses the correct family ID, appears in the active Students list and related screens, persists after reload, and cannot change Reg. No. during edit. |
+| Student status and deletion | Mark a student Passed Out, then Left School with a reason. Attempt permanent deletion as Admin, then as Owner. | Status/date/reason persist while fee and result records remain. Admin deletion is rejected; Owner deletion removes only the student record and records a History entry. |
+| Fee and family totals | Filter a family by one sibling's class or search for one child; compare the family row with the unfiltered register. Record a partial payment and change only its date. | Family totals remain based on all active siblings despite the display filter. Remaining/status update correctly, and a date-only edit updates the last payment without creating a duplicate amount. |
+| Marks with missing maxima | Test a result row with configured subject maxima, then inspect a legacy mark with no maximum fields. | Configured maxima control results. A mark without configured maxima does not silently assume 100 Written + 50 Oral; normal Results/Profile flows supply the class configuration. |
