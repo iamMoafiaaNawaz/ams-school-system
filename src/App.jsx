@@ -553,7 +553,7 @@ function FeeRegister({ students, allStudents = students, month, setMonth, classF
                         <td>{formatMoney(Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0)))}</td>
                         <td>{formatMoney(bill.arrears)}</td>
                         <td>{formatMoney(bill.totalPayable)}</td>
-                        <td><input className="grid-input" aria-label={`Received for ${student.name}`} type="number" min="0" max={bill.totalPayable} defaultValue={paid || ''} onKeyDown={(event) => {
+                        <td><input className="grid-input" aria-label={`Received for ${student.name}`} type="number" min="0" max={bill.totalPayable} disabled={bill.noFee} defaultValue={paid || ''} onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             recordReceived(event, bill)
@@ -561,7 +561,7 @@ function FeeRegister({ students, allStudents = students, month, setMonth, classF
                             inputs[inputs.indexOf(event.currentTarget) + 1]?.focus()
                           }
                         }} onBlur={(event) => recordReceived(event, bill)} /></td>
-                        <td><input className="grid-input date-input" type="date" aria-label={`Payment date for ${student.name}`} defaultValue={bill.paymentDate || ''} onBlur={(event) => recordDate(event, bill)} /></td>
+                        <td><input className="grid-input date-input" type="date" aria-label={`Payment date for ${student.name}`} disabled={bill.noFee} defaultValue={bill.paymentDate || ''} onBlur={(event) => recordDate(event, bill)} /></td>
                         <td className="strong-cell">{formatMoney(remaining)}</td>
                         <td><span className={`status-chip ${bill.noFee ? 'status-no-fee' : remaining === 0 ? 'status-paid' : paid ? 'status-partial' : 'status-unpaid'}`}>{bill.noFee ? 'No Fee' : remaining === 0 ? 'Paid' : paid ? 'Partial' : 'Unpaid'}</span></td>
                       </tr>
