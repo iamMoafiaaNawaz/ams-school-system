@@ -7,6 +7,7 @@ const environment = import.meta.env || {}
 
 const initialState = () => ({
   students: [],
+  families: [],
   bills: [],
   marks: [],
   payments: [],
@@ -299,6 +300,45 @@ export class LocalAdapter {
     return next
   }
 
+  async saveStudent(student, user = 'Admin', mode = 'update') {
+    if (!this.memory) await this.initialize()
+    const name = String(student.name || student.Name || '').trim()
+    const regNo = String(student.regNo || student.Student_ID || student.id || '').trim()
+    const fatherName = String(student.fatherName || student.Father_Name || '').trim()
+    const className = String(student.className || student.Class || '').trim()
+    const sex = String(student.sex || student.Sex || '').trim()
+    if (!name || !regNo || !fatherName || !className || !sex) {
+      throw new Error('Enter the student name, Reg. No., father’s name, class and sex.')
+    }
+    const existing = this.memory.students.find((item) => String(item.regNo || item.id) === regNo)
+    if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.')
+    const normalizedFather = fatherName.toLocaleLowerCase()
+    const matchingFamily = this.memory.families.find((family) =>
+      String(family.fatherName || '').trim().toLocaleLowerCase() === normalizedFather,
+    )
+    const matchingStudent = this.memory.students.find((item) =>
+      String(item.fatherName || '').trim().toLocaleLowerCase() === normalizedFather,
+    )
+    let familyId = matchingFamily?.familyId || matchingStudent?.familyId
+    if (!familyId) {
+      const nextNumber = [...this.memory.students, ...this.memory.families].reduce((largest, item) =>
+        Math.max(largest, Number(String(item.familyId || item.id || '').replace(/\D/g, '')) || 0), 0,
+      ) + 1
+      familyId = `F${String(nextNumber).padStart(4, '0')}`
+      await this.save('families', { id: familyId, familyId, fatherName, createdOn: new Date().toISOString() }, user)
+    }
+    return this.save('students', {
+      ...student,
+      id: regNo,
+      regNo,
+      name,
+      fatherName,
+      className,
+      sex,
+      familyId,
+    }, user)
+  }
+
   async setReceived(bill, amount, date, user = 'Admin') {
     const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
     const received = Number(amount)
@@ -438,6 +478,15 @@ export class SheetsAdapter extends LocalAdapter {
       return super.save(collection, record, user)
     }
     return this.request(action, data, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async saveStudent(student, user = 'Admin', mode = 'update') {
+    if (navigator.onLine) {
+      return this.request('saveStudent', { student, mode }, localStorage.getItem('ams-sheets-token') || '')
+    }
+    const saved = await super.saveStudent(student, user, mode)
+    this.enqueue('saveStudent', { student: saved, mode })
+    return saved
   }
 
   async setReceived(bill, amount, date) {

@@ -216,7 +216,7 @@ function writeAction(action, data, identity) {
   try {
     let result;
     switch (action) {
-      case 'saveStudent': result = saveStudent(data.student || data, identity); break;
+      case 'saveStudent': result = saveStudent(data.student || data, identity, data.mode || 'update'); break;
       case 'saveRecord': result = saveRecord(data, identity); break;
       case 'generateBills': result = generateBills(data, identity); break;
       case 'recordPayment': result = recordPayment(data, identity); break;
@@ -249,14 +249,22 @@ function saveRecord(data, identity) {
   return upsert(sheetFor(sheetName), mapRecord(sheetName, data.record || {}), identity, collection);
 }
 
-function saveStudent(student, identity) {
+function saveStudent(student, identity, mode) {
   const id = String(student.regNo || student.Student_ID || student.id || '').trim();
-  if (!id) throw new Error('Reg. No. is required.');
+  const name = String(student.name || student.Name || '').trim();
+  const fatherName = String(student.fatherName || student.Father_Name || '').trim();
+  const className = String(student.className || student.Class || '').trim();
+  const sex = String(student.sex || student.Sex || '').trim();
+  if (!name || !id || !fatherName || !className || !sex) throw new Error('Enter the student name, Reg. No., father’s name, class and sex.');
   const sheet = sheetFor('Students');
   const existing = findByKey(sheet, 1, id);
+  if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.');
   const old = existing ? JSON.stringify(existing.record) : '';
-  const familyId = String(student.familyId || student.Family_ID || '') || findOrCreateFamily(String(student.fatherName || student.Father_Name || ''));
-  const record = mapRecord('Students', Object.assign({}, student, { id: id, regNo: id, familyId: familyId, status: student.status || 'Active' }));
+  const familyId = findOrCreateFamily(fatherName);
+  const record = mapRecord('Students', Object.assign({}, student, {
+    id: id, regNo: id, name: name, fatherName: fatherName, className: className,
+    sex: sex, familyId: familyId, status: student.status || 'Active',
+  }));
   upsert(sheet, record, null, id);
   logActivity(identity, existing ? 'Updated student' : 'Added student', 'Students/' + id, old, JSON.stringify(record));
   return record;

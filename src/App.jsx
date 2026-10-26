@@ -123,24 +123,26 @@ function App() {
     }
   }
   const addStudent = async (form) => {
-    const existing = activeStudents.find((student) => student.fatherName.trim().toLowerCase() === form.fatherName.trim().toLowerCase())
-    const nextFamilyNumber = state.students.reduce((largest, student) => Math.max(largest, Number(String(student.familyId || '').replace(/\D/g, '')) || 0), 0) + 1
-    const familyId = existing?.familyId || `F${String(nextFamilyNumber).padStart(4, '0')}`
-    const regNo = form.regNo.trim()
-    if (state.students.some((student) => String(student.regNo) === regNo)) {
-      flash('That Reg. No. is already in use. Please choose a unique number.')
-      return
+    try {
+      const classFee = Number(state.settings.feeRates?.[form.className] ?? DEFAULT_FEE_RATES[form.className] ?? 0)
+      await dataAdapter.saveStudent({
+        ...form,
+        discountPercent: Number(form.discountPercent || 0),
+        classFee,
+        status: 'Active',
+        admissionDate: new Date().toISOString().slice(0, 10),
+      }, username, 'create')
+      await refresh()
+      setPage('Students')
+      setQuery('')
+      setClassFilter('All Classes')
+      setShowAdmission(false)
+      flash('Student added successfully.')
+      return true
+    } catch (error) {
+      flash(`Could not add student: ${error.message}`, 'error')
+      return false
     }
-    await save('students', {
-      ...form,
-      id: regNo,
-      regNo,
-      familyId,
-      classFee: Number(state.settings.feeRates?.[form.className] ?? DEFAULT_FEE_RATES[form.className] ?? 0),
-      status: 'Active',
-      admissionDate: new Date().toISOString().slice(0, 10),
-    })
-    setShowAdmission(false)
   }
 
   const makeBills = async () => {
@@ -341,9 +343,25 @@ function StudentsPage({ students, classes, classFilter, setClassFilter, onProfil
 function AdmissionModal({ students, onClose, onSubmit }) {
   const [form, setForm] = useState({ name: '', regNo: '', sex: 'Male', fatherName: '', className: 'Nursery', rollNo: '', exemptionStatus: '', discountPercent: 0 })
   const [saving, setSaving] = useState(false)
-  const update = (event) => setForm({ ...form, [event.target.name]: event.target.value })
-  const family = students.find((student) => student.fatherName.toLowerCase() === form.fatherName.trim().toLowerCase())
-  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>New admission</h2><p>Enter the student details to add them to your register.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={async (event) => { event.preventDefault(); setSaving(true); await onSubmit(form); setSaving(false) }}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<input min="0" max="100" type="number" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div><div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : 'Add student'}</button></div></form></section></div>
+  const [error, setError] = useState('')
+  const update = (event) => {
+    setError('')
+    setForm((current) => ({ ...current, [event.target.name]: event.target.value }))
+  }
+  const family = students.find((student) => String(student.fatherName || '').trim().toLowerCase() === form.fatherName.trim().toLowerCase())
+  const submit = async (event) => {
+    event.preventDefault()
+    setError('')
+    setSaving(true)
+    try {
+      await onSubmit(form)
+    } catch (submitError) {
+      setError(submitError.message || 'The student could not be saved. Please try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>New admission</h2><p>Enter the student details to add them to your register.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<input min="0" max="100" type="number" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : 'Add student'}</button></div></form></section></div>
 }
 
 function ProfilePage({ student, state, onBack }) {
