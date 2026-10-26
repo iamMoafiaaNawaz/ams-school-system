@@ -7,7 +7,7 @@ const HEADERS = {
   Settings: ['Key', 'Value'],
   Monthly_Billing: ['Ledger_ID', 'Student_ID', 'Month_Year', 'Tuition', 'Sibling_Discount', 'Paper_Fund', 'Exam_Fee', 'Other', 'Arrears', 'Total_Payable', 'Received', 'Remaining', 'Payment_Status', 'Receipt_No'],
   Payments: ['Payment_ID', 'Family_ID', 'Student_ID', 'Month_Year', 'Amount', 'Date', 'Receipt_No'],
-  Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral'],
+  Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral', 'Order'],
   Marks: ['Marks_ID', 'Student_ID', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position'],
   Users: ['User_ID', 'Name', 'Role', 'Password_Hash'],
   Activity_History: ['Log_ID', 'Time', 'User', 'Action', 'Record', 'Old_Value', 'New_Value'],
@@ -18,6 +18,15 @@ const COLLECTIONS = {
   settings: 'Settings', bills: 'Monthly_Billing', payments: 'Payments',
   subjects: 'Subjects_Config', marks: 'Marks', users: 'Users', history: 'Activity_History',
 };
+const SCHOOL_CLASSES = ['Nursery', 'KG', 'PGJ', 'PGS', 'PGL', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+const DEFAULT_SUBJECTS = [
+  { subject: 'English', maxWritten: 100, maxOral: 50 },
+  { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
+  { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
+  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
+  { subject: 'Science', maxWritten: 100, maxOral: 50 },
+  { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
+];
 
 function jsonResponse(body, callback) {
   const serialized = JSON.stringify(body);
@@ -93,6 +102,7 @@ function setupSchoolSheets() {
   ];
   const settings = spreadsheet.getSheetByName('Settings');
   defaults.forEach(function (pair) { if (!findByKey(settings, 1, pair[0])) settings.appendRow(pair); });
+  seedSubjectsConfig();
   SpreadsheetApp.flush();
 }
 
@@ -133,6 +143,20 @@ function seedFeeStructure() {
   Object.keys(rates).forEach(function (className) {
     if (!records(sheet).some(function (row) { return row.Class === className; })) sheet.appendRow([className, rates[className], 500, 0]);
   });
+}
+
+function seedSubjectsConfig() {
+  const sheet = sheetFor('Subjects_Config');
+  const settings = sheetFor('Settings');
+  if (records(sheet).length || findByKey(settings, 1, 'Subjects_Config_Initialized')) return;
+  const rows = [];
+  SCHOOL_CLASSES.forEach(function (className) {
+    DEFAULT_SUBJECTS.forEach(function (subject, index) {
+      rows.push([className, subject.subject, subject.maxWritten, subject.maxOral, index + 1]);
+    });
+  });
+  sheet.getRange(2, 1, rows.length, HEADERS.Subjects_Config.length).setValues(rows);
+  settings.appendRow(['Subjects_Config_Initialized', 'true']);
 }
 
 function login(data) {
@@ -199,6 +223,10 @@ function writeAction(action, data, identity) {
       case 'updatePaymentDate': result = updatePaymentDate(data, identity); break;
       case 'saveMarks': result = saveMarks(data, identity); break;
       case 'saveSettings': requireRole(identity, ['Owner']); result = saveSettings(data, identity); break;
+      case 'saveSubjectsConfig':
+        requireRole(identity, ['Owner', 'Admin']);
+        result = saveSubjectsConfig(data, identity);
+        break;
       case 'promoteClass': result = promoteClass(data, identity); break;
       case 'setStatus': result = setStatus(data, identity); break;
       case 'deleteStudent': requireRole(identity, ['Owner']); result = deleteStudent(data, identity); break;
@@ -317,8 +345,9 @@ function saveMarks(data, identity) {
   const written = Number(mark.written || 0);
   const oral = Number(mark.oral || 0);
   const subject = records(sheetFor('Subjects_Config')).find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
-  const maxWritten = Number(subject ? subject.Max_Written : 100);
-  const maxOral = Number(subject ? subject.Max_Oral : 50);
+  if (!subject) throw new Error('This subject is not configured for the selected class.');
+  const maxWritten = Number(subject.Max_Written);
+  const maxOral = Number(subject.Max_Oral);
   if (written < 0 || written > maxWritten) throw new Error('Written marks must be between 0 and ' + maxWritten + '.');
   if (oral < 0 || oral > maxOral) throw new Error('Oral marks must be between 0 and ' + maxOral + '.');
   mark.total = written + oral;
@@ -328,7 +357,9 @@ function saveMarks(data, identity) {
 function saveSettings(data, identity) {
   const settings = data.settings || {};
   const sheet = sheetFor('Settings');
+  if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass }, identity);
   Object.keys(settings).forEach(function (key) {
+    if (key === 'subjectsByClass') return;
     if (key === 'feeRates') {
       const rates = settings[key] || {};
       Object.keys(rates).forEach(function (className) {
@@ -346,6 +377,36 @@ function saveSettings(data, identity) {
     logActivity(identity, 'Updated setting', 'Settings/' + key, old, value);
   });
   return settings;
+}
+
+function saveSubjectsConfig(data, identity) {
+  const config = data.subjectsByClass || {};
+  const rows = [];
+  Object.keys(config).forEach(function (className) {
+    const subjects = config[className];
+    if (!Array.isArray(subjects)) throw new Error('Subject settings for ' + className + ' must be a list.');
+    const names = {};
+    subjects.forEach(function (subject, index) {
+      const name = String(subject.subject || '').trim();
+      const written = Number(subject.maxWritten);
+      const oral = Number(subject.maxOral);
+      const key = name.toLowerCase();
+      if (!name || names[key]) throw new Error(className + ' needs unique, non-empty subject names.');
+      if (!Number.isFinite(written) || written < 0 || !Number.isFinite(oral) || oral < 0) throw new Error(className + ' subject maximums must be zero or greater.');
+      names[key] = true;
+      rows.push([className, name, written, oral, index + 1]);
+    });
+  });
+  const sheet = sheetFor('Subjects_Config');
+  const oldValue = JSON.stringify(records(sheet));
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS.Subjects_Config.length).clearContent();
+  if (rows.length) sheet.getRange(2, 1, rows.length, HEADERS.Subjects_Config.length).setValues(rows);
+  const settings = sheetFor('Settings');
+  const initialized = findByKey(settings, 1, 'Subjects_Config_Initialized');
+  if (initialized) settings.getRange(initialized.row, 2).setValue('true');
+  else settings.appendRow(['Subjects_Config_Initialized', 'true']);
+  logActivity(identity, 'Updated class subjects', 'Subjects_Config', oldValue, JSON.stringify(rows));
+  return { saved: rows.length };
 }
 
 function promoteClass(data, identity) {
@@ -412,6 +473,29 @@ function backupNow(identity) {
 function normalizeSettings(settings) {
   const feeRates = {};
   records(sheetFor('Fee_Structure')).forEach(function (row) { feeRates[row.Class] = Number(row.Base_Tuition_Fee || 0); });
+  const subjectRows = records(sheetFor('Subjects_Config'));
+  const subjectsByClass = {};
+  SCHOOL_CLASSES.forEach(function (className) { subjectsByClass[className] = []; });
+  subjectRows.forEach(function (row, index) {
+    const className = String(row.Class || '');
+    if (!subjectsByClass[className]) subjectsByClass[className] = [];
+    subjectsByClass[className].push({
+      subject: String(row.Subject || ''),
+      maxWritten: Number(row.Max_Written || 0),
+      maxOral: Number(row.Max_Oral || 0),
+      order: Number(row.Order || index + 1),
+    });
+  });
+  if (!subjectRows.length && settings.Subjects_Config_Initialized !== 'true') {
+    SCHOOL_CLASSES.forEach(function (className) {
+      subjectsByClass[className] = DEFAULT_SUBJECTS.map(function (subject, index) {
+        return Object.assign({}, subject, { order: index + 1 });
+      });
+    });
+  }
+  Object.keys(subjectsByClass).forEach(function (className) {
+    subjectsByClass[className].sort(function (a, b) { return a.order - b.order; });
+  });
   return Object.assign({
     paperFundMonths: parseJsonSetting(settings.Paper_Fund_Months, ['October', 'January', 'April']),
     paperFundRate: Number(settings.Paper_Fund_Rate || 500),
@@ -420,7 +504,7 @@ function normalizeSettings(settings) {
     slipsPerPage: Number(settings.Slips_Per_Page || 4),
     grades: parseJsonSetting(settings.Grade_Bands, []),
     feeRates: feeRates,
-    subjects: Array.from(new Set(records(sheetFor('Subjects_Config')).map(function (row) { return row.Subject; }))),
+    subjectsByClass: subjectsByClass,
     urduSlipNote: settings.Urdu_Slip_Note || '',
   }, settings);
 }
@@ -454,7 +538,7 @@ function mapRecord(sheetName, record) {
     Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Families: { Family_ID: record.Family_ID || record.familyId || record.id, Father_Name: record.Father_Name || record.fatherName, Contact_No: record.Contact_No || record.contactNo, Address: record.Address || record.address, Created_On: record.Created_On || record.createdOn || new Date().toISOString() },
     Fee_Structure: { Class: record.Class || record.className, Base_Tuition_Fee: record.Base_Tuition_Fee ?? record.baseTuitionFee ?? 0, Paper_Fund_Rate: record.Paper_Fund_Rate ?? record.paperFundRate ?? 0, Exam_Fee_Rate: record.Exam_Fee_Rate ?? record.examFeeRate ?? 0 },
-    Subjects_Config: { Class: record.Class || record.className, Subject: record.Subject || record.subject, Max_Written: record.Max_Written ?? record.maxWritten ?? 100, Max_Oral: record.Max_Oral ?? record.maxOral ?? 50 },
+    Subjects_Config: { Class: record.Class || record.className, Subject: record.Subject || record.subject, Max_Written: record.Max_Written ?? record.maxWritten ?? 100, Max_Oral: record.Max_Oral ?? record.maxOral ?? 50, Order: record.Order ?? record.order ?? 1 },
   };
   return mapping[sheetName] || record;
 }
@@ -509,6 +593,15 @@ function ensureHeader(sheet, headers) {
   const width = Math.max(sheet.getLastColumn(), headers.length);
   const current = width ? sheet.getRange(1, 1, 1, width).getValues()[0] : [];
   if (headers.every(function (header, index) { return current[index] === header; })) return;
+  if (sheet.getName() === 'Subjects_Config'
+      && current[0] === 'Class'
+      && current[1] === 'Subject'
+      && current[2] === 'Max_Written'
+      && current[3] === 'Max_Oral'
+      && !current[4]) {
+    sheet.getRange(1, 5).setValue('Order');
+    return;
+  }
   if (sheet.getLastRow() > 0 && current.some(String)) throw new Error('The header row in “' + sheet.getName() + '” does not match the expected schema.');
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
 }

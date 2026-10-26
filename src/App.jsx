@@ -180,6 +180,14 @@ function App() {
     }
   }
 
+  const fixMissingFamilies = () => {
+    if (!importRows) return
+    const corrected = assignMissingFamilyIds(importRows)
+    setImportRows(corrected)
+    setImportErrors(corrected.errors)
+    flash('Missing family IDs were assigned using each father’s name. Review the updated preview before importing.')
+  }
+
   const importWorkbook = async () => {
     if (!importRows || importErrors.length) return
     try {
@@ -191,12 +199,6 @@ function App() {
       flash(`${importRows.students.length} student records imported successfully.`)
     } catch (error) {
       flash(`Import failed: ${error.message}`, 'error')
-    }
-    const fixMissingFamilies = () => {
-      const corrected = assignMissingFamilyIds(importRows)
-      setImportRows(corrected)
-      setImportErrors(corrected.errors)
-      flash('Missing family IDs were assigned using each father’s name. Review the updated preview before importing.')
     }
   }
 
@@ -229,7 +231,7 @@ function App() {
     setUsername(name)
   }} />
 
-  const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner') && !(label === 'Settings' && role !== 'Owner'))
+  const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner'))
   const openProfile = (student) => { setSelectedStudent(student); setPage('Student Profile') }
 
   return (
@@ -254,17 +256,18 @@ function App() {
           <div className="page-heading"><div><div className="eyebrow">AMS MODEL SCHOOL <span>/</span> SCHOOL OFFICE</div><h1>{page === 'Student Profile' && selectedStudent ? selectedStudent.name : page}</h1><p>{PAGE_DESCRIPTIONS[page] || PAGE_DESCRIPTIONS.Dashboard}</p></div>
             {page === 'Students' && <button className="primary-button" onClick={() => setShowAdmission(true)}><Plus size={18} />Add student</button>}
             {page === 'Students' && <button className="secondary-button" onClick={() => setPage('Excel Import')}><Upload size={18} />Import Excel</button>}
+            {page === 'Results' && <button className="secondary-button" onClick={() => setPage('Settings')}>Manage class subjects</button>}
           </div>
           {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} />}
           {page === 'Students' && <StudentsPage students={visibleStudents} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} />}
           {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} onBack={() => setPage('Students')} />}
           {page === 'Fee Register' && <FeeRegister students={visibleStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
-          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSave={save} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} />}
+          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSave={save} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} />}
           {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} />}
           {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} onPreview={setPreview} />}
           {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
-          {page === 'Settings' && role === 'Owner' && <SettingsPage state={state} refresh={refresh} flash={flash} />}
+          {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} />}
           {page === 'Excel Import' && <ImportPage imported={importRows} errors={importErrors} onFile={handleExcelFile} onImport={importWorkbook} onFixFamilies={fixMissingFamilies} />}
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -442,30 +445,98 @@ function BillsPage({ students, month, setMonth, classFilter, classes, setClassFi
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-function ResultsPage({ students, state, onSave, onPreview, classFilter, classes, setClassFilter }) {
+function ResultsPage({ students, state, onSave, onPreview, classFilter, classes, setClassFilter, flash }) {
   const [term, setTerm] = useState('Final')
-  const subjects = state.settings.subjects || ['English', 'Mathematics', 'Urdu', 'Islamic Studies', 'Science', 'Social Studies']
-  const classMarks = state.marks.filter((mark) => mark.term === term && (classFilter === 'All Classes' || mark.className === classFilter))
-  const resultClasses = classFilter === 'All Classes' ? [...new Set(students.map((student) => student.className))] : [classFilter]
+  const session = String(state.settings.session || state.settings.Session || new Date().getFullYear())
+  const classMarks = state.marks.filter((mark) =>
+    mark.term === term
+    && String(mark.session || session) === session
+    && (classFilter === 'All Classes' || mark.className === classFilter),
+  )
+  const resultClasses = classFilter === 'All Classes'
+    ? [...new Set(students.map((student) => student.className))]
+    : [classFilter]
+  const subjectsForClass = (className) =>
+    state.settings.subjectsByClass?.[className]
+    || DEFAULT_SETTINGS.subjectsByClass[className]
+    || []
   const results = resultClasses.flatMap((className) => {
     const classStudents = students.filter((student) => student.className === className)
-    const calculated = calculateClassResults(classStudents.map((student) => ({
+    const subjects = subjectsForClass(className)
+    return calculateClassResults(classStudents.map((student) => ({
       id: student.id,
       student,
       marks: subjects.map((subject) => {
-        const mark = classMarks.find((item) => String(item.studentId) === String(student.id) && item.subject === subject)
-        return { written: Number(mark?.written || 0), oral: Number(mark?.oral || 0), maxWritten: Number(mark?.maxWritten || 100), maxOral: Number(mark?.maxOral || 50) }
+        const mark = classMarks.find((item) =>
+          String(item.studentId) === String(student.id)
+          && item.className === className
+          && item.subject === subject.subject,
+        )
+        return {
+          subject: subject.subject,
+          written: Number(mark?.written || 0),
+          oral: Number(mark?.oral || 0),
+          maxWritten: Number(subject.maxWritten),
+          maxOral: Number(subject.maxOral),
+        }
       }),
     })), state.settings.grades || DEFAULT_SETTINGS.grades)
-    return calculated
   })
   const saveMark = async (student, subject, field, value) => {
-    const maximum = field === 'written' ? 100 : 50
-    if (Number(value) > maximum) { window.alert(`${field === 'written' ? 'Written' : 'Oral'} marks cannot be more than ${maximum}.`); return }
-    const existing = classMarks.find((mark) => String(mark.studentId) === String(student.id) && mark.subject === subject)
-    await onSave('marks', { ...existing, id: existing?.id || `${student.id}-${term}-${subject}`, studentId: student.id, className: student.className, term, subject, [field]: Number(value || 0), written: field === 'written' ? Number(value || 0) : Number(existing?.written || 0), oral: field === 'oral' ? Number(value || 0) : Number(existing?.oral || 0) })
+    const maximum = Number(field === 'written' ? subject.maxWritten : subject.maxOral)
+    const score = value === '' ? 0 : Number(value)
+    if (!Number.isFinite(score) || score < 0 || score > maximum) {
+      flash(`${field === 'written' ? 'Written' : 'Oral'} marks must be between 0 and ${maximum}.`, 'error')
+      return
+    }
+    const existing = classMarks.find((mark) =>
+      String(mark.studentId) === String(student.id)
+      && mark.className === student.className
+      && mark.subject === subject.subject,
+    )
+    await onSave('marks', {
+      ...existing,
+      id: existing?.id || `${student.id}-${session}-${term}-${subject.subject}`,
+      studentId: student.id,
+      className: student.className,
+      session,
+      term,
+      subject: subject.subject,
+      maxWritten: Number(subject.maxWritten),
+      maxOral: Number(subject.maxOral),
+      written: field === 'written' ? score : Number(existing?.written || 0),
+      oral: field === 'oral' ? score : Number(existing?.oral || 0),
+    })
   }
-  return <section className="panel grid-panel"><div className="grid-toolbar"><div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((item) => <option key={item}>{item}</option>)}</select></div><div className="filter-group"><label>Term</label><select value={term} onChange={(event) => setTerm(event.target.value)}>{['1st', '2nd', 'Final'].map((item) => <option key={item}>{item}</option>)}</select></div><span className="result-count">{students.length} students</span></div><div className="results-intro"><div><h3>Examination marks</h3><p>Enter marks in the blue cells. Written maximum: 100 · Oral maximum: 50.</p></div><button className="print-button" onClick={() => onPreview({ type: 'results', students, results, title: `${term} examination result cards`, summary: `${students.length} result cards` })}><Printer size={17} />Print result cards</button></div><div className="table-wrap"><table className="data-table marks-table"><thead><tr><th>Student</th><th>Subject</th><th>Written / 100</th><th>Oral / 50</th><th>Total</th><th>Percent</th><th>Grade</th><th>Position</th></tr></thead><tbody>{students.flatMap((student) => subjects.map((subject) => { const mark = classMarks.find((item) => String(item.studentId) === String(student.id) && item.subject === subject) || {}; const result = results.find((item) => item.id === student.id); return <tr key={`${student.id}-${subject}`}><td>{student.name}<small>{student.regNo}</small></td><td>{subject}</td><td><input className="grid-input marks-input" type="number" min="0" max="100" defaultValue={mark.written ?? ''} onBlur={(event) => saveMark(student, subject, 'written', event.target.value)} /></td><td><input className="grid-input marks-input" type="number" min="0" max="50" defaultValue={mark.oral ?? ''} onBlur={(event) => saveMark(student, subject, 'oral', event.target.value)} /></td><td>{result?.total || 0}</td><td>{result ? `${result.percentage.toFixed(1)}%` : '—'}</td><td>{result?.grade || '—'}</td><td>{result ? `#${result.position}` : '—'}</td></tr>}))}</tbody></table></div></section>
+  return <section className="panel grid-panel">
+    <div className="grid-toolbar">
+      <div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((item) => <option key={item}>{item}</option>)}</select></div>
+      <div className="filter-group"><label>Term</label><select value={term} onChange={(event) => setTerm(event.target.value)}>{['1st', '2nd', 'Final'].map((item) => <option key={item}>{item}</option>)}</select></div>
+      <span className="result-count">{students.length} students</span>
+    </div>
+    <div className="results-intro">
+      <div><h3>Examination marks</h3><p>Enter marks within the Written and Oral maximums set for each class subject.</p></div>
+      <button className="print-button" onClick={() => onPreview({ type: 'results', students, results, title: `${term} examination result cards`, summary: `${students.length} result cards` })}><Printer size={17} />Print result cards</button>
+    </div>
+    <div className="table-wrap"><table className="data-table marks-table">
+      <thead><tr><th>Student</th><th>Subject</th><th>Written</th><th>Oral</th><th>Total</th><th>Percent</th><th>Grade</th><th>Position</th></tr></thead>
+      <tbody>{students.flatMap((student) => subjectsForClass(student.className).map((subject) => {
+        const mark = classMarks.find((item) =>
+          String(item.studentId) === String(student.id)
+          && item.className === student.className
+          && item.subject === subject.subject,
+        ) || {}
+        const result = results.find((item) => String(item.id) === String(student.id))
+        return <tr key={`${student.id}-${subject.subject}`}>
+          <td>{student.name}<small>{student.regNo}</small></td>
+          <td>{subject.subject}</td>
+          <td><input aria-label={`${student.name} ${subject.subject} written marks, maximum ${subject.maxWritten}`} className="grid-input marks-input" type="number" min="0" max={subject.maxWritten} defaultValue={mark.written ?? ''} onBlur={(event) => saveMark(student, subject, 'written', event.target.value)} /></td>
+          <td><input aria-label={`${student.name} ${subject.subject} oral marks, maximum ${subject.maxOral}`} className="grid-input marks-input" type="number" min="0" max={subject.maxOral} defaultValue={mark.oral ?? ''} onBlur={(event) => saveMark(student, subject, 'oral', event.target.value)} /></td>
+          <td>{result?.total || 0}</td><td>{result ? `${result.percentage.toFixed(1)}%` : '—'}</td><td>{result?.grade || '—'}</td><td>{result ? `#${result.position}` : '—'}</td>
+        </tr>
+      }))}</tbody>
+    </table></div>
+  </section>
 }
 
 function PromotionPage({ students, state, onSave, refresh, flash }) {
@@ -506,16 +577,108 @@ function HistoryPage({ history }) {
   return <section className="panel grid-panel"><div className="panel-heading"><div><h3>Activity history</h3><p>A record of changes made in the school office.</p></div><span className="status-chip status-no-fee"><Shield size={13} />Owner only</span></div>{history.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date & time</th><th>Person</th><th>Action</th><th>Record</th></tr></thead><tbody>{[...history].reverse().map((entry) => <tr key={entry.id}><td>{new Date(entry.time).toLocaleString()}</td><td>{entry.user}</td><td>{entry.action}</td><td>{entry.record}</td></tr>)}</tbody></table></div> : <EmptyState title="No activity yet" message="Changes and payments will appear here as the school register is used." />}</section>
 }
 
-function SettingsPage({ state, refresh, flash }) {
+function SubjectsConfigEditor({ subjectsByClass, onChange, flash }) {
+  const classNames = Object.keys(DEFAULT_FEE_RATES)
+  const [className, setClassName] = useState(classNames[0])
+  const [copyFrom, setCopyFrom] = useState('')
+  const subjects = subjectsByClass[className] || []
+  const update = (index, changes) => onChange({
+    ...subjectsByClass,
+    [className]: subjects.map((subject, row) => row === index ? { ...subject, ...changes } : subject),
+  })
+  const add = () => onChange({
+    ...subjectsByClass,
+    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, order: subjects.length + 1 }],
+  })
+  const remove = (index) => {
+    const subject = subjects[index]
+    if (!window.confirm(`Delete “${subject.subject || 'this subject'}” from ${className}? Marks already entered will remain saved, but will no longer be included in this class’s results.`)) return
+    onChange({ ...subjectsByClass, [className]: subjects.filter((_, row) => row !== index) })
+  }
+  const move = (index, direction) => {
+    const target = index + direction
+    if (target < 0 || target >= subjects.length) return
+    const reordered = [...subjects]
+    ;[reordered[index], reordered[target]] = [reordered[target], reordered[index]]
+    onChange({ ...subjectsByClass, [className]: reordered.map((subject, row) => ({ ...subject, order: row + 1 })) })
+  }
+  const copy = () => {
+    if (!copyFrom) {
+      flash('Choose a class to copy subjects from.', 'error')
+      return
+    }
+    onChange({
+      ...subjectsByClass,
+      [className]: (subjectsByClass[copyFrom] || []).map((subject, index) => ({ ...subject, order: index + 1 })),
+    })
+    flash(`Subjects copied from ${copyFrom} to ${className}.`)
+  }
+  return <section className="panel settings-panel">
+    <div className="panel-heading"><div><h3>Subjects by class</h3><p>Set each class’s subjects, mark limits and display order.</p></div></div>
+    <div className="subject-config-toolbar">
+      <label>Class<select aria-label="Class subject settings" value={className} onChange={(event) => setClassName(event.target.value)}>{classNames.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label>Copy subjects from<select aria-label="Copy subjects from another class" value={copyFrom} onChange={(event) => setCopyFrom(event.target.value)}><option value="">Choose a class</option>{classNames.filter((item) => item !== className).map((item) => <option key={item}>{item}</option>)}</select></label>
+      <button type="button" className="secondary-button" onClick={copy}>Copy subjects</button>
+      <button type="button" className="secondary-button" onClick={add}><Plus size={16} />Add subject</button>
+    </div>
+    {subjects.length ? <div className="table-wrap"><table className="data-table subjects-table">
+      <thead><tr><th>Order</th><th>Subject name</th><th>Max Written</th><th>Max Oral</th><th>Actions</th></tr></thead>
+      <tbody>{subjects.map((subject, index) => <tr key={`${className}-${index}`}>
+        <td>{index + 1}</td>
+        <td><input aria-label={`Subject ${index + 1} name`} value={subject.subject} onChange={(event) => update(index, { subject: event.target.value })} /></td>
+        <td><input aria-label={`${subject.subject || 'Subject'} maximum written marks`} type="number" min="0" value={subject.maxWritten} onChange={(event) => update(index, { maxWritten: Number(event.target.value) })} /></td>
+        <td><input aria-label={`${subject.subject || 'Subject'} maximum oral marks`} type="number" min="0" value={subject.maxOral} onChange={(event) => update(index, { maxOral: Number(event.target.value) })} /></td>
+        <td><div className="subject-row-actions">
+          <button type="button" className="secondary-button compact-button" disabled={index === 0} onClick={() => move(index, -1)}>Move up</button>
+          <button type="button" className="secondary-button compact-button" disabled={index === subjects.length - 1} onClick={() => move(index, 1)}>Move down</button>
+          <button type="button" className="danger-button compact-button" onClick={() => remove(index)}>Delete</button>
+        </div></td>
+      </tr>)}</tbody>
+    </table></div> : <p className="muted">No subjects configured for {className}. Add a subject to enter marks.</p>}
+  </section>
+}
+
+function SettingsPage({ state, refresh, flash, role }) {
   const [rates, setRates] = useState(state.settings.feeRates || DEFAULT_FEE_RATES)
   const [paperFundRate, setPaperFundRate] = useState(state.settings.paperFundRate ?? 500)
   const [paperMonths, setPaperMonths] = useState(state.settings.paperFundMonths || DEFAULT_SETTINGS.paperFundMonths)
   const [slips, setSlips] = useState(state.settings.slipsPerPage || 4)
   const [grades, setGrades] = useState(state.settings.grades || DEFAULT_SETTINGS.grades)
   const [note, setNote] = useState(state.settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote)
-  const save = async () => { await dataAdapter.updateSettings({ feeRates: rates, paperFundRate: Number(paperFundRate), paperFundMonths: paperMonths, slipsPerPage: Number(slips), grades, urduSlipNote: note }); await refresh(); flash('School settings saved successfully.') }
+  const [subjectsByClass, setSubjectsByClass] = useState(state.settings.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass)
+  const isOwner = role === 'Owner'
+  const save = async () => {
+    try {
+      for (const [className, subjects] of Object.entries(subjectsByClass)) {
+        const names = subjects.map((subject) => subject.subject.trim().toLowerCase())
+        if (names.some((name) => !name) || new Set(names).size !== names.length) {
+          throw new Error(`${className} needs a name for every subject, with no duplicate names.`)
+        }
+        if (subjects.some((subject) => !Number.isFinite(Number(subject.maxWritten)) || Number(subject.maxWritten) < 0 || !Number.isFinite(Number(subject.maxOral)) || Number(subject.maxOral) < 0)) {
+          throw new Error(`${className} subject maximums must be zero or greater.`)
+        }
+      }
+      const settings = isOwner
+        ? { feeRates: rates, paperFundRate: Number(paperFundRate), paperFundMonths: paperMonths, slipsPerPage: Number(slips), grades, urduSlipNote: note, subjectsByClass }
+        : { subjectsByClass }
+      await dataAdapter.updateSettings(settings, role)
+      await refresh()
+      flash('School settings saved successfully.')
+    } catch (error) {
+      flash(`Could not save settings: ${error.message}`, 'error')
+    }
+  }
   const toggleMonth = (month) => setPaperMonths(paperMonths.includes(month) ? paperMonths.filter((item) => item !== month) : [...paperMonths, month])
-  return <div className="settings-layout"><section className="panel settings-panel"><div className="panel-heading"><div><h3>Class fee rates</h3><p>Monthly tuition amounts in Pakistani rupees.</p></div></div><div className="settings-rates">{Object.entries(rates).map(([name, value]) => <label key={name}>{name}<input aria-label={`${name} monthly fee`} type="number" min="0" value={value} onChange={(event) => setRates({ ...rates, [name]: Number(event.target.value) })} /></label>)}</div></section><section className="panel settings-panel"><div className="panel-heading"><div><h3>Paper fund</h3><p>Choose which months include the examination paper fund.</p></div></div><label className="settings-field">Amount per eligible student<input type="number" min="0" value={paperFundRate} onChange={(event) => setPaperFundRate(event.target.value)} /></label><div className="month-checks">{MONTH_OPTIONS.map((item) => { const label = item.split(' ')[0]; return <label key={label}><input type="checkbox" checked={paperMonths.some((m) => m.toLowerCase() === label.toLowerCase())} onChange={() => toggleMonth(label)} />{label}</label>})}</div></section><section className="panel settings-panel"><div className="panel-heading"><div><h3>Grade boundaries</h3><p>Set the minimum percentage for each result grade.</p></div></div><div className="settings-rates">{grades.map((item, index) => <label key={item.grade}>{item.grade} and above<input aria-label={`${item.grade} minimum percentage`} type="number" min="0" max="100" value={item.minimum} onChange={(event) => setGrades(grades.map((grade, row) => row === index ? { ...grade, minimum: Number(event.target.value) } : grade))} /></label>)}</div></section><section className="panel settings-panel"><div className="panel-heading"><div><h3>Fee slip layout</h3><p>Choose how many student slips fit on each A4 page.</p></div></div><label className="settings-field">Slips per page<select value={slips} onChange={(event) => setSlips(event.target.value)}><option value="2">2 slips</option><option value="4">4 slips</option><option value="6">6 slips</option></select></label><label className="settings-field note-field">Urdu fee slip note<textarea value={note} onChange={(event) => setNote(event.target.value)} rows="3" /></label></section><button className="primary-button" onClick={save}>Save settings</button></div>
+  return <div className="settings-layout">
+    <SubjectsConfigEditor subjectsByClass={subjectsByClass} onChange={setSubjectsByClass} flash={flash} />
+    {isOwner && <>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Class fee rates</h3><p>Monthly tuition amounts in Pakistani rupees.</p></div></div><div className="settings-rates">{Object.entries(rates).map(([name, value]) => <label key={name}>{name}<input aria-label={`${name} monthly fee`} type="number" min="0" value={value} onChange={(event) => setRates({ ...rates, [name]: Number(event.target.value) })} /></label>)}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Paper fund</h3><p>Choose which months include the examination paper fund.</p></div></div><label className="settings-field">Amount per eligible student<input type="number" min="0" value={paperFundRate} onChange={(event) => setPaperFundRate(event.target.value)} /></label><div className="month-checks">{MONTH_OPTIONS.map((item) => { const label = item.split(' ')[0]; return <label key={label}><input type="checkbox" checked={paperMonths.some((m) => m.toLowerCase() === label.toLowerCase())} onChange={() => toggleMonth(label)} />{label}</label>})}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Grade boundaries</h3><p>Set the minimum percentage for each result grade.</p></div></div><div className="settings-rates">{grades.map((item, index) => <label key={item.grade}>{item.grade} and above<input aria-label={`${item.grade} minimum percentage`} type="number" min="0" max="100" value={item.minimum} onChange={(event) => setGrades(grades.map((grade, row) => row === index ? { ...grade, minimum: Number(event.target.value) } : grade))} /></label>)}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Fee slip layout</h3><p>Choose how many student slips fit on each A4 page.</p></div></div><label className="settings-field">Slips per page<select value={slips} onChange={(event) => setSlips(event.target.value)}><option value="2">2 slips</option><option value="4">4 slips</option><option value="6">6 slips</option></select></label><label className="settings-field note-field">Urdu fee slip note<textarea value={note} onChange={(event) => setNote(event.target.value)} rows="3" /></label></section>
+    </>}
+    <button className="primary-button" onClick={save}>Save settings</button>
+  </div>
 }
 
 function ImportPage({ imported, errors, onFile, onImport, onFixFamilies }) {

@@ -4,6 +4,22 @@ export const DEFAULT_FEE_RATES = {
   Six: 1500, Seven: 1500, Eight: 1800, Nine: 2000, Ten: 2000,
 }
 
+export const DEFAULT_SUBJECTS = [
+  { subject: 'English', maxWritten: 100, maxOral: 50 },
+  { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
+  { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
+  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
+  { subject: 'Science', maxWritten: 100, maxOral: 50 },
+  { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
+]
+
+export function createDefaultSubjectsByClass() {
+  return Object.fromEntries(Object.keys(DEFAULT_FEE_RATES).map((className) => [
+    className,
+    DEFAULT_SUBJECTS.map((subject, index) => ({ ...subject, order: index + 1 })),
+  ]))
+}
+
 export const DEFAULT_SETTINGS = {
   paperFundMonths: ['October', 'January', 'April'],
   paperFundRate: 500,
@@ -17,6 +33,7 @@ export const DEFAULT_SETTINGS = {
   ],
   feeRates: DEFAULT_FEE_RATES,
   urduSlipNote: 'براہِ کرم مقررہ تاریخ تک فیس جمع کروائیں۔',
+  subjectsByClass: createDefaultSubjectsByClass(),
 }
 
 const money = (value) => Math.max(0, Number(value) || 0)
@@ -103,7 +120,7 @@ export function calculateGrade(percentage, gradeBands = DEFAULT_SETTINGS.grades)
 export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades) {
   const normalized = results.map((result) => {
     const total = (result.marks || []).reduce((sum, mark) => sum + Number(mark.written || 0) + Number(mark.oral || 0), 0)
-    const maximum = (result.marks || []).reduce((sum, mark) => sum + Number(mark.maxWritten || 100) + Number(mark.maxOral || 50), 0)
+    const maximum = (result.marks || []).reduce((sum, mark) => sum + Number(mark.maxWritten ?? 100) + Number(mark.maxOral ?? 50), 0)
     const percentage = maximum > 0 ? total / maximum * 100 : 0
     return { ...result, total, maximum, percentage }
   })

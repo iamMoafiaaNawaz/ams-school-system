@@ -46,6 +46,19 @@ describe('school fee calculations', () => {
     expect(calculateClassResults(results)[0].classAverage).toBe(60)
   })
 
+  it('uses each configured subject maximum when calculating totals and percentages', () => {
+    const result = calculateClassResults([{
+      id: 'student-1',
+      marks: [
+        { written: 18, oral: 8, maxWritten: 20, maxOral: 10 },
+        { written: 45, oral: 0, maxWritten: 50, maxOral: 0 },
+      ],
+    }])[0]
+
+    expect(result).toMatchObject({ total: 71, maximum: 80, percentage: 88.75, position: 1 })
+    expect(result.grade).toBe('A+')
+  })
+
   it('loads all students, fee bills, exemption statuses, and results from the supplied workbook', () => {
     const workbook = readFileSync(new URL('../../public/AMS_Dummy_Data.xlsx', import.meta.url))
     const data = parseWorkbook(workbook)

@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
+import { createDefaultSubjectsByClass, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
@@ -11,6 +11,7 @@ const initialState = () => ({
   marks: [],
   payments: [],
   history: [],
+  subjects: [],
   settings: structuredClone(DEFAULT_SETTINGS),
   initialized: false,
 })
@@ -159,7 +160,7 @@ export function parseWorkbook(buffer) {
       maxOral: 50,
     }))
   })
-  output.settings.subjects = ['English', 'Mathematics', 'Urdu', 'Islamic Studies', 'Science', 'Social Studies']
+  output.settings.subjectsByClass = createDefaultSubjectsByClass()
   const resultsByRegNo = new Map(resultRows.map((row) => {
     const data = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase().replace(/[^a-z0-9]/g, ''), value]))
     return [String(data.regno), data]
@@ -242,7 +243,16 @@ export class LocalAdapter {
   async initialize() {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (stored) {
-      this.memory = { ...initialState(), ...JSON.parse(stored), settings: { ...DEFAULT_SETTINGS, ...JSON.parse(stored).settings } }
+      const parsed = JSON.parse(stored)
+      this.memory = {
+        ...initialState(),
+        ...parsed,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings,
+          subjectsByClass: parsed.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass,
+        },
+      }
       return this.memory
     }
     this.memory = initialState()
@@ -250,7 +260,12 @@ export class LocalAdapter {
       const response = await fetch(SAMPLE_PATH)
       if (response.ok) {
         const imported = parseWorkbook(await response.arrayBuffer())
-        this.memory = { ...this.memory, ...imported, initialized: true }
+        this.memory = {
+          ...this.memory,
+          ...imported,
+          settings: { ...DEFAULT_SETTINGS, ...imported.settings },
+          initialized: true,
+        }
       }
     } catch (error) {
       console.warn('Sample workbook could not be loaded. You can import it from Excel Import.', error)
@@ -341,7 +356,25 @@ export class LocalAdapter {
 
   async updateSettings(settings, user = 'Owner') {
     const oldValue = this.memory.settings
-    this.memory.settings = { ...this.memory.settings, ...settings }
+    this.memory.settings = {
+      ...this.memory.settings,
+      ...settings,
+      subjectsByClass: settings.subjectsByClass
+        ? structuredClone(settings.subjectsByClass)
+        : this.memory.settings.subjectsByClass || createDefaultSubjectsByClass(),
+    }
+    if (settings.subjectsByClass) {
+      this.memory.subjects = Object.entries(settings.subjectsByClass).flatMap(([className, subjects]) =>
+        subjects.map((subject, index) => ({
+          id: `${className}-${subject.subject}`,
+          className,
+          subject: subject.subject,
+          maxWritten: Number(subject.maxWritten),
+          maxOral: Number(subject.maxOral),
+          order: index + 1,
+        })),
+      )
+    }
     this.recordHistory({ user, action: 'Updated settings', record: 'Settings', oldValue, newValue: this.memory.settings })
     await this.persist()
     return structuredClone(this.memory.settings)
@@ -428,13 +461,19 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async updateSettings(settings, user = 'Owner') {
+    const subjectsOnly = Object.keys(settings).length === 1 && settings.subjectsByClass
     if (!navigator.onLine) {
+      if (subjectsOnly) {
+        await super.updateSettings(settings, user)
+        this.enqueue('saveSubjectsConfig', { subjectsByClass: settings.subjectsByClass, user })
+        return this.memory.settings
+      }
       this.memory.settings = { ...this.memory.settings, ...settings }
       this.enqueue('saveSettings', { settings, user })
       await this.persist()
       return this.memory.settings
     }
-    return this.request('saveSettings', { settings, user }, localStorage.getItem('ams-sheets-token') || '')
+    return this.request(subjectsOnly ? 'saveSubjectsConfig' : 'saveSettings', subjectsOnly ? { subjectsByClass: settings.subjectsByClass, user } : { settings, user }, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async importData(data) {
