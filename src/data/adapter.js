@@ -424,6 +424,34 @@ export class LocalAdapter {
     return next
   }
 
+  async saveMarks(marks, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    if (!Array.isArray(marks) || marks.length === 0) throw new Error('There are no marks to save.')
+    const prepared = marks.map((mark) => {
+      const subject = this.memory.settings.subjectsByClass?.[mark.className]
+        ?.find((item) => item.subject === mark.subject)
+      if (!subject) throw new Error(`${mark.subject} is not configured for ${mark.className}.`)
+      const written = Number(mark.written || 0)
+      const oral = Number(mark.oral || 0)
+      if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > Number(subject.maxWritten))) {
+        throw new Error(`${mark.subject} Written marks must be between 0 and ${subject.maxWritten}.`)
+      }
+      if (!mark.absent && (!Number.isFinite(oral) || oral < 0 || oral > Number(subject.maxOral))) {
+        throw new Error(`${mark.subject} Oral marks must be between 0 and ${subject.maxOral}.`)
+      }
+      return {
+        ...mark,
+        maxWritten: Number(subject.maxWritten),
+        maxOral: Number(subject.maxOral),
+        written: mark.absent ? 0 : written,
+        oral: mark.absent ? 0 : oral,
+      }
+    })
+    const saved = []
+    for (const mark of prepared) saved.push(await this.save('marks', mark, user))
+    return saved
+  }
+
   async setStudentStatus(id, status, reason = '', user = 'Admin', role = 'Admin') {
     if (!this.memory) await this.initialize()
     if (!['Admin', 'Owner'].includes(role)) throw new Error('Only an Admin or Owner can change a student’s status.')
@@ -605,6 +633,15 @@ export class SheetsAdapter extends LocalAdapter {
     const saved = await super.saveStudent(student, user, mode)
     this.enqueue('saveStudent', { student: saved, mode })
     return saved
+  }
+
+  async saveMarks(marks, user = 'Admin') {
+    if (!navigator.onLine) {
+      const saved = await super.saveMarks(marks, user)
+      this.enqueue('saveMarks', { marks: saved, user })
+      return saved
+    }
+    return this.request('saveMarks', { marks }, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async setStudentStatus(id, status, reason = '', user = 'Admin', role = 'Admin') {

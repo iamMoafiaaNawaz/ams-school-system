@@ -241,4 +241,25 @@ describe('student persistence', () => {
     const second = await adapter.saveStudent({ name: 'Second', regNo: '99002', fatherName: 'Second parent', className: 'One', sex: 'Female' }, 'Owner', 'create')
     expect(second.rollNo).toBe('2')
   })
+
+  it('saves absent marks as ABS and validates a batch before writing any marks', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const mark = (id, studentId, written, absent = false) => ({
+      id, studentId, className: 'Nursery', session: '2026-27', term: 'Final',
+      subject: 'English', written, oral: 0, absent,
+    })
+
+    await expect(adapter.saveMarks([
+      mark('valid', 'student-1', 75),
+      mark('invalid', 'student-2', 101),
+    ])).rejects.toThrow('English Written marks must be between 0 and 100.')
+    expect((await adapter.getState()).marks).toHaveLength(0)
+
+    await expect(adapter.saveMarks([mark('absent', 'student-1', 0, true)]))
+      .resolves.toEqual([expect.objectContaining({ written: 0, oral: 0, absent: true, maxWritten: 100, maxOral: 50 })])
+    expect((await adapter.getState()).marks).toEqual([
+      expect.objectContaining({ id: 'absent', absent: true, written: 0, oral: 0 }),
+    ])
+  })
 })

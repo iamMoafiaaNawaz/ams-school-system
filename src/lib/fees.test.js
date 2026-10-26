@@ -112,6 +112,22 @@ describe('school fee calculations', () => {
     expect(result.grade).toBe('A+')
   })
 
+  it('counts an absent subject as zero or excludes it according to result settings', () => {
+    const result = [{
+      id: 'absent-student',
+      marks: [
+        { written: 40, oral: 10, maxWritten: 50, maxOral: 10 },
+        { written: 0, oral: 0, maxWritten: 50, maxOral: 10, absent: true },
+      ],
+    }]
+    const zeroRule = calculateClassResults(result, DEFAULT_SETTINGS.grades, 'zero')[0]
+    const excludedRule = calculateClassResults(result, DEFAULT_SETTINGS.grades, 'excluded')[0]
+    expect(zeroRule).toMatchObject({ total: 50, maximum: 120 })
+    expect(zeroRule.percentage).toBeCloseTo(41.67, 2)
+    expect(excludedRule).toMatchObject({ total: 50, maximum: 60 })
+    expect(excludedRule.percentage).toBeCloseTo(83.33, 2)
+  })
+
   it('loads all students, fee bills, exemption statuses, and results from the supplied workbook', () => {
     const workbook = readFileSync(new URL('../../public/AMS_Dummy_Data.xlsx', import.meta.url))
     const data = parseWorkbook(workbook)

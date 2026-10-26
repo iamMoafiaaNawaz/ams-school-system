@@ -34,3 +34,8 @@
 - **Password changes:** production password changes verify the current password for a user's own account, use backend hashing, and allow Owner-initiated Admin password changes. Local demo mode has no password store and reports that limitation.
 - **Session timeout:** inactivity is measured from pointer, keyboard or touch activity and returns the app to sign-in after the configured number of minutes.
 - **Local passwords:** the local adapter has no authenticated password store; the Users and security section therefore does not persist passwords locally. Production password changes require the authenticated Sheets backend.
+- **Marks navigation order:** Previous/Next follows numeric-aware Reg. No. order, matching the configured admission order used for family sibling selection.
+- **Absent marks:** absent subject records are saved with zero Written and Oral values plus an explicit absence flag; toggling absence never treats a blank score as a validation error. The Settings absent rule controls whether the subject maximum remains in the result denominator.
+- **Whole-term absence:** the switch marks every configured subject absent and records both per-subject and whole-term flags, so Gazette and card output consistently displays ABS.
+- **Marks batch writes:** all marks in a student's save are validated against the current class subject maxima before any row is written, preventing a partially saved student result when one field is invalid.
+- **Results print previews:** the Gazette is one row per student with grouped Written, Oral and Subject Total columns per configured subject; result cards use the same configured maxima and display absent subjects as ABS.

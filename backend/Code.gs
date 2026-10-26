@@ -8,7 +8,7 @@ const HEADERS = {
   Monthly_Billing: ['Ledger_ID', 'Student_ID', 'Month_Year', 'Tuition', 'Sibling_Discount', 'Paper_Fund', 'Exam_Fee', 'Other', 'Arrears', 'Total_Payable', 'Received', 'Remaining', 'Payment_Status', 'Receipt_No'],
   Payments: ['Payment_ID', 'Family_ID', 'Student_ID', 'Month_Year', 'Amount', 'Date', 'Receipt_No'],
   Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral', 'Order'],
-  Marks: ['Marks_ID', 'Student_ID', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position'],
+  Marks: ['Marks_ID', 'Student_ID', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent'],
   Users: ['User_ID', 'Name', 'Role', 'Password_Hash'],
   Activity_History: ['Log_ID', 'Time', 'User', 'Action', 'Record', 'Old_Value', 'New_Value'],
 };
@@ -434,17 +434,28 @@ function recordPayment(data, identity) {
 }
 
 function saveMarks(data, identity) {
-  const mark = data.record || data;
-  const written = Number(mark.written || 0);
-  const oral = Number(mark.oral || 0);
-  const subject = records(sheetFor('Subjects_Config')).find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
-  if (!subject) throw new Error('This subject is not configured for the selected class.');
-  const maxWritten = Number(subject.Max_Written);
-  const maxOral = Number(subject.Max_Oral);
-  if (!Number.isFinite(written) || written < 0 || written > maxWritten) throw new Error('Written marks must be between 0 and ' + maxWritten + '.');
-  if (!Number.isFinite(oral) || oral < 0 || oral > maxOral) throw new Error('Oral marks must be between 0 and ' + maxOral + '.');
-  mark.total = written + oral;
-  return upsert(sheetFor('Marks'), mapRecord('Marks', mark), identity, mark.id);
+  const marks = Array.isArray(data.marks) ? data.marks : [data.record || data];
+  if (!marks.length) throw new Error('There are no marks to save.');
+  const prepared = marks.map(function (source) {
+    const mark = Object.assign({}, source);
+    const written = Number(mark.written || 0);
+    const oral = Number(mark.oral || 0);
+    const subject = records(sheetFor('Subjects_Config')).find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
+    if (!subject) throw new Error('This subject is not configured for the selected class.');
+    const maxWritten = Number(subject.Max_Written);
+    const maxOral = Number(subject.Max_Oral);
+    if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > maxWritten)) throw new Error(mark.subject + ' Written marks must be between 0 and ' + maxWritten + '.');
+    if (!mark.absent && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) throw new Error(mark.subject + ' Oral marks must be between 0 and ' + maxOral + '.');
+    mark.maxWritten = maxWritten;
+    mark.maxOral = maxOral;
+    mark.written = mark.absent ? 0 : written;
+    mark.oral = mark.absent ? 0 : oral;
+    mark.total = mark.written + mark.oral;
+    return mark;
+  });
+  return prepared.map(function (mark) {
+    return upsert(sheetFor('Marks'), mapRecord('Marks', mark), identity, mark.id);
+  });
 }
 
 function saveSettings(data, identity) {
@@ -677,7 +688,7 @@ function normalizeBill(row) {
 }
 
 function normalizeMark(row) {
-  return { id: row.Marks_ID, studentId: String(row.Student_ID), className: row.Class, session: String(row.Session || ''), term: row.Term_Type, subject: row.Subject, written: Number(row.Written || 0), oral: Number(row.Oral || 0), total: Number(row.Total || 0), position: Number(row.Position || 0) };
+  return { id: row.Marks_ID, studentId: String(row.Student_ID), className: row.Class, session: String(row.Session || ''), term: row.Term_Type, subject: row.Subject, written: Number(row.Written || 0), oral: Number(row.Oral || 0), total: Number(row.Total || 0), position: Number(row.Position || 0), absent: row.Absent === true || String(row.Absent).toLowerCase() === 'true', wholeTermAbsent: row.Whole_Term_Absent === true || String(row.Whole_Term_Absent).toLowerCase() === 'true' };
 }
 
 function normalizePayment(row) {
@@ -688,7 +699,7 @@ function mapRecord(sheetName, record) {
   const mapping = {
     Students: { Student_ID: record.Student_ID || record.regNo || record.id, Name: record.Name || record.name, Sex: record.Sex || record.sex, Family_ID: record.Family_ID || record.familyId, Class: record.Class || record.className, Roll_No: record.Roll_No || record.rollNo, Admission_Date: record.Admission_Date || record.admissionDate, Exemption_Status: record.Exemption_Status || record.exemptionStatus, Discount_Percent: record.Discount_Percent ?? record.discountPercent ?? 0, Photo_Link: record.Photo_Link || record.photoLink, Status: record.Status || record.status || 'Active', Status_Date: record.Status_Date || record.statusDate, Leaving_Reason: record.Leaving_Reason || record.leavingReason },
     Monthly_Billing: { Ledger_ID: record.Ledger_ID || record.id, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Tuition: record.Tuition ?? record.tuition ?? 0, Sibling_Discount: record.Sibling_Discount ?? record.siblingDiscount ?? 0, Paper_Fund: record.Paper_Fund ?? record.paperFund ?? 0, Exam_Fee: record.Exam_Fee ?? record.examFee ?? 0, Other: record.Other ?? record.other ?? 0, Arrears: record.Arrears ?? record.arrears ?? 0, Total_Payable: record.Total_Payable ?? record.totalPayable ?? 0, Received: record.Received ?? record.received ?? 0, Remaining: record.Remaining ?? record.remaining ?? 0, Payment_Status: record.Payment_Status || record.paymentStatus || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
-    Marks: { Marks_ID: record.Marks_ID || record.id, Student_ID: record.Student_ID || record.studentId, Class: record.Class || record.className, Session: record.Session || record.session || String(new Date().getFullYear()), Term_Type: record.Term_Type || record.term, Subject: record.Subject || record.subject, Written: record.Written ?? record.written ?? 0, Oral: record.Oral ?? record.oral ?? 0, Total: record.Total ?? record.total ?? 0, Position: record.Position ?? record.position ?? 0 },
+    Marks: { Marks_ID: record.Marks_ID || record.id, Student_ID: record.Student_ID || record.studentId, Class: record.Class || record.className, Session: record.Session || record.session || String(new Date().getFullYear()), Term_Type: record.Term_Type || record.term, Subject: record.Subject || record.subject, Written: record.Written ?? record.written ?? 0, Oral: record.Oral ?? record.oral ?? 0, Total: record.Total ?? record.total ?? 0, Position: record.Position ?? record.position ?? 0, Absent: record.Absent ?? record.absent ?? false, Whole_Term_Absent: record.Whole_Term_Absent ?? record.wholeTermAbsent ?? false },
     Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Families: { Family_ID: record.Family_ID || record.familyId || record.id, Father_Name: record.Father_Name || record.fatherName, Contact_No: record.Contact_No || record.contactNo, Address: record.Address || record.address, Created_On: record.Created_On || record.createdOn || new Date().toISOString() },
     Fee_Structure: { Class: record.Class || record.className, Base_Tuition_Fee: record.Base_Tuition_Fee ?? record.baseTuitionFee ?? 0, Paper_Fund_Rate: record.Paper_Fund_Rate ?? record.paperFundRate ?? 0, Exam_Fee_Rate: record.Exam_Fee_Rate ?? record.examFeeRate ?? 0 },
@@ -754,6 +765,12 @@ function ensureHeader(sheet, headers) {
       && current[3] === 'Max_Oral'
       && !current[4]) {
     sheet.getRange(1, 5).setValue('Order');
+    return;
+  }
+  if (sheet.getName() === 'Marks'
+      && HEADERS.Marks.slice(0, 10).every(function (header, index) { return current[index] === header; })
+      && !current[10] && !current[11]) {
+    sheet.getRange(1, 11, 1, 2).setValues([['Absent', 'Whole_Term_Absent']]);
     return;
   }
   if (sheet.getLastRow() > 0 && current.some(String)) throw new Error('The header row in “' + sheet.getName() + '” does not match the expected schema.');

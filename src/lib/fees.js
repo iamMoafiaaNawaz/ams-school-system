@@ -197,10 +197,11 @@ export function calculateGrade(percentage, gradeBands = DEFAULT_SETTINGS.grades)
   return [...gradeBands].sort((a, b) => b.minimum - a.minimum).find((band) => score >= band.minimum)?.grade || ''
 }
 
-export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades) {
+export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades, absentRule = 'zero') {
   const normalized = results.map((result) => {
-    const total = (result.marks || []).reduce((sum, mark) => sum + Number(mark.written || 0) + Number(mark.oral || 0), 0)
-    const maximum = (result.marks || []).reduce((sum, mark) => sum + Number(mark.maxWritten ?? 0) + Number(mark.maxOral ?? 0), 0)
+    const countedMarks = (result.marks || []).filter((mark) => !(mark.absent && absentRule === 'excluded'))
+    const total = countedMarks.reduce((sum, mark) => sum + (mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)), 0)
+    const maximum = countedMarks.reduce((sum, mark) => sum + Number(mark.maxWritten ?? 0) + Number(mark.maxOral ?? 0), 0)
     const percentage = maximum > 0 ? total / maximum * 100 : 0
     return { ...result, total, maximum, percentage }
   })

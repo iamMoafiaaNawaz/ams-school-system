@@ -63,6 +63,7 @@ function App() {
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
   const [editingStudent, setEditingStudent] = useState(null)
   const [settingsDirty, setSettingsDirty] = useState(false)
+  const [resultsDirty, setResultsDirty] = useState(false)
   const [settingsInitialSection, setSettingsInitialSection] = useState('')
 
   useEffect(() => {
@@ -162,9 +163,12 @@ function App() {
   const receivedTotal = visibleStudents.reduce((sum, student) => sum + Number(billFor(student).received || 0), 0)
   const waived = visibleStudents.filter((student) => billFor(student).noFee).length
   const navigate = (nextPage) => {
-    if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return
+    if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return false
+    if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return false
     setSettingsDirty(false)
+    setResultsDirty(false)
     setPage(nextPage)
+    return true
   }
 
   const flash = useCallback((message, type = 'success') => {
@@ -179,6 +183,17 @@ function App() {
       flash('Saved successfully.')
     } catch (error) {
       flash(`Could not save: ${error.message}`, 'error')
+    }
+    const saveMarks = async (marks) => {
+      try {
+        await dataAdapter.saveMarks(marks, username)
+        await refresh()
+        flash('Marks saved successfully.')
+        return true
+      } catch (error) {
+        flash(`Could not save marks: ${error.message}`, 'error')
+        return false
+      }
     }
   }
   const setReceived = async (bill, amount, date) => {
@@ -345,7 +360,7 @@ function App() {
       <aside className="sidebar">
         <div className="brand-block"><img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" /><span>{state.settings.schoolName || 'AMS Model School'}<small>Student management</small></span></div>
         <nav>{visibleNavigation.map(([label, Icon]) => <button className={page === label ? 'nav-link active' : 'nav-link'} key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); navigate(label); setImportRows(null) }}><Icon size={19} />{label}</button>)}</nav>
-        <div className="sidebar-bottom"><span className="role-pill"><Shield size={15} />{role} access</span><button className="nav-link" onClick={() => { if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return; setSettingsDirty(false); setRole('') }}><LogOut size={18} />Sign out</button></div>
+        <div className="sidebar-bottom"><span className="role-pill"><Shield size={15} />{role} access</span><button className="nav-link" onClick={() => { if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return; if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return; setSettingsDirty(false); setResultsDirty(false); setRole('') }}><LogOut size={18} />Sign out</button></div>
       </aside>
       <div className="main-column">
         <header className="topbar">
@@ -355,7 +370,7 @@ function App() {
           <div className="top-search"><Search size={19} /><input placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
           <div className="top-actions"><button className="backup-button" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>Excel Backup</span></button><span className="top-divider" /><span className="user-avatar">{username[0]}</span><span className="user-label">{username}<small>{role}</small></span></div>
         </header>
-        {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); navigate(label); setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
+        {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
@@ -373,7 +388,7 @@ function App() {
           {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} onPreview={setPreview} onBack={() => setPage('Students')} />}
           {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
-          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSave={save} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} />}
+          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} />}
           {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} />}
           {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} />}
           {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
@@ -385,7 +400,7 @@ function App() {
       {showAdmission && <AdmissionModal students={activeStudents} classOrder={state.settings.classOrder} settings={state.settings} onClose={() => setShowAdmission(false)} onSubmit={addStudent} />}
       {editingStudent && <AdmissionModal key={editingStudent.id} students={activeStudents} classOrder={state.settings.classOrder} settings={state.settings} initialStudent={editingStudent} title="Edit student" submitLabel="Save changes" onClose={() => setEditingStudent(null)} onSubmit={editStudent} />}
       {preview && <PrintPreview preview={preview} students={activeStudents} state={state} month={month} onClose={() => setPreview(null)} />}
-      <nav className="mobile-tabs">{[['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign], ['Bills & Print', Printer]].map(([label, Icon]) => <button key={label} className={tab === label ? 'selected' : ''} onClick={() => { setTab(label); setPage(label) }}><Icon size={19} /><span>{label === 'Fee Register' ? 'Fees' : label.split(' ')[0]}</span></button>)}</nav>
+      <nav className="mobile-tabs">{[['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign], ['Bills & Print', Printer]].map(([label, Icon]) => <button key={label} className={tab === label ? 'selected' : ''} onClick={() => { if (navigate(label)) setTab(label) }}><Icon size={19} /><span>{label === 'Fee Register' ? 'Fees' : label.split(' ')[0]}</span></button>)}</nav>
     </div>
   )
 }
@@ -629,97 +644,194 @@ function BillsPage({ students, month, setMonth, classFilter, classes, setClassFi
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-function ResultsPage({ students, state, onSave, onPreview, classFilter, classes, setClassFilter, flash }) {
-  const [term, setTerm] = useState('Final')
-  const session = String(state.settings.sessionLabel || state.settings.session || state.settings.Session || new Date().getFullYear())
+function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange }) {
+  const settings = { ...DEFAULT_SETTINGS, ...state.settings }
+  const availableClasses = mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))
+  const [selectedClass, setSelectedClass] = useState(availableClasses[0] || 'Nursery')
+  const className = classFilter !== 'All Classes' ? classFilter : selectedClass
+  const classStudents = students.filter((student) => student.className === className)
+    .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+  const terms = settings.termNames?.length ? settings.termNames : DEFAULT_SETTINGS.termNames
+  const [term, setTerm] = useState(terms.at(-1) || 'Final')
+  const session = String(settings.sessionLabel || settings.session || settings.Session || new Date().getFullYear())
+  const sessions = [...new Set([session, ...state.marks.map((mark) => String(mark.session || '')).filter(Boolean)])]
+  const [selectedSession, setSelectedSession] = useState(session)
+  const [selectedStudentId, setSelectedStudentId] = useState('')
+  const [studentSearch, setStudentSearch] = useState('')
+  const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass[className] || []
   const classMarks = state.marks.filter((mark) =>
-    mark.term === term
-    && String(mark.session || session) === session
-    && (classFilter === 'All Classes' || mark.className === classFilter),
+    mark.className === className && mark.term === term && String(mark.session || session) === selectedSession,
   )
-  const resultClasses = classFilter === 'All Classes'
-    ? [...new Set(students.map((student) => student.className))]
-    : [classFilter]
-  const subjectsForClass = (className) =>
-    state.settings.subjectsByClass?.[className]
-    || DEFAULT_SETTINGS.subjectsByClass[className]
-    || []
-  const results = resultClasses.flatMap((className) => {
-    const classStudents = students.filter((student) => student.className === className)
-    const subjects = subjectsForClass(className)
-    return calculateClassResults(classStudents.map((student) => ({
-      id: student.id,
-      student,
-      marks: subjects.map((subject) => {
-        const mark = classMarks.find((item) =>
-          String(item.studentId) === String(student.id)
-          && item.className === className
-          && item.subject === subject.subject,
-        )
-        return {
-          subject: subject.subject,
-          written: Number(mark?.written || 0),
-          oral: Number(mark?.oral || 0),
-          maxWritten: Number(subject.maxWritten),
-          maxOral: Number(subject.maxOral),
-        }
-      }),
-    })), state.settings.grades || DEFAULT_SETTINGS.grades)
-  })
-  const saveMark = async (student, subject, field, value) => {
-    const maximum = Number(field === 'written' ? subject.maxWritten : subject.maxOral)
-    const score = value === '' ? 0 : Number(value)
-    if (!Number.isFinite(score) || score < 0 || score > maximum) {
-      flash(`${field === 'written' ? 'Written' : 'Oral'} marks must be between 0 and ${maximum}.`, 'error')
-      return
-    }
+  const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
+  const selectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
+  const readRows = () => subjects.map((subject) => {
     const existing = classMarks.find((mark) =>
-      String(mark.studentId) === String(student.id)
-      && mark.className === student.className
-      && mark.subject === subject.subject,
+      String(mark.studentId) === String(activeStudent?.id) && mark.subject === subject.subject,
     )
-    await onSave('marks', {
-      ...existing,
-      id: existing?.id || `${student.id}-${session}-${term}-${subject.subject}`,
-      studentId: student.id,
-      className: student.className,
-      session,
-      term,
+    return {
       subject: subject.subject,
+      written: existing?.written === undefined ? '' : String(existing.written),
+      oral: existing?.oral === undefined ? '' : String(existing.oral),
+      absent: Boolean(existing?.absent || existing?.wholeTermAbsent),
+      wholeTermAbsent: Boolean(existing?.wholeTermAbsent),
       maxWritten: Number(subject.maxWritten),
       maxOral: Number(subject.maxOral),
-      written: field === 'written' ? score : Number(existing?.written || 0),
-      oral: field === 'oral' ? score : Number(existing?.oral || 0),
-    })
+    }
+  })
+  const [draftMarks, setDraftMarks] = useState([])
+  const [originalMarks, setOriginalMarks] = useState([])
+  const [wholeTermAbsent, setWholeTermAbsent] = useState(false)
+  const [errors, setErrors] = useState({})
+  const dirty = JSON.stringify(draftMarks) !== JSON.stringify(originalMarks)
+  useEffect(() => {
+    const rows = readRows()
+    setDraftMarks(rows)
+    setOriginalMarks(rows)
+    setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
+    setErrors({})
+    onDirtyChange(false)
+  // Selection changes are guarded before the key is updated.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey, state.marks])
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
+  useEffect(() => {
+    if (!dirty) return undefined
+    const preventUnload = (event) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', preventUnload)
+    return () => window.removeEventListener('beforeunload', preventUnload)
+  }, [dirty])
+  const changeSelection = (change) => {
+    if (dirty && !window.confirm('You have unsaved marks. Leave without saving?')) return false
+    onDirtyChange(false)
+    change()
+    return true
   }
-  return <section className="panel grid-panel">
+  const updateScore = (index, field, rawValue) => {
+    const value = rawValue.replace(/[^\d.]/g, '')
+    const maximum = field === 'written' ? draftMarks[index].maxWritten : draftMarks[index].maxOral
+    const errorKey = `${draftMarks[index].subject}:${field}`
+    const score = value === '' ? 0 : Number(value)
+    setErrors((current) => ({ ...current, [errorKey]: score > maximum ? `Must be ${maximum} or less.` : '' }))
+    setDraftMarks((current) => current.map((mark, row) => row === index ? { ...mark, [field]: value } : mark))
+  }
+  const toggleAbsent = (index, absent) => {
+    setDraftMarks((current) => current.map((mark, row) => row === index
+      ? { ...mark, absent, wholeTermAbsent: false }
+      : mark))
+    setWholeTermAbsent(false)
+    setErrors({})
+  }
+  const toggleWholeTermAbsent = (absent) => {
+    setWholeTermAbsent(absent)
+    setDraftMarks((current) => current.map((mark) => ({ ...mark, absent, wholeTermAbsent: absent })))
+    setErrors({})
+  }
+  const classResults = calculateClassResults(classStudents.map((student) => ({
+    id: student.id,
+    student,
+    marks: subjects.map((subject) => {
+      const isSelected = String(student.id) === String(activeStudent?.id)
+      const mark = isSelected
+        ? draftMarks.find((entry) => entry.subject === subject.subject)
+        : classMarks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject)
+      return {
+        subject: subject.subject,
+        written: Number(mark?.written || 0),
+        oral: Number(mark?.oral || 0),
+        maxWritten: Number(subject.maxWritten),
+        maxOral: Number(subject.maxOral),
+        absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
+      }
+    }),
+  })), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule)
+  const selectedResult = classResults.find((result) => String(result.id) === String(activeStudent?.id))
+  const fieldErrors = Object.values(errors).some(Boolean)
+  const saveCurrent = async () => {
+    if (!activeStudent || fieldErrors) return false
+    const records = draftMarks.map((mark) => {
+      const existing = classMarks.find((item) => String(item.studentId) === String(activeStudent.id) && item.subject === mark.subject)
+      return {
+        ...existing,
+        id: existing?.id || `${activeStudent.id}-${selectedSession}-${term}-${mark.subject}`,
+        studentId: activeStudent.id,
+        className,
+        session: selectedSession,
+        term,
+        subject: mark.subject,
+        written: mark.absent ? 0 : Number(mark.written || 0),
+        oral: mark.absent ? 0 : Number(mark.oral || 0),
+        maxWritten: mark.maxWritten,
+        maxOral: mark.maxOral,
+        absent: mark.absent,
+        wholeTermAbsent: wholeTermAbsent,
+      }
+    })
+    const success = await onSaveMarks(records)
+    if (success) onDirtyChange(false)
+    return success
+  }
+  const filteredStudents = classStudents.filter((student) =>
+    `${student.name} ${student.regNo}`.toLowerCase().includes(studentSearch.toLowerCase()),
+  )
+  const visibleStudentOptions = activeStudent && !filteredStudents.some((student) => student.id === activeStudent.id)
+    ? [activeStudent, ...filteredStudents]
+    : filteredStudents
+  const studentIndex = classStudents.findIndex((student) => String(student.id) === String(activeStudent?.id))
+  const selectStudent = (id) => changeSelection(() => setSelectedStudentId(id))
+  const changeClass = (name) => changeSelection(() => {
+    setSelectedClass(name)
+    setSelectedStudentId('')
+    setClassFilter(name)
+  })
+  const changeTerm = (value) => changeSelection(() => setTerm(value))
+  const changeSession = (value) => changeSelection(() => setSelectedSession(value))
+  return <section className="panel grid-panel results-editor">
     <div className="grid-toolbar">
-      <div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((item) => <option key={item}>{item}</option>)}</select></div>
-      <div className="filter-group"><label>Term</label><select value={term} onChange={(event) => setTerm(event.target.value)}>{['1st', '2nd', 'Final'].map((item) => <option key={item}>{item}</option>)}</select></div>
-      <span className="result-count">{students.length} students</span>
+      <div className="filter-group"><label>Class</label><select value={className} onChange={(event) => changeClass(event.target.value)}>{availableClasses.map((item) => <option key={item}>{item}</option>)}</select></div>
+      <div className="filter-group"><label>Term</label><select value={term} onChange={(event) => changeTerm(event.target.value)}>{terms.map((item) => <option key={item}>{item}</option>)}</select></div>
+      <div className="filter-group"><label>Session</label><select value={selectedSession} onChange={(event) => changeSession(event.target.value)}>{sessions.map((item) => <option key={item}>{item}</option>)}</select></div>
+      <span className="result-count">{classStudents.length} students</span>
     </div>
     <div className="results-intro">
-      <div><h3>Examination marks</h3><p>Enter marks within the Written and Oral maximums set for each class subject.</p></div>
-      <button className="print-button" onClick={() => onPreview({ type: 'results', students, results, term, session, title: `${term} examination result cards`, summary: `${students.length} result cards` })}><Printer size={17} />Print result cards</button>
+      <div><h3>Examination marks</h3><p>Enter marks for one student. Changes are saved only when you press Save marks.</p></div>
+      <div className="results-print-actions">
+        <button className="secondary-button" onClick={() => onPreview({ type: 'gazette', students: classStudents, results: classResults, term, session: selectedSession, title: `${className} ${term} Result Gazette`, summary: `${classStudents.length} students` })}><Printer size={17} />Result Gazette</button>
+        <button className="print-button" onClick={() => onPreview({ type: 'results', students: classStudents, results: classResults, term, session: selectedSession, title: `${term} examination result cards`, summary: `${classStudents.length} result cards` })}><Printer size={17} />Print result cards</button>
+      </div>
     </div>
-    <div className="table-wrap"><table className="data-table marks-table">
-      <thead><tr><th>Student</th><th>Subject</th><th>Written</th><th>Oral</th><th>Total</th><th>Percent</th><th>Grade</th><th>Position</th></tr></thead>
-      <tbody>{students.flatMap((student) => subjectsForClass(student.className).map((subject) => {
-        const mark = classMarks.find((item) =>
-          String(item.studentId) === String(student.id)
-          && item.className === student.className
-          && item.subject === subject.subject,
-        ) || {}
-        const result = results.find((item) => String(item.id) === String(student.id))
-        return <tr key={`${student.id}-${subject.subject}`}>
-          <td>{student.name}<small>{student.regNo}</small></td>
-          <td>{subject.subject}</td>
-          <td><input aria-label={`${student.name} ${subject.subject} written marks, maximum ${subject.maxWritten}`} className="grid-input marks-input" type="number" min="0" max={subject.maxWritten} defaultValue={mark.written ?? ''} onBlur={(event) => saveMark(student, subject, 'written', event.target.value)} /></td>
-          <td><input aria-label={`${student.name} ${subject.subject} oral marks, maximum ${subject.maxOral}`} className="grid-input marks-input" type="number" min="0" max={subject.maxOral} defaultValue={mark.oral ?? ''} onBlur={(event) => saveMark(student, subject, 'oral', event.target.value)} /></td>
-          <td>{result?.total || 0}</td><td>{result ? `${result.percentage.toFixed(1)}%` : '—'}</td><td>{result?.grade || '—'}</td><td>{result ? `#${result.position}` : '—'}</td>
-        </tr>
-      }))}</tbody>
-    </table></div>
+    <div className="student-mark-selector">
+      <label>Find student<input type="search" placeholder="Search name or Reg. No." value={studentSearch} onChange={(event) => setStudentSearch(event.target.value)} /></label>
+      <label>Student<select value={activeStudent?.id || ''} onChange={(event) => selectStudent(event.target.value)}>{visibleStudentOptions.map((student) => <option key={student.id} value={student.id}>{student.name} · {student.regNo}</option>)}</select></label>
+      <button className="secondary-button" disabled={studentIndex <= 0} onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}>Previous student</button>
+      <span className="student-position">{classStudents.length ? `${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}</span>
+      <button className="secondary-button" disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1} onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}>Next student</button>
+    </div>
+    {activeStudent ? <>
+      {dirty && <p className="unsaved-indicator" role="status">Unsaved changes</p>}
+      <div className="whole-term-toggle"><label><input type="checkbox" checked={wholeTermAbsent} onChange={(event) => toggleWholeTermAbsent(event.target.checked)} />Absent in whole term</label></div>
+      <div className="table-wrap"><table className="data-table marks-entry-table">
+        <thead><tr><th>Subject</th><th>Written</th><th>Oral</th><th>Subject Total</th><th>Absent</th></tr></thead>
+        <tbody>{draftMarks.map((mark, index) => {
+          const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
+          const maximum = mark.maxWritten + mark.maxOral
+          return <tr key={mark.subject}>
+            <td>{mark.subject}</td>
+            <td><div className="mark-field"><input type="text" inputMode="decimal" aria-label={`${mark.subject} Written marks`} value={mark.written} disabled={mark.absent} onChange={(event) => updateScore(index, 'written', event.target.value)} /><span>/ {mark.maxWritten}</span></div>{errors[`${mark.subject}:written`] && <small className="field-error">{errors[`${mark.subject}:written`]}</small>}</td>
+            <td><div className="mark-field"><input type="text" inputMode="decimal" aria-label={`${mark.subject} Oral marks`} value={mark.oral} disabled={mark.absent} onChange={(event) => updateScore(index, 'oral', event.target.value)} /><span>/ {mark.maxOral}</span></div>{errors[`${mark.subject}:oral`] && <small className="field-error">{errors[`${mark.subject}:oral`]}</small>}</td>
+            <td>{mark.absent ? 'ABS' : `${total} / ${maximum}`}</td>
+            <td><input type="checkbox" aria-label={`${mark.subject} absent`} checked={mark.absent} onChange={(event) => toggleAbsent(index, event.target.checked)} /></td>
+          </tr>
+        })}</tbody>
+      </table></div>
+      <div className="marks-summary">
+        <span>Grand Total <strong>{selectedResult?.total || 0} / {selectedResult?.maximum || 0}</strong></span>
+        <span>Percentage <strong>{selectedResult ? `${selectedResult.percentage.toFixed(2)}%` : '0.00%'}</strong></span>
+        <span>Grade <strong>{selectedResult?.grade || '—'}</strong></span>
+        <span>Position <strong>{selectedResult?.position ? `#${selectedResult.position}` : '—'}</strong></span>
+        <span>Class average <strong>{selectedResult ? `${selectedResult.classAverage.toFixed(2)}%` : '0.00%'}</strong></span>
+      </div>
+      <div className="marks-save-actions"><button className="primary-button" disabled={!dirty || fieldErrors} onClick={saveCurrent}>Save marks</button><button className="primary-button" disabled={!dirty || fieldErrors} onClick={async () => { if (await saveCurrent() && studentIndex < classStudents.length - 1) setSelectedStudentId(classStudents[studentIndex + 1].id) }}>Save and next student</button></div>
+    </> : <EmptyState title="No students in this class" message="Choose a class with active students to enter marks." />}
   </section>
 }
 
@@ -1076,7 +1188,7 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
       || calculateStudentBill(student, { month: printMonth, feeRates: state.settings.feeRates, settings: { ...DEFAULT_SETTINGS, ...state.settings } }),
   })).filter(({ bill }) => Number(bill.totalPayable) > 0)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
-  return <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="print-preview-modal"><div className="print-modal-heading"><div><span className="eyebrow">PRINT STATION</span><h2>{preview.title}</h2><p>{preview.summary}</p></div><div><button className="print-button" onClick={() => window.print()}><Printer size={17} />Print now</button><button className="icon-button" onClick={onClose}><X size={20} /></button></div></div><div className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`} data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}>{preview.type === 'vouchers' ? slips.map(({ student, bill }) => <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} />) : preview.type === 'results' ? students.map((student) => <ResultCard key={student.id} student={student} result={preview.results?.find((item) => item.id === student.id)} term={preview.term || preview.title} session={preview.session} settings={state.settings} />) : <div className="print-report"><img src={state.settings.logo || '/ams_logo.png'} alt="" /><h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1><h2>{preview.title}</h2><p>{preview.summary}</p><table className="data-table"><thead><tr><th>Student</th><th>Class</th><th>Reg. No.</th><th>Amount due</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.className}</td><td>{student.regNo}</td><td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td></tr>)}</tbody></table></div>}</div><div className="print-footer"><span>Page preview · {recordCount} record{recordCount === 1 ? '' : 's'}</span><button className="secondary-button" onClick={onClose}>Done</button></div></section></div>
+  return <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="print-preview-modal"><div className="print-modal-heading"><div><span className="eyebrow">PRINT STATION</span><h2>{preview.title}</h2><p>{preview.summary}</p></div><div><button className="print-button" onClick={() => window.print()}><Printer size={17} />Print now</button><button className="icon-button" onClick={onClose}><X size={20} /></button></div></div><div className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`} data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}>{preview.type === 'vouchers' ? slips.map(({ student, bill }) => <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} />) : preview.type === 'results' ? students.map((student) => <ResultCard key={student.id} student={student} result={preview.results?.find((item) => item.id === student.id)} term={preview.term || preview.title} session={preview.session} settings={state.settings} />) : preview.type === 'gazette' ? <ResultGazette results={preview.results || []} term={preview.term || preview.title} session={preview.session} settings={state.settings} /> : <div className="print-report"><img src={state.settings.logo || '/ams_logo.png'} alt="" /><h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1><h2>{preview.title}</h2><p>{preview.summary}</p><table className="data-table"><thead><tr><th>Student</th><th>Class</th><th>Reg. No.</th><th>Amount due</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.className}</td><td>{student.regNo}</td><td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td></tr>)}</tbody></table></div>}</div><div className="print-footer"><span>Page preview · {recordCount} record{recordCount === 1 ? '' : 's'}</span><button className="secondary-button" onClick={onClose}>Done</button></div></section></div>
 }
 
 function FeeSlip({ student, bill, settings, month }) {
@@ -1087,7 +1199,32 @@ function FeeSlip({ student, bill, settings, month }) {
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
   const avatar = student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const status = result ? (result.grade === 'F' ? 'Fail' : 'Pass') : 'Pending'
-  return <article className="result-card-print"><div className="print-school-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><p>Student Result Card · {term} · Session {session || '—'}</p></div></div><div className="result-student"><img src={student.photoLink || avatar} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p></div></div><table><thead><tr><th>Subject</th><th>Total marks</th><th>Written</th><th>Oral</th><th>Obtained</th></tr></thead><tbody>{(result?.marks || []).map((mark) => <tr key={mark.subject}><td>{mark.subject || 'Subject'}</td><td>{Number(mark.maxWritten || 0) + Number(mark.maxOral || 0)}</td><td>{mark.written || 0}</td><td>{mark.oral || 0}</td><td>{Number(mark.written || 0) + Number(mark.oral || 0)}</td></tr>)}</tbody><tfoot><tr><th>Result</th><th>{result?.maximum || 0}</th><th colSpan="2">{result?.percentage?.toFixed(2) || '0.00'}% · {result?.grade || '—'}</th><th>{result?.total || 0}</th></tr></tfoot></table><div className="result-summary"><span>Result status: <strong>{status}</strong></span><span>Class position: <strong>{result?.position ? `#${result.position}` : '—'}</strong></span><span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span></div><p>Teacher remarks: ____________________________________</p><p className="signature-row">Class Teacher: _______________ Principal: _______________</p></article>
+  return <article className="result-card-print"><div className="print-school-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><p>Student Result Card · {term} · Session {session || '—'}</p></div></div><div className="result-student"><img src={student.photoLink || avatar} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p></div></div><table><thead><tr><th>Subject</th><th>Written</th><th>Oral</th><th>Subject Total</th></tr></thead><tbody>{(result?.marks || []).map((mark) => {
+    const absent = Boolean(mark.absent || mark.wholeTermAbsent)
+    const maxWritten = Number(mark.maxWritten || 0)
+    const maxOral = Number(mark.maxOral || 0)
+    const obtained = Number(mark.written || 0) + Number(mark.oral || 0)
+    return <tr key={mark.subject}><td>{mark.subject || 'Subject'}</td><td>{absent ? 'ABS' : `${mark.written || 0} / ${maxWritten}`}</td><td>{absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td><td>{absent ? 'ABS' : `${obtained} / ${maxWritten + maxOral}`}</td></tr>
+  })}</tbody><tfoot><tr><th>Grand Total</th><th>{result?.total || 0} / {result?.maximum || 0}</th><th>Percentage</th><th>{result?.percentage?.toFixed(2) || '0.00'}% · Grade {result?.grade || '—'}</th></tr><tr><th>Position</th><th colSpan="3">{result?.position ? `#${result.position}` : '—'}</th></tr></tfoot></table><div className="result-summary"><span>Result status: <strong>{status}</strong></span><span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span></div><p>Teacher remarks: ____________________________________</p><p className="signature-row">Class Teacher: _______________ Principal: _______________</p></article>
+}
+
+function ResultGazette({ results, term, session, settings }) {
+  const subjects = [...new Set(results.flatMap((result) => (result.marks || []).map((mark) => mark.subject)))]
+  return <article className="result-gazette-print">
+    <header><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><h2>{term} Result Gazette · {session}</h2></div></header>
+    <div className="table-wrap"><table><thead><tr><th rowSpan="2">Reg. No.</th><th rowSpan="2">Student</th>{subjects.map((subject) => <th key={subject} colSpan="3">{subject}</th>)}<th rowSpan="2">Grand Total</th><th rowSpan="2">%</th><th rowSpan="2">Grade</th><th rowSpan="2">Position</th></tr><tr>{subjects.flatMap((subject) => [<th key={`${subject}-written`}>Written</th>, <th key={`${subject}-oral`}>Oral</th>, <th key={`${subject}-total`}>Total</th>])}</tr></thead>
+      <tbody>{results.map((result) => <tr key={result.id}><td>{result.student.regNo}</td><td>{result.student.name}</td>{subjects.flatMap((name) => {
+        const mark = result.marks.find((item) => item.subject === name)
+        const absent = Boolean(mark?.absent)
+        const totalMaximum = Number(mark?.maxWritten || 0) + Number(mark?.maxOral || 0)
+        return [
+          <td key={`${result.id}-${name}-written`}>{absent ? 'ABS' : `${mark?.written || 0} / ${mark?.maxWritten || 0}`}</td>,
+          <td key={`${result.id}-${name}-oral`}>{absent ? 'ABS' : `${mark?.oral || 0} / ${mark?.maxOral || 0}`}</td>,
+          <td key={`${result.id}-${name}-total`}>{absent ? 'ABS' : `${Number(mark?.written || 0) + Number(mark?.oral || 0)} / ${totalMaximum}`}</td>,
+        ]
+      })}<td>{result.total} / {result.maximum}</td><td>{result.percentage.toFixed(2)}%</td><td>{result.grade || '—'}</td><td>{result.position ? `#${result.position}` : '—'}</td></tr>)}</tbody>
+    </table></div>
+  </article>
 }
 
 function EmptyState({ title, message, action, onClick }) {

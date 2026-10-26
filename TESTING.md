@@ -52,3 +52,16 @@ Run `npm test` and `npm run build`.
 | Class fee columns and effective date | Change tuition, Paper Fund and Exam Fee amounts with a future effective month; make bills on either side of that month. | Each class amount is used only when that fee is enabled for its month, and the old schedule remains active before the effective month. |
 | School details and numbering | Change the logo/session label, add an admission without entering a Reg. No. or Roll No., then reload. | The updated branding persists and appears on login/header/slips/results. IDs follow the configured formats, and the next roll is allocated within its class. |
 | Backup and passwords | Download an AMS Excel backup, restore it as Owner, then try restore as Admin. In Sheets mode, change own credentials and (as Owner) the Admin password. | Backup round-trips the stored state; Admin restore is rejected. Password updates are authenticated, hashed by Apps Script, and logged without writing the secret to History. |
+
+## Marks-entry regression checks
+
+Run `npm test` and `npm run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| One-student marks entry | Open Results, select class, term and session, search/select a student, then use Previous/Next. | Only one student's subject rows appear; the counter follows Reg. No. order and each class uses its configured subjects and maxima. |
+| Explicit save and unsaved warning | Edit marks, navigate to another student or page, then choose Cancel and repeat choosing Leave. | Edits show an Unsaved changes indicator, are not written automatically, and selection/page navigation is cancelled or proceeds only after confirmation. Save marks persists the student's set; Save and next persists then opens the next student. |
+| Mark maximum validation | Enter a Written or Oral mark above its configured maximum. | The field shows a validation message, Save is disabled, and no mark record is written. |
+| Subject and whole-term absence | Mark one subject Absent, then test Absent in whole term; save and reload. | Absent disables the marks fields, is not treated as a validation error, and prints ABS. With the default rule, absent subjects count as zero against their maximum; the configurable excluded rule removes them from totals. |
+| Live totals and result printouts | Change a mark without saving and inspect the live summary, Result Gazette and result card previews. | Grand Total / Out of, percentage, grade, class position and class average update. Gazette and cards show Written, Oral, Subject Total with maxima and ABS where applicable. |
+| Marks batch persistence | Attempt a batch containing one valid mark and one over-maximum mark, then save a valid absent mark. | Validation rejects the invalid batch before any row is written; a valid absent row persists with zero marks and configured maxima. |
