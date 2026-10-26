@@ -708,7 +708,36 @@ function ReportsPage({ students, bills, onPreview }) {
 }
 
 function HistoryPage({ history }) {
-  return <section className="panel grid-panel"><div className="panel-heading"><div><h3>Activity history</h3><p>A record of changes made in the school office.</p></div><span className="status-chip status-no-fee"><Shield size={13} />Owner only</span></div>{history.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date & time</th><th>Person</th><th>Action</th><th>Record</th></tr></thead><tbody>{[...history].reverse().map((entry) => <tr key={entry.id}><td>{new Date(entry.time).toLocaleString()}</td><td>{entry.user}</td><td>{entry.action}</td><td>{entry.record}</td></tr>)}</tbody></table></div> : <EmptyState title="No activity yet" message="Changes and payments will appear here as the school register is used." />}</section>
+  const [userFilter, setUserFilter] = useState('')
+  const [actionFilter, setActionFilter] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const users = [...new Set(history.map((entry) => entry.user).filter(Boolean))].sort()
+  const actions = [...new Set(history.map((entry) => entry.action).filter(Boolean))].sort()
+  const filtered = [...history].reverse().filter((entry) => {
+    const date = String(entry.time || '').slice(0, 10)
+    return (!userFilter || entry.user === userFilter)
+      && (!actionFilter || entry.action === actionFilter)
+      && (!fromDate || date >= fromDate)
+      && (!toDate || date <= toDate)
+  })
+  const formatValue = (value) => {
+    if (value === null || value === undefined || value === '') return '—'
+    if (typeof value === 'string') {
+      try { return JSON.stringify(JSON.parse(value), null, 2) } catch { return value }
+    }
+    return JSON.stringify(value, null, 2)
+  }
+  return <section className="panel grid-panel"><div className="panel-heading"><div><h3>Activity history</h3><p>A record of changes made in the school office.</p></div><span className="status-chip status-no-fee"><Shield size={13} />Owner only</span></div>
+    <div className="history-filters">
+      <label>From<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
+      <label>To<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+      <label>User<select value={userFilter} onChange={(event) => setUserFilter(event.target.value)}><option value="">All users</option>{users.map((user) => <option key={user}>{user}</option>)}</select></label>
+      <label>Action<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="">All actions</option>{actions.map((action) => <option key={action}>{action}</option>)}</select></label>
+      <span className="result-count">{filtered.length} records</span>
+    </div>
+    {filtered.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date & time</th><th>Person</th><th>Action</th><th>Record</th><th>Old value</th><th>New value</th></tr></thead><tbody>{filtered.map((entry) => <tr key={entry.id}><td>{new Date(entry.time).toLocaleString()}</td><td>{entry.user || '—'}</td><td>{entry.action || '—'}</td><td>{entry.record || '—'}</td><td><details><summary>View</summary><pre>{formatValue(entry.oldValue)}</pre></details></td><td><details><summary>View</summary><pre>{formatValue(entry.newValue)}</pre></details></td></tr>)}</tbody></table></div> : <EmptyState title="No matching activity" message={history.length ? 'Try widening the dates or clearing the user/action filters.' : 'Changes and payments will appear here as the school register is used.'} />}
+  </section>
 }
 
 function SubjectsConfigEditor({ subjectsByClass, onChange, flash }) {
