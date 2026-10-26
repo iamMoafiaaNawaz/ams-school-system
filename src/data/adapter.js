@@ -22,6 +22,13 @@ const numeric = (value) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+function formatFamilyId(format, serial) {
+  const pattern = String(format || 'F####')
+  const hashes = pattern.match(/#+/)
+  if (!hashes) throw new Error('Family ID format must contain at least one # placeholder.')
+  return pattern.replace(hashes[0], String(serial).padStart(hashes[0].length, '0'))
+}
+
 function normalizeStudent(row, index) {
   const student = Object.fromEntries(Object.entries(row).map(([key, value]) => [
     key.toLowerCase().replace(/[^a-z0-9]/g, ''),
@@ -224,7 +231,7 @@ export function assignMissingFamilyIds(data) {
     let familyId = knownFamilies.get(father)
     if (!familyId) {
       nextNumber += 1
-      familyId = `F${String(nextNumber).padStart(4, '0')}`
+      familyId = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
       knownFamilies.set(father, familyId)
     }
     return { ...student, familyId }
@@ -324,9 +331,13 @@ export class LocalAdapter {
       const nextNumber = [...this.memory.students, ...this.memory.families].reduce((largest, item) =>
         Math.max(largest, Number(String(item.familyId || item.id || '').replace(/\D/g, '')) || 0), 0,
       ) + 1
-      familyId = `F${String(nextNumber).padStart(4, '0')}`
+      familyId = formatFamilyId(this.memory.settings.familyIdFormat, nextNumber)
       await this.save('families', { id: familyId, familyId, fatherName, createdOn: new Date().toISOString() }, user)
     }
+    const existingRoll = existing && existing.className === className ? existing.rollNo : ''
+    const nextRoll = this.memory.students
+      .filter((item) => item.className === className && String(item.id) !== regNo)
+      .reduce((maximum, item) => Math.max(maximum, Number(item.rollNo) || 0), 0) + 1
     return this.save('students', {
       ...student,
       id: regNo,
@@ -336,6 +347,7 @@ export class LocalAdapter {
       className,
       sex,
       familyId,
+      rollNo: student.rollNo || existingRoll || String(nextRoll),
     }, user)
   }
 
@@ -351,7 +363,7 @@ export class LocalAdapter {
         .map((bill) => [String(bill.studentId), bill.remaining]),
     )
     const calculated = calculateFamilyBills(activeStudents, {
-      month: String(month).split(' ')[0],
+      month,
       feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
       settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
       previousRemainingByStudent,
@@ -462,17 +474,55 @@ export class LocalAdapter {
     return this.getState()
   }
 
+  async restoreBackup(data, user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can restore a school backup.')
+    if (!data || !Array.isArray(data.students) || !data.settings) throw new Error('Choose a complete AMS backup file.')
+    if (!this.memory) await this.initialize()
+    const oldValue = { students: this.memory.students.length, bills: this.memory.bills.length, marks: this.memory.marks.length }
+    this.memory = {
+      ...initialState(),
+      ...structuredClone(data),
+      settings: { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(data.settings) },
+      initialized: true,
+    }
+    this.recordHistory({ user, action: 'Restored backup', record: 'School data', oldValue, newValue: { students: this.memory.students.length, bills: this.memory.bills.length, marks: this.memory.marks.length } })
+    await this.persist()
+    return this.getState()
+  }
+
   async updateSettings(settings, user = 'Owner') {
     const oldValue = this.memory.settings
+    const { effectiveFromMonth, ...persistedSettings } = settings
+    const feeScheduleChanged = ['feeRates', 'paperFundRates', 'examFeeRates'].some((key) =>
+      persistedSettings[key] && JSON.stringify(persistedSettings[key]) !== JSON.stringify(oldValue[key]),
+    )
+    const feeRateHistory = [...(oldValue.feeRateHistory || [])]
+    if (feeScheduleChanged) {
+      if (!feeRateHistory.length) {
+        feeRateHistory.push({
+          effectiveFrom: '1900-01',
+          feeRates: structuredClone(oldValue.feeRates || DEFAULT_FEE_RATES),
+          paperFundRates: structuredClone(oldValue.paperFundRates || {}),
+          examFeeRates: structuredClone(oldValue.examFeeRates || {}),
+        })
+      }
+      feeRateHistory.push({
+        effectiveFrom: effectiveFromMonth || new Date().toISOString().slice(0, 7),
+        feeRates: structuredClone(persistedSettings.feeRates || oldValue.feeRates || DEFAULT_FEE_RATES),
+        paperFundRates: structuredClone(persistedSettings.paperFundRates || oldValue.paperFundRates || {}),
+        examFeeRates: structuredClone(persistedSettings.examFeeRates || oldValue.examFeeRates || {}),
+      })
+      persistedSettings.feeRateHistory = feeRateHistory
+    }
     this.memory.settings = {
       ...this.memory.settings,
-      ...settings,
-      subjectsByClass: settings.subjectsByClass
-        ? structuredClone(settings.subjectsByClass)
+      ...persistedSettings,
+      subjectsByClass: persistedSettings.subjectsByClass
+        ? structuredClone(persistedSettings.subjectsByClass)
         : this.memory.settings.subjectsByClass || createDefaultSubjectsByClass(),
     }
-    if (settings.subjectsByClass) {
-      this.memory.subjects = Object.entries(settings.subjectsByClass).flatMap(([className, subjects]) =>
+    if (persistedSettings.subjectsByClass) {
+      this.memory.subjects = Object.entries(persistedSettings.subjectsByClass).flatMap(([className, subjects]) =>
         subjects.map((subject, index) => ({
           id: `${className}-${subject.subject}`,
           className,
@@ -624,19 +674,23 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async updateSettings(settings, user = 'Owner') {
-    const subjectsOnly = Object.keys(settings).length === 1 && settings.subjectsByClass
+    const { effectiveFromMonth, ...requestedSettings } = settings
     if (!navigator.onLine) {
-      if (subjectsOnly) {
-        await super.updateSettings(settings, user)
-        this.enqueue('saveSubjectsConfig', { subjectsByClass: settings.subjectsByClass, user })
-        return this.memory.settings
-      }
-      this.memory.settings = { ...this.memory.settings, ...settings }
-      this.enqueue('saveSettings', { settings, user })
-      await this.persist()
-      return this.memory.settings
+      const updated = await super.updateSettings(settings, user)
+      const queuedSettings = { ...requestedSettings }
+      if (['feeRates', 'paperFundRates', 'examFeeRates'].some((key) => requestedSettings[key])) queuedSettings.feeRateHistory = updated.feeRateHistory
+      this.enqueue('saveSettings', { settings: queuedSettings, user })
+      return updated
     }
-    return this.request(subjectsOnly ? 'saveSubjectsConfig' : 'saveSettings', subjectsOnly ? { subjectsByClass: settings.subjectsByClass, user } : { settings, user }, localStorage.getItem('ams-sheets-token') || '')
+    const updated = await super.updateSettings(settings, user)
+    const persistedSettings = { ...requestedSettings }
+    if (['feeRates', 'paperFundRates', 'examFeeRates'].some((key) => requestedSettings[key])) persistedSettings.feeRateHistory = updated.feeRateHistory
+    return this.request('saveSettings', { settings: persistedSettings, user }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async changePassword(data) {
+    if (!navigator.onLine) throw new Error('Connect to the internet before changing a school password.')
+    return this.request('changePassword', data, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async importData(data) {
@@ -646,6 +700,16 @@ export class SheetsAdapter extends LocalAdapter {
       return this.getState()
     }
     return this.request('importData', { ...data, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async restoreBackup(data, user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can restore a school backup.')
+    if (!navigator.onLine) {
+      const restored = await super.restoreBackup(data, user, role)
+      this.enqueue('restoreBackup', { backup: data, user })
+      return restored
+    }
+    return this.request('restoreBackup', { backup: data }, localStorage.getItem('ams-sheets-token') || '')
   }
 
   enqueue(action, data) {

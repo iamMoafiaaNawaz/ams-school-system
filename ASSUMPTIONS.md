@@ -5,7 +5,7 @@
 - **Grade bands:** A+ from 80%, A from 70%, B from 60%, C from 50%, D from 40%, and F below 40%, matching the supplied dummy workbook. Bands can be edited.
 - **Position ties:** competition ranking (1, 2, 2, 4), per class.
 - **Exam fee:** Rs. 0 and no active exam-fee months until the owner configures them.
-- **Third sibling:** siblings are ordered by admission date, then by numeric Reg. No.; the third student's discount is 50% of tuition only.
+- **Third sibling:** siblings are ordered by numeric Reg. No. (the configured admission order); the configured child receives the tuition-only sibling discount.
 - **Discount interaction:** a third sibling receives the sibling 50% discount instead of the ordinary percentage discount. Other students keep their configured percentage discount.
 - **Fee exemptions:** only explicit `No Fee`, `Orphan` or `Staff Child` status values waive all charges. In the provided workbook, the two exemption values are stored in its Status column.
 - **Family IDs:** admission reuses the first existing family with a case-insensitive matching father name; otherwise a new sequential `F0001`-style ID is allocated.
@@ -20,3 +20,17 @@
 - **Offline changes:** queued Sheets edits are sent in order when the device reconnects. If the backend refuses a queued write (for example, an expired sign-in), the queue is retained and a sync error is displayed.
 - **Photo requirements:** supplied avatar placeholders are used; uploading a photo is outside the requested scope.
 - **The Urdu slip note:** an editable reminder to pay by the due date replaces the old fine/penalty wording.
+- **Settings navigation:** the settings sections are a persistent left-side list on desktop and a horizontally scrollable tab strip on phones. Leaving an edited section requires confirmation; saving is explicit and records the settings before/after snapshot.
+- **Effective tuition changes:** a fee-rate history is retained in Settings with an effective `YYYY-MM` boundary. An already-generated bill remains immutable; a bill generated later for an earlier period uses the historical rate applicable to that period.
+- **Fee schedule history:** the same effective-dated schedule snapshot includes tuition, Paper Fund and Exam Fee rates so generated bills for a past effective period can still use the matching amounts.
+- **Per-class ancillary fees:** Paper Fund and Exam Fee amounts are stored separately for each class; their month checklists determine whether those rates are billed.
+- **Class order:** the current ordered class list starts with the requested Nursery, KG, PGJ, PGS sequence. The legacy PGL rate/subject data is retained for existing records, but it is not in the default promotion order.
+- **Legacy PGL students:** if an existing school dataset still contains PGL students, that class is displayed and inserted after the configured preschool classes, immediately before One, so promotion does not send PGL students to Passed Out.
+- **Class order within a family:** the configured sibling discount child is selected by numeric-aware Reg. No. order, per the explicit admission-order rule.
+- **Backup restore scope:** restore accepts only a complete AMS backup, either a supported JSON state file or an AMS-created workbook; it does not accept arbitrary spreadsheets.
+- **Excel restore payload:** AMS-created Excel backups include a hidden, chunked state sheet so that the Owner can restore the exact app state from that workbook. JSON backups are also accepted.
+- **Registration numbers:** new admissions are prefilled with the next sequential `YY###` number for the current admission year; staff may edit it before saving.
+- **Roll numbers:** a blank roll number is assigned as the next integer within the class. Promotion allocates new numbers after the existing target-class maximum.
+- **Password changes:** production password changes verify the current password for a user's own account, use backend hashing, and allow Owner-initiated Admin password changes. Local demo mode has no password store and reports that limitation.
+- **Session timeout:** inactivity is measured from pointer, keyboard or touch activity and returns the app to sign-in after the configured number of minutes.
+- **Local passwords:** the local adapter has no authenticated password store; the Users and security section therefore does not persist passwords locally. Production password changes require the authenticated Sheets backend.

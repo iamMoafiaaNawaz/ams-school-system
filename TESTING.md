@@ -38,3 +38,17 @@ Run `npm.cmd test` and `npm.cmd run build` in PowerShell before these manual che
 | Owner activity history | As Owner, change a student's status and a fee; open History and filter by user, action and dates. Inspect the old/new values. Sign in as Admin and try to open History. | History shows each stored write with old/new values and filters; the History navigation remains Owner-only. |
 | Daily and monthly reports | Record payments for multiple dates in one month; open Reports and change its Report month selector. | Daily collection groups the selected month's payments by date, and class summaries show the selected month's expected, received and remaining totals. Empty months show a clear message. |
 | Marks with missing maxima | Test a result row with configured subject maxima, then inspect a legacy mark with no maximum fields. | Configured maxima control results. A mark without configured maxima does not silently assume 100 Written + 50 Oral; normal Results/Profile flows supply the class configuration. |
+
+## Settings and billing regression checks
+
+Run `npm test` and `npm run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Class fee effective month | Set Class Eight tuition to Rs. 2,100 effective February 2027; generate January and February bills. | January uses the prior rate (Rs. 1,800), February uses Rs. 2,100, and previously generated bills remain unchanged. |
+| Class-specific paper fund | Set October as the only paper-fund month, with One = Rs. 500 and Eight = Rs. 725. Generate October and November bills. | October includes each class's configured amount; November includes zero. |
+| Settings navigation and persistence | Change each section, navigate away without saving, then save and reload. | An unsaved-change indicator and leave warning appear. Only an explicit Save persists that section; saved settings produce a History before/after entry. |
+| Class promotion order | Reorder classes, then promote a class and the final class. | Promotion follows Settings order, and the last class becomes Passed Out. |
+| Class fee columns and effective date | Change tuition, Paper Fund and Exam Fee amounts with a future effective month; make bills on either side of that month. | Each class amount is used only when that fee is enabled for its month, and the old schedule remains active before the effective month. |
+| School details and numbering | Change the logo/session label, add an admission without entering a Reg. No. or Roll No., then reload. | The updated branding persists and appears on login/header/slips/results. IDs follow the configured formats, and the next roll is allocated within its class. |
+| Backup and passwords | Download an AMS Excel backup, restore it as Owner, then try restore as Admin. In Sheets mode, change own credentials and (as Owner) the Admin password. | Backup round-trips the stored state; Admin restore is rejected. Password updates are authenticated, hashed by Apps Script, and logged without writing the secret to History. |

@@ -222,7 +222,8 @@ function writeAction(action, data, identity) {
       case 'recordPayment': result = recordPayment(data, identity); break;
       case 'updatePaymentDate': result = updatePaymentDate(data, identity); break;
       case 'saveMarks': result = saveMarks(data, identity); break;
-      case 'saveSettings': requireRole(identity, ['Owner']); result = saveSettings(data, identity); break;
+      case 'saveSettings': requireRole(identity, ['Owner', 'Admin']); result = saveSettings(data, identity); break;
+      case 'changePassword': result = changePassword(data, identity); break;
       case 'saveSubjectsConfig':
         requireRole(identity, ['Owner', 'Admin']);
         result = saveSubjectsConfig(data, identity);
@@ -232,12 +233,37 @@ function writeAction(action, data, identity) {
       case 'deleteStudent': requireRole(identity, ['Owner']); result = deleteStudent(data, identity); break;
       case 'importData': result = importData(data, identity); break;
       case 'backupNow': requireRole(identity, ['Owner']); result = backupNow(identity); break;
+      case 'restoreBackup': requireRole(identity, ['Owner']); result = restoreBackup(data.backup || {}, identity); break;
       default: throw new Error('Unknown write action: ' + action);
     }
     return result;
   } finally {
     lock.releaseLock();
   }
+}
+
+function changePassword(data, identity) {
+  const targetRole = String(data.targetRole || identity.role);
+  const password = String(data.newPassword || '');
+  if (password.length < 10) throw new Error('Passwords must be at least 10 characters long.');
+  if (targetRole !== identity.role && identity.role !== 'Owner') throw new Error('Admins can change only their own password.');
+  if (!['Owner', 'Admin'].includes(targetRole)) throw new Error('Choose Owner or Admin.');
+  const sheet = sheetFor('Users');
+  const entries = records(sheet);
+  const target = targetRole === identity.role
+    ? entries.find(function (user) { return String(user.User_ID) === String(identity.id); })
+    : entries.find(function (user) { return user.Role === targetRole; });
+  if (!target) throw new Error('The requested account could not be found.');
+  if (targetRole === identity.role && !verifyPassword(String(target.Password_Hash || ''), String(data.currentPassword || ''))) {
+    throw new Error('The current password is not correct.');
+  }
+  const found = findByKey(sheet, 1, target.User_ID);
+  const old = String(found.record.Password_Hash || '');
+  const salt = Utilities.getUuid();
+  const next = salt + '$' + hashPassword(salt, password);
+  sheet.getRange(found.row, 4).setValue(next);
+  logActivity(identity, 'Changed password', 'Users/' + targetRole, '[stored securely]', '[updated securely]');
+  return { changed: true };
 }
 
 function saveRecord(data, identity) {
@@ -261,9 +287,14 @@ function saveStudent(student, identity, mode) {
   if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.');
   const old = existing ? JSON.stringify(existing.record) : '';
   const familyId = findOrCreateFamily(fatherName);
+  const classRolls = records(sheet).filter(function (row) {
+    return row.Class === className && String(row.Student_ID) !== id;
+  }).map(function (row) { return Number(row.Roll_No) || 0; });
+  const rollNo = student.rollNo || (existing && existing.record.Class === className && existing.record.Roll_No)
+    || String(Math.max(0, ...classRolls) + 1);
   const record = mapRecord('Students', Object.assign({}, student, {
     id: id, regNo: id, name: name, fatherName: fatherName, className: className,
-    sex: sex, familyId: familyId, status: student.status || 'Active',
+    sex: sex, familyId: familyId, status: student.status || 'Active', rollNo: rollNo,
   }));
   upsert(sheet, record, null, id);
   logActivity(identity, existing ? 'Updated student' : 'Added student', 'Students/' + id, old, JSON.stringify(record));
@@ -278,9 +309,16 @@ function findOrCreateFamily(fatherName) {
   const nextNumber = records(sheet).reduce(function (maximum, family) {
     return Math.max(maximum, Number(String(family.Family_ID || '').replace(/\D/g, '')) || 0);
   }, 0) + 1;
-  const id = 'F' + String(nextNumber).padStart(4, '0');
+  const id = formatFamilyId(settingsMap().familyIdFormat || 'F####', nextNumber);
   sheet.appendRow([id, fatherName, '', '', new Date().toISOString()]);
   return id;
+}
+
+function formatFamilyId(format, serial) {
+  const pattern = String(format || 'F####');
+  const match = pattern.match(/#+/);
+  if (!match) throw new Error('Family ID format must contain at least one # placeholder.');
+  return pattern.replace(match[0], String(serial).padStart(match[0].length, '0'));
 }
 
 function generateBills(data, identity) {
@@ -304,20 +342,46 @@ function generateBills(data, identity) {
 }
 
 function calculateBill(student, month) {
-  const family = records(sheetFor('Students')).filter(function (item) { return item.Family_ID === student.Family_ID && item.Status === 'Active'; }).sort(function (a, b) { return String(a.Admission_Date || a.Student_ID).localeCompare(String(b.Admission_Date || b.Student_ID), undefined, { numeric: true }); });
+  const family = records(sheetFor('Students')).filter(function (item) { return item.Family_ID === student.Family_ID && item.Status === 'Active'; }).sort(function (a, b) { return String(a.Student_ID).localeCompare(String(b.Student_ID), undefined, { numeric: true }); });
   const position = family.findIndex(function (item) { return item.Student_ID === student.Student_ID; });
   const settings = settingsMap();
-  const rates = records(sheetFor('Fee_Structure')).find(function (item) { return item.Class === student.Class; }) || {};
-  const noFee = /no fee|orphan|staff child/i.test(String(student.Exemption_Status || ''));
-  const tuition = Number(rates.Base_Tuition_Fee || 0);
-  const discountPercent = Math.min(100, Math.max(0, Number(student.Discount_Percent || 0)));
-  const siblingDiscount = noFee ? 0 : position === 2 ? Math.round(tuition * 0.5) : Math.round(tuition * discountPercent / 100);
+  const storedRates = records(sheetFor('Fee_Structure')).reduce(function (result, item) {
+    result[item.Class] = Number(item.Base_Tuition_Fee || 0);
+    return result;
+  }, {});
+  const rateHistory = parseJsonSetting(settings.feeRateHistory || settings.Fee_Rate_History, []);
+  const billMonth = monthKey(month);
+  const matchingRate = rateHistory.filter(function (entry) {
+    return entry.effectiveFrom && monthKey(entry.effectiveFrom) <= billMonth;
+  }).sort(function (a, b) { return monthKey(a.effectiveFrom).localeCompare(monthKey(b.effectiveFrom)); }).pop();
+  const rates = matchingRate && matchingRate.feeRates
+    ? matchingRate.feeRates
+    : storedRates;
+  const noFeeStatuses = parseJsonSetting(settings.noFeeStatuses || settings.No_Fee_Statuses, ['Orphan', 'Staff Child']);
+  const exemptionStatus = String(student.Exemption_Status || '');
+  const noFee = exemptionStatus.toLowerCase() === 'no fee'
+    || noFeeStatuses.some(function (status) { return exemptionStatus.toLowerCase().indexOf(String(status).toLowerCase()) >= 0; });
+  const tuition = Number(rates[student.Class] || 0);
+  const maximumDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent || 100)));
+  const discountPercent = Math.min(maximumDiscount, Math.max(0, Number(student.Discount_Percent || 0)));
+  const siblingChild = Math.max(1, Number(settings.siblingDiscountChild || 3));
+  const siblingEnabled = String(settings.siblingDiscountEnabled) !== 'false';
+  const siblingPercent = Math.max(0, Math.min(maximumDiscount, Number(settings.siblingDiscountPercent || 50)));
+  const siblingDiscount = noFee ? 0 : position === siblingChild - 1 && siblingEnabled
+    ? Math.round(tuition * siblingPercent / 100)
+    : Math.round(tuition * discountPercent / 100);
   const paperMonths = parseJsonSetting(settings.paperFundMonths || settings.Paper_Fund_Months, []);
   const monthName = month.split(' ')[0].toLowerCase();
-  const paperFund = !noFee && paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; }) ? Number(settings.paperFundRate ?? settings.Paper_Fund_Rate ?? rates.Paper_Fund_Rate ?? 0) : 0;
+  const paperRates = matchingRate && matchingRate.paperFundRates
+    ? matchingRate.paperFundRates
+    : parseJsonSetting(settings.paperFundRates || settings.Paper_Fund_Rates, {});
+  const examRates = matchingRate && matchingRate.examFeeRates
+    ? matchingRate.examFeeRates
+    : parseJsonSetting(settings.examFeeRates || settings.Exam_Fee_Rates, {});
+  const paperFund = !noFee && paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; }) ? Number(paperRates[student.Class] ?? settings.paperFundRate ?? settings.Paper_Fund_Rate ?? 0) : 0;
   const examMonths = parseJsonSetting(settings.examFeeMonths || settings.Exam_Fee_Months, []);
   const examFee = !noFee && examMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
-    ? Number(settings.examFeeRate ?? settings.Exam_Fee_Rate ?? rates.Exam_Fee_Rate ?? 0)
+    ? Number(examRates[student.Class] ?? settings.examFeeRate ?? settings.Exam_Fee_Rate ?? 0)
     : 0;
   const arrears = previousBalance(student.Student_ID, month);
   const other = noFee ? 0 : Math.max(0, Number(student.Other || 0));
@@ -328,6 +392,14 @@ function calculateBill(student, month) {
     Other: other, Arrears: noFee ? 0 : arrears, Total_Payable: total,
     Received: 0, Remaining: total, Payment_Status: noFee ? 'No Fee' : 'Unpaid', Receipt_No: nextReceiptNumber(settings),
   };
+}
+
+function monthKey(value) {
+  const text = String(value || '');
+  const yearMonth = text.match(/^(\d{4})-(\d{1,2})$/);
+  if (yearMonth) return yearMonth[1] + '-' + String(yearMonth[2]).padStart(2, '0');
+  const date = new Date(text + ' 1');
+  return isNaN(date.getTime()) ? text : date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
 }
 
 function previousBalance(studentId, month) {
@@ -377,6 +449,14 @@ function saveMarks(data, identity) {
 
 function saveSettings(data, identity) {
   const settings = data.settings || {};
+  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes'];
+  if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(key) >= 0; })) {
+    throw new Error('Only the Owner can change one or more of these settings.');
+  }
+  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'grades', 'passPercentage', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
+  if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return adminAllowed.indexOf(key) < 0; })) {
+    throw new Error('This setting is not available to Admin.');
+  }
   const sheet = sheetFor('Settings');
   if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass }, identity);
   Object.keys(settings).forEach(function (key) {
@@ -486,6 +566,51 @@ function importData(data, identity) {
   return { imported: students.length };
 }
 
+function restoreBackup(backup, identity) {
+  if (!backup || !Array.isArray(backup.students) || !backup.settings) throw new Error('Choose a complete AMS backup file.');
+  const settings = backup.settings;
+  replaceBackupRows('Students', backup.students.map(function (row) { return mapRecord('Students', row); }));
+  const families = backup.families && backup.families.length
+    ? backup.families
+    : [...new Map(backup.students.map(function (student) {
+      return [student.familyId, { id: student.familyId, familyId: student.familyId, fatherName: student.fatherName }];
+    })).values()];
+  replaceBackupRows('Families', families.map(function (row) { return mapRecord('Families', row); }));
+  replaceBackupRows('Monthly_Billing', (backup.bills || []).map(function (row) { return mapRecord('Monthly_Billing', row); }));
+  replaceBackupRows('Payments', (backup.payments || []).map(function (row) { return mapRecord('Payments', row); }));
+  replaceBackupRows('Marks', (backup.marks || []).map(function (row) { return mapRecord('Marks', row); }));
+  const subjects = [];
+  Object.keys(settings.subjectsByClass || {}).forEach(function (className) {
+    (settings.subjectsByClass[className] || []).forEach(function (subject, index) {
+      subjects.push(mapRecord('Subjects_Config', Object.assign({}, subject, { className: className, order: index + 1 })));
+    });
+  });
+  replaceBackupRows('Subjects_Config', subjects);
+  const feeRows = Object.keys(settings.feeRates || {}).map(function (className) {
+    return [className, Number(settings.feeRates[className] || 0), Number((settings.paperFundRates || {})[className] || 0), Number((settings.examFeeRates || {})[className] || 0)];
+  });
+  replaceBackupRows('Fee_Structure', feeRows);
+  const settingsRows = Object.keys(settings).map(function (key) {
+    return [key, typeof settings[key] === 'string' ? settings[key] : JSON.stringify(settings[key])];
+  });
+  replaceBackupRows('Settings', settingsRows);
+  const historyRows = (backup.history || []).map(function (entry) {
+    return [entry.id || Utilities.getUuid(), entry.time || new Date().toISOString(), entry.user || 'Owner', entry.action || '', entry.record || '', JSON.stringify(entry.oldValue ?? ''), JSON.stringify(entry.newValue ?? '')];
+  });
+  replaceBackupRows('Activity_History', historyRows);
+  logActivity(identity, 'Restored backup', 'School data', '', String(backup.students.length) + ' students');
+  return { restored: true, students: backup.students.length };
+}
+
+function replaceBackupRows(sheetName, rows) {
+  const sheet = sheetFor(sheetName);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, HEADERS[sheetName].length).clearContent();
+  if (rows.length) sheet.getRange(2, 1, rows.length, HEADERS[sheetName].length).setValues(rows.map(function (row) {
+    if (Array.isArray(row)) return HEADERS[sheetName].map(function (_, index) { return row[index] ?? ''; });
+    return HEADERS[sheetName].map(function (header) { return row[header] ?? ''; });
+  }));
+}
+
 function backupNow(identity) {
   const copy = SpreadsheetApp.getActiveSpreadsheet().copy('AMS backup ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   logActivity(identity, 'Created backup', 'Google Drive/' + copy.getId(), '', copy.getUrl());
@@ -493,6 +618,13 @@ function backupNow(identity) {
 }
 
 function normalizeSettings(settings) {
+  const decoded = {};
+  Object.keys(settings).forEach(function (key) {
+    const value = settings[key];
+    if (typeof value !== 'string') { decoded[key] = value; return; }
+    try { decoded[key] = JSON.parse(value); }
+    catch (error) { decoded[key] = value; }
+  });
   const feeRates = {};
   records(sheetFor('Fee_Structure')).forEach(function (row) { feeRates[row.Class] = Number(row.Base_Tuition_Fee || 0); });
   const subjectRows = records(sheetFor('Subjects_Config'));
@@ -528,7 +660,7 @@ function normalizeSettings(settings) {
     feeRates: feeRates,
     subjectsByClass: subjectsByClass,
     urduSlipNote: settings.Urdu_Slip_Note || '',
-  }, settings);
+  }, decoded);
 }
 
 function normalizeStudent(row) {
@@ -649,9 +781,11 @@ function findByKey(sheet, column, value) {
 
 function nextReceiptNumber(settings) {
   const sheet = sheetFor('Settings');
-  const current = Number(settings.Receipt_Counter || 1);
-  const found = findByKey(sheet, 1, 'Receipt_Counter');
+  const current = Number(settings.receiptCounter || settings.Receipt_Counter || 1);
+  const key = settings.receiptCounter !== undefined ? 'receiptCounter' : 'Receipt_Counter';
+  const found = findByKey(sheet, 1, key);
   if (found) sheet.getRange(found.row, 2).setValue(String(current + 1));
+  else sheet.appendRow([key, String(current + 1)]);
   return current;
 }
 

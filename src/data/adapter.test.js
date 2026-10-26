@@ -174,4 +174,71 @@ describe('student persistence', () => {
       .resolves.toMatchObject({ generated: 0 })
     expect((await reloaded.getState()).bills.map((bill) => bill.receiptNo)).toEqual([1, 2])
   })
+
+  it('applies a class rate change only to bills generated from its effective month onward', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    adapter.memory.students = [{
+      id: '8001', regNo: '8001', name: 'Class Eight student', className: 'Eight',
+      familyId: 'F8001', fatherName: 'Parent', admissionDate: '2024-01-01', status: 'Active',
+    }]
+    adapter.memory.bills = []
+    await adapter.generateBills({ month: 'January 2027' })
+    const rates = { ...adapter.memory.settings.feeRates, Eight: 2100 }
+    await adapter.updateSettings({ feeRates: rates, effectiveFromMonth: '2027-02' }, 'Owner')
+
+    await adapter.generateBills({ month: 'January 2027' })
+    await adapter.generateBills({ month: 'February 2027' })
+    const bills = (await adapter.getState()).bills
+    expect(bills.find((bill) => bill.month === 'January 2027').tuition).toBe(1800)
+    expect(bills.find((bill) => bill.month === 'February 2027').tuition).toBe(2100)
+  })
+
+  it('restores a complete owner backup and records the restoration in history', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const backup = {
+      students: [{ id: 'b1', regNo: 'b1', name: 'Backup student' }],
+      bills: [{ id: 'b1-June-2027', studentId: 'b1', month: 'June 2027' }],
+      marks: [], payments: [], history: [], settings: { schoolName: 'Backup School' },
+    }
+    await expect(adapter.restoreBackup(backup, 'School Owner', 'Admin')).rejects.toThrow('Only the Owner')
+    await adapter.restoreBackup(backup, 'School Owner', 'Owner')
+    const restored = await adapter.getState()
+    expect(restored).toMatchObject({ students: backup.students, bills: backup.bills })
+    expect(restored.settings.schoolName).toBe('Backup School')
+    expect(restored.history.at(-1).action).toBe('Restored backup')
+  })
+
+  it('persists settings and records both old and new values in history', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.updateSettings({ schoolName: 'AMS Model School - North' }, 'Owner')
+    const saved = await adapter.getState()
+    expect(saved.settings.schoolName).toBe('AMS Model School - North')
+    expect(saved.history.at(-1)).toMatchObject({
+      action: 'Updated settings',
+      oldValue: expect.objectContaining({ schoolName: 'AMS Model School' }),
+      newValue: expect.objectContaining({ schoolName: 'AMS Model School - North' }),
+    })
+  })
+
+  it('uses the configured Family ID format for new families', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.updateSettings({ familyIdFormat: 'AMS-###' }, 'Owner')
+    const student = await adapter.saveStudent({
+      name: 'New student', regNo: '99991', fatherName: 'New parent',
+      className: 'Nursery', sex: 'Female',
+    }, 'Owner', 'create')
+    expect(student.familyId).toBe('AMS-001')
+  })
+
+  it('assigns the next roll number within a class when admission leaves it blank', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent({ name: 'First', regNo: '99001', fatherName: 'First parent', className: 'One', sex: 'Male' }, 'Owner', 'create')
+    const second = await adapter.saveStudent({ name: 'Second', regNo: '99002', fatherName: 'Second parent', className: 'One', sex: 'Female' }, 'Owner', 'create')
+    expect(second.rollNo).toBe('2')
+  })
 })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { assignMissingFamilyIds, parseWorkbook } from '../data/adapter.js'
-import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, DEFAULT_SETTINGS, getPaymentStatus } from './fees.js'
+import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber } from './fees.js'
 
 describe('school fee calculations', () => {
   it('applies 50% tuition discount only to the third sibling by admission order', () => {
@@ -29,16 +29,56 @@ describe('school fee calculations', () => {
   })
 
   it('uses the current class rate and applies exam fees only in configured months', () => {
-    const student = { class: 'One', tuition: 900, classFee: 1200, examFee: 125 }
-    const settings = { ...DEFAULT_SETTINGS, examFeeMonths: ['October'] }
+    const student = { class: 'One', tuition: 900, classFee: 1200 }
+    const settings = { ...DEFAULT_SETTINGS, examFeeMonths: ['October'], examFeeRates: { One: 125 } }
     expect(calculateStudentBill(student, { month: 'October 2026', feeRates: { One: 1500 }, settings }))
       .toMatchObject({ tuition: 1500, examFee: 125 })
     expect(calculateStudentBill(student, { month: 'November 2026', feeRates: { One: 1500 }, settings }).examFee).toBe(0)
   })
 
+  it('charges the configured paper fund only in selected months and uses each class amount', () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      paperFundMonths: ['October', 'January'],
+      paperFundRates: { One: 500, Eight: 725 },
+    }
+    expect(calculateStudentBill({ class: 'One' }, { month: 'October 2026', settings }).paperFund).toBe(500)
+    expect(calculateStudentBill({ class: 'Eight' }, { month: 'October 2026', settings }).paperFund).toBe(725)
+    expect(calculateStudentBill({ class: 'Eight' }, { month: 'November 2026', settings }).paperFund).toBe(0)
+  })
+
+  it('keeps historical tuition rates before an effective month and applies new rates afterward', () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      feeRates: { ...DEFAULT_FEE_RATES, Eight: 2100 },
+      feeRateHistory: [
+        { effectiveFrom: '1900-01', feeRates: { ...DEFAULT_FEE_RATES, Eight: 1800 } },
+        { effectiveFrom: '2027-02', feeRates: { ...DEFAULT_FEE_RATES, Eight: 2100 } },
+      ],
+    }
+    expect(calculateStudentBill({ class: 'Eight' }, { month: 'January 2027', settings }).tuition).toBe(1800)
+    expect(calculateStudentBill({ class: 'Eight' }, { month: 'February 2027', settings }).tuition).toBe(2100)
+  })
+
   it('shows zero tuition and discount for No Fee students', () => {
     expect(calculateStudentBill({ class: 'One', exemptionStatus: 'No Fee (Orphan)' }, { month: 'May' }))
       .toMatchObject({ tuition: 0, siblingDiscount: 0, totalPayable: 0, paymentStatus: 'No Fee' })
+  })
+
+  it('uses the configured No Fee status list', () => {
+    const settings = { ...DEFAULT_SETTINGS, noFeeStatuses: [] }
+    expect(calculateStudentBill({ class: 'One', exemptionStatus: 'No Fee (Orphan)' }, { month: 'May', settings }).noFee).toBe(false)
+  })
+
+  it('allocates the next registration number from the configured admission year serial format', () => {
+    expect(nextRegistrationNumber([{ regNo: '26001' }, { regNo: '26009' }, { regNo: '25099' }], 2026))
+      .toBe('26010')
+  })
+
+  it('keeps legacy class names in the preschool position without changing the configured class order', () => {
+    expect(mergeClassOrder(DEFAULT_CLASS_ORDER, ['PGL']).slice(0, 6))
+      .toEqual(['Nursery', 'KG', 'PGJ', 'PGS', 'PGL', 'One'])
+    expect(mergeClassOrder(DEFAULT_CLASS_ORDER, ['PGL']).at(-1)).toBe('Ten')
   })
 
   it('calculates Paid, Partial, and Unpaid balances', () => {
