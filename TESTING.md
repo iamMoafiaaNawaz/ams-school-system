@@ -14,7 +14,7 @@ Run `npm test` and `npm run build` first. Use the included dummy workbook for th
 | 8. Promote class 8 to class 9 | Select Eight, tick a student to hold back, confirm promotion, then check class, fee, and unchanged Reg. No. | Class/fee updates and pre-promotion backup work; promotion undo is not implemented. |
 | 9. Pass out class 10 | Select Ten and confirm; verify the student is removed from the active list. | Status changes to Passed Out. |
 | 10. Bulk result cards | Select Results and click Print result cards. | Print preview and per-student cards exist; verify printed card detail and pagination. |
-| 11. Reprint a lost voucher | Search a student, open their profile and use Print voucher. | Profile actions are wired to the browser print dialog; direct profile voucher targeting is partial. |
+| 11. Reprint from a student profile | Search a student, open their profile, preview the current-month voucher and result card, then use Reprint beside an older fee-history row. | Each action opens a student-specific print preview; historical fee slips use that bill's saved receipt number and month. No-fee slips are omitted. |
 | 12. Owner history | Sign in as Owner, make an edit, and open History. Sign in as Admin and check that History is hidden. | Owner-only history view and backend role checks exist. |
 | 13. Photo placeholders | Open profiles for students marked Male and Female. | Supplied male/female avatars display. Upload is out of scope. |
 | Excel register import | Open Excel Import, choose the supplied workbook, review errors/preview and import. | Fee Entry, Fee Structure, Fee Register and Result Gazette are read. |
