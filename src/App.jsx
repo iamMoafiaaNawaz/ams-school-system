@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapter.js'
 import { calculateClassResults, calculateFamilyBills, calculateStudentBill, DEFAULT_FEE_RATES, DEFAULT_SETTINGS } from './lib/fees.js'
+import ToastViewport from './ToastViewport.jsx'
 
 const NAVIGATION = [
   ['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign],
@@ -45,7 +46,7 @@ function App() {
   const [username, setUsername] = useState('School Administrator')
   const [query, setQuery] = useState('')
   const [selectedStudent, setSelectedStudent] = useState(null)
-  const [notice, setNotice] = useState('')
+  const [toasts, setToasts] = useState([])
   const [offline, setOffline] = useState(!navigator.onLine)
   const [month, setMonth] = useState(thisMonth)
   const [classFilter, setClassFilter] = useState('All Classes')
@@ -59,7 +60,7 @@ function App() {
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
 
   useEffect(() => {
-    dataAdapter.initialize().then(setState).catch((error) => setNotice(error.message))
+    dataAdapter.initialize().then(setState).catch((error) => flash(error.message, 'error'))
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
     const syncError = (event) => flash(`Sync needs attention: ${event.detail}`)
     window.addEventListener('ams-queue-change', queueChanged)
@@ -98,17 +99,18 @@ function App() {
   const receivedTotal = visibleStudents.reduce((sum, student) => sum + Number(billFor(student).received || 0), 0)
   const waived = visibleStudents.filter((student) => billFor(student).noFee).length
 
-  const flash = (message) => {
-    setNotice(message)
-    window.setTimeout(() => setNotice(''), 4000)
+  const flash = (message, type = 'success') => {
+    const id = crypto.randomUUID()
+    setToasts((current) => [...current, { id, message, type }])
   }
+  const dismissToast = (id) => setToasts((current) => current.filter((toast) => toast.id !== id))
   const save = async (collection, record) => {
     try {
       await dataAdapter.save(collection, record, username)
       await refresh()
       flash('Saved successfully.')
     } catch (error) {
-      flash(`Could not save: ${error.message}`)
+      flash(`Could not save: ${error.message}`, 'error')
     }
   }
   const setReceived = async (bill, amount, date) => {
@@ -117,7 +119,7 @@ function App() {
       await refresh()
       flash('Payment saved and remaining balance updated.')
     } catch (error) {
-      flash(`Could not save payment: ${error.message}`)
+      flash(`Could not save payment: ${error.message}`, 'error')
     }
   }
   const addStudent = async (form) => {
@@ -174,7 +176,7 @@ function App() {
       setImportRows(parsed)
       setImportErrors(parsed.errors)
     } catch (error) {
-      flash(`Could not read this workbook: ${error.message}`)
+      flash(`Could not read this workbook: ${error.message}`, 'error')
     }
   }
 
@@ -188,7 +190,7 @@ function App() {
       setPage('Students')
       flash(`${importRows.students.length} student records imported successfully.`)
     } catch (error) {
-      flash(`Import failed: ${error.message}`)
+      flash(`Import failed: ${error.message}`, 'error')
     }
     const fixMissingFamilies = () => {
       const corrected = assignMissingFamilyIds(importRows)
@@ -247,7 +249,7 @@ function App() {
         </header>
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { setPage(label); setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
-        {notice && <button className="toast" onClick={() => setNotice('')}><CheckCircle2 size={17} />{notice}<X size={15} /></button>}
+        <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className="page-content">
           <div className="page-heading"><div><div className="eyebrow">AMS MODEL SCHOOL <span>/</span> SCHOOL OFFICE</div><h1>{page === 'Student Profile' && selectedStudent ? selectedStudent.name : page}</h1><p>{PAGE_DESCRIPTIONS[page] || PAGE_DESCRIPTIONS.Dashboard}</p></div>
             {page === 'Students' && <button className="primary-button" onClick={() => setShowAdmission(true)}><Plus size={18} />Add student</button>}
