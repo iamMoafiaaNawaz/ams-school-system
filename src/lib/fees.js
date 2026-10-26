@@ -43,7 +43,7 @@ export function calculateStudentBill(student, options = {}) {
   const status = student.exemptionStatus || student.exemption_status || student.statusType || ''
   const noFee = /no fee|orphan|staff child/i.test(status)
   const className = student.className || student.class || ''
-  const tuition = money(student.tuition ?? feeRates[className] ?? student.classFee ?? student.class_fee ?? 0)
+  const tuition = money(feeRates[className] ?? student.tuition ?? student.classFee ?? student.class_fee ?? 0)
   const explicitDiscount = Math.min(100, money(student.discountPercent ?? student.discount_percent ?? 0))
   const isThirdSibling = siblingIndex === 2
   const discountRate = isThirdSibling ? 50 : explicitDiscount

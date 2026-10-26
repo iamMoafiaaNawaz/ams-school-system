@@ -29,7 +29,7 @@ describe('school fee calculations', () => {
   })
 
   it('uses the current class rate and applies exam fees only in configured months', () => {
-    const student = { class: 'One', classFee: 1200, examFee: 125 }
+    const student = { class: 'One', tuition: 900, classFee: 1200, examFee: 125 }
     const settings = { ...DEFAULT_SETTINGS, examFeeMonths: ['October'] }
     expect(calculateStudentBill(student, { month: 'October 2026', feeRates: { One: 1500 }, settings }))
       .toMatchObject({ tuition: 1500, examFee: 125 })

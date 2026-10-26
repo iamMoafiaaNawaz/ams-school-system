@@ -1,6 +1,7 @@
 # Implementation assumptions
 
 - **Paper fund:** Rs. 500 in October, January and April; the rates and active months are editable in Settings.
+- **Tuition source:** the configured class rate takes precedence over any legacy per-student tuition value, so changing a class fee updates future bills consistently.
 - **Grade bands:** A+ from 80%, A from 70%, B from 60%, C from 50%, D from 40%, and F below 40%, matching the supplied dummy workbook. Bands can be edited.
 - **Position ties:** competition ranking (1, 2, 2, 4), per class.
 - **Exam fee:** Rs. 0 and no active exam-fee months until the owner configures them.
