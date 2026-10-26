@@ -9,6 +9,7 @@
 - **Fee exemptions:** only explicit `No Fee`, `Orphan` or `Staff Child` status values waive all charges. In the provided workbook, the two exemption values are stored in its Status column.
 - **Family IDs:** admission reuses the first existing family with a case-insensitive matching father name; otherwise a new sequential `F0001`-style ID is allocated.
 - **Payment edits:** the Received cell is a cumulative amount for that student and bill. Amounts may be increased up to the bill total; reducing a recorded payment is not allowed in the regular Admin screen.
+- **Receipt numbers:** new bills receive sequential receipt numbers from the persisted counter; generating an already-existing bill does not allocate a second number. Printed slips use the bill's number and omit zero-total bills.
 - **Class subjects:** each configured class starts with English, Mathematics, Urdu, Islamic Studies, Science and Social Studies, each with 100 Written and 50 Oral marks. Administrators can change these per class. Results use the configured maxima; records without maxima are not assigned an invented default.
 - **Deleting a configured subject:** deleting it from the active class list preserves existing mark records, but excludes them from current totals and results. The settings screen confirms this before saving.
 - **Student registration number:** Reg. No. is immutable after admission because it is the stable key shared by student, fee, payment and marks records.

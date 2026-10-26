@@ -41,6 +41,8 @@ const getQueuedWriteCount = () => {
 
 function App() {
   const [state, setState] = useState(null)
+  const [loadError, setLoadError] = useState('')
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [page, setPage] = useState('Dashboard')
   const [role, setRole] = useState('')
   const [username, setUsername] = useState('School Administrator')
@@ -61,7 +63,17 @@ function App() {
   const [editingStudent, setEditingStudent] = useState(null)
 
   useEffect(() => {
-    dataAdapter.initialize().then(setState).catch((error) => flash(error.message, 'error'))
+    let cancelled = false
+    dataAdapter.initialize()
+      .then((next) => {
+        if (!cancelled) {
+          setState(next)
+          setLoadError('')
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setLoadError(error.message || 'Could not open the school register.')
+      })
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
     const syncError = (event) => flash(`Sync needs attention: ${event.detail}`, 'error')
     window.addEventListener('ams-queue-change', queueChanged)
@@ -71,24 +83,30 @@ function App() {
     window.addEventListener('online', online)
     window.addEventListener('offline', offlineHandler)
     return () => {
+      cancelled = true
       window.removeEventListener('online', online)
       window.removeEventListener('offline', offlineHandler)
       window.removeEventListener('ams-queue-change', queueChanged)
       window.removeEventListener('ams-sync-error', syncError)
     }
-  }, [])
+  }, [loadAttempt])
 
   const refresh = async () => {
     const next = await dataAdapter.getState()
     setState(next)
     return next
   }
-  const activeStudents = state?.students?.filter((student) => (student.status || 'Active') === 'Active') || []
-  const classes = useMemo(() => ['All Classes', ...new Set(activeStudents.map((student) => student.className).filter(Boolean))], [activeStudents])
-  const visibleStudents = activeStudents.filter((student) => {
+  const allStudents = state?.students || []
+  const activeStudents = allStudents.filter((student) => (student.status || 'Active') === 'Active')
+  const classes = useMemo(() => ['All Classes', ...new Set(allStudents.map((student) => student.className).filter(Boolean))], [allStudents])
+  const matchesStudentFilter = (student) => {
     const searchText = `${student.name} ${student.regNo} ${student.familyId} ${student.fatherName}`.toLowerCase()
     return searchText.includes(query.toLowerCase()) && (classFilter === 'All Classes' || student.className === classFilter)
+  }
+  const visibleStudents = activeStudents.filter((student) => {
+    return matchesStudentFilter(student)
   })
+  const visibleStudentRecords = allStudents.filter(matchesStudentFilter)
   const currentBills = useMemo(() => {
     if (!state) return new Map()
     const lastMonth = new Date(`${month} 1`)
@@ -269,7 +287,7 @@ function App() {
     flash('Your Excel backup has been downloaded.')
   }
 
-  if (!state) return <div className="loading-screen"><img src="/ams_logo.png" alt="AMS Model School" /><p>Opening your school register…</p></div>
+  if (!state) return <div className="loading-screen"><img src="/ams_logo.png" alt="AMS Model School" />{loadError ? <div className="loading-error" role="alert"><p>Could not open the school register: {loadError}</p><button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button></div> : <p>Opening your school register…</p>}</div>
   if (!role) return <Login onLogin={async (selectedRole, name, password) => {
     if (import.meta.env.VITE_DATA_MODE === 'sheets') {
       try {
@@ -318,7 +336,7 @@ function App() {
             {page === 'Student Profile' && selectedStudent && role === 'Owner' && <button className="danger-button" onClick={() => deleteStudent(selectedStudent)}>Delete student</button>}
           </div>
           {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} />}
-          {page === 'Students' && <StudentsPage students={visibleStudents} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} />}
+          {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
           {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} onBack={() => setPage('Students')} />}
           {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
@@ -392,10 +410,14 @@ function Dashboard({ students, bills, expected, received, waived, onNavigate, on
   </div>
 }
 
-function StudentsPage({ students, classes, classFilter, setClassFilter, onProfile, onNavigate }) {
+function StudentsPage({ students, classes, classFilter, setClassFilter, onProfile, onNavigate, onAdd }) {
   const [sort, setSort] = useState('name')
-  const sorted = [...students].sort((a, b) => String(a[sort] || '').localeCompare(String(b[sort] || ''), undefined, { numeric: true }))
-  return <section className="panel grid-panel"><div className="grid-toolbar"><div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((name) => <option key={name}>{name}</option>)}</select></div><span className="result-count">{students.length} students</span><button className="secondary-button compact-button" onClick={() => onNavigate('Excel Import')}><Upload size={16} />Import Excel</button></div>{students.length ? <div className="table-wrap"><table className="data-table"><thead><tr>{[['name', 'Student name'], ['regNo', 'Reg. No.'], ['fatherName', 'Father / family'], ['className', 'Class'], ['familyId', 'Family ID']].map(([key, title]) => <th key={key} onClick={() => setSort(key)}>{title} <ChevronDown size={13} /></th>)}<th>Status</th></tr></thead><tbody>{sorted.map((student) => <tr key={student.id} onDoubleClick={() => onProfile(student)}><td><button className="student-name-link" onClick={() => onProfile(student)}><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span>{student.name}<small>Reg. No. {student.regNo}</small></span></button></td><td className="mono-cell">{student.regNo}</td><td>{student.fatherName || '—'}</td><td><span className="class-tag">{student.className || '—'}</span></td><td className="mono-cell">{student.familyId || '—'}</td><td><span className="status-chip status-paid">Active</span></td></tr>)}</tbody></table></div> : <EmptyState title="No students found" message="Try a different search, or add your first student." action="Add student" onClick={() => onNavigate('Add Student')} />}</section>
+  const [statusFilter, setStatusFilter] = useState('Active')
+  const filteredStudents = students.filter((student) =>
+    statusFilter === 'All statuses' || (student.status || 'Active') === statusFilter,
+  )
+  const sorted = [...filteredStudents].sort((a, b) => String(a[sort] || '').localeCompare(String(b[sort] || ''), undefined, { numeric: true }))
+  return <section className="panel grid-panel"><div className="grid-toolbar"><div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((name) => <option key={name}>{name}</option>)}</select></div><div className="filter-group"><label>Status</label><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option>Active</option><option>Passed Out</option><option>Left School</option><option>All statuses</option></select></div><span className="result-count">{filteredStudents.length} students</span><button className="secondary-button compact-button" onClick={() => onNavigate('Excel Import')}><Upload size={16} />Import Excel</button></div>{filteredStudents.length ? <div className="table-wrap"><table className="data-table"><thead><tr>{[['name', 'Student name'], ['regNo', 'Reg. No.'], ['fatherName', 'Father / family'], ['className', 'Class'], ['familyId', 'Family ID']].map(([key, title]) => <th key={key} onClick={() => setSort(key)}>{title} <ChevronDown size={13} /></th>)}<th>Status</th></tr></thead><tbody>{sorted.map((student) => <tr key={student.id} onDoubleClick={() => onProfile(student)}><td><button className="student-name-link" onClick={() => onProfile(student)}><img src={student.photoLink || (student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" /><span>{student.name}<small>Reg. No. {student.regNo}</small></span></button></td><td className="mono-cell">{student.regNo}</td><td>{student.fatherName || '—'}</td><td><span className="class-tag">{student.className || '—'}</span></td><td className="mono-cell">{student.familyId || '—'}</td><td><span className={`status-chip ${(student.status || 'Active') === 'Active' ? 'status-paid' : 'status-no-fee'}`}>{student.status || 'Active'}</span></td></tr>)}</tbody></table></div> : <EmptyState title="No students found" message="Try a different search or status, or add a new student." action="Add student" onClick={onAdd} />}</section>
 }
 
 function AdmissionModal({ students, onClose, onSubmit, initialStudent = null, title = 'New admission', submitLabel = 'Add student' }) {
@@ -550,8 +572,9 @@ function BillsPage({ students, month, setMonth, classFilter, classes, setClassFi
   const skipped = students.length - eligible.length
   const [selected, setSelected] = useState([])
   const toggle = (id) => setSelected(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id])
-  const previewData = { type: 'vouchers', students: selected.length ? eligible.filter((student) => selected.includes(student.id)) : eligible, title: 'Fee slip preview', summary: `${selected.length || eligible.length} vouchers · ${skipped} skipped (No Fee or zero amount)` }
-  return <div className="stacked-panels"><section className="panel grid-panel"><GridToolbar month={month} setMonth={setMonth} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} count={`${students.length} students`} /><div className="billing-callout"><div className="billing-symbol"><CircleDollarSign size={20} /></div><div><strong>Ready to prepare bills for {month}?</strong><p>Use the class fee rates and carry forward any remaining balance from last month.</p></div><button className="primary-button" onClick={onMakeBills}><CircleDollarSign size={17} />Make bills</button></div></section><section className="panel grid-panel print-station"><div className="panel-heading"><div><span className="eyebrow">PRINT STATION</span><h3>Fee vouchers</h3><p>Preview your student slips before you send them to the printer.</p></div><button className="print-button" onClick={() => onPreview(previewData)}><Printer size={18} />Preview & print</button></div><div className="print-counts"><span><strong>{eligible.length}</strong> vouchers ready</span><span><strong>{skipped}</strong> skipped (No Fee)</span><span><strong>{stateMoney(eligible, bills)}</strong> total billed</span></div><div className="voucher-list">{students.slice(0, 8).map((student) => <label key={student.id} className="voucher-row"><input type="checkbox" checked={selected.includes(student.id)} onChange={() => toggle(student.id)} /><span>{student.name}<small>{student.className} · {student.regNo}</small></span><strong>{formatMoney(bills.get(String(student.id))?.totalPayable || 0)}</strong><span className={`status-chip ${eligible.includes(student) ? 'status-unpaid' : 'status-no-fee'}`}>{eligible.includes(student) ? 'Ready' : 'Skipped'}</span></label>)}</div></section></div>
+  const selectedEligible = selected.length ? eligible.filter((student) => selected.includes(student.id)) : eligible
+  const previewData = { type: 'vouchers', students: selectedEligible, title: 'Fee slip preview', summary: `${selectedEligible.length} vouchers · ${skipped} skipped (No Fee or zero amount)` }
+  return <div className="stacked-panels"><section className="panel grid-panel"><GridToolbar month={month} setMonth={setMonth} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} count={`${students.length} students`} /><div className="billing-callout"><div className="billing-symbol"><CircleDollarSign size={20} /></div><div><strong>Ready to prepare bills for {month}?</strong><p>Use the class fee rates and carry forward any remaining balance from last month.</p></div><button className="primary-button" onClick={onMakeBills}><CircleDollarSign size={17} />Make bills</button></div></section><section className="panel grid-panel print-station"><div className="panel-heading"><div><span className="eyebrow">PRINT STATION</span><h3>Fee vouchers</h3><p>Preview your student slips before you send them to the printer.</p></div><button className="print-button" onClick={() => onPreview(previewData)}><Printer size={18} />Preview & print</button></div><div className="print-counts"><span><strong>{selected.length ? selectedEligible.length : eligible.length}</strong> vouchers ready</span><span><strong>{skipped}</strong> skipped (No Fee)</span><span><strong>{stateMoney(selected.length ? selectedEligible : eligible, bills)}</strong> total billed</span></div><div className="voucher-list">{students.map((student) => <label key={student.id} className="voucher-row"><input type="checkbox" checked={selected.includes(student.id)} disabled={!eligible.includes(student)} onChange={() => toggle(student.id)} /><span>{student.name}<small>{student.className} · {student.regNo}</small></span><strong>{formatMoney(bills.get(String(student.id))?.totalPayable || 0)}</strong><span className={`status-chip ${eligible.includes(student) ? 'status-unpaid' : 'status-no-fee'}`}>{eligible.includes(student) ? 'Ready' : 'Skipped'}</span></label>)}</div></section></div>
 }
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
@@ -627,7 +650,7 @@ function ResultsPage({ students, state, onSave, onPreview, classFilter, classes,
     </div>
     <div className="results-intro">
       <div><h3>Examination marks</h3><p>Enter marks within the Written and Oral maximums set for each class subject.</p></div>
-      <button className="print-button" onClick={() => onPreview({ type: 'results', students, results, title: `${term} examination result cards`, summary: `${students.length} result cards` })}><Printer size={17} />Print result cards</button>
+      <button className="print-button" onClick={() => onPreview({ type: 'results', students, results, term, session, title: `${term} examination result cards`, summary: `${students.length} result cards` })}><Printer size={17} />Print result cards</button>
     </div>
     <div className="table-wrap"><table className="data-table marks-table">
       <thead><tr><th>Student</th><th>Subject</th><th>Written</th><th>Oral</th><th>Total</th><th>Percent</th><th>Grade</th><th>Position</th></tr></thead>
@@ -798,16 +821,24 @@ function ImportPage({ imported, errors, onFile, onImport, onFixFamilies }) {
 
 function PrintPreview({ preview, students: allStudents, state, month, onClose }) {
   const students = preview.students || []
-  const slips = students.map((student, index) => ({ student, bill: state.bills.find((item) => String(item.studentId) === String(student.id) && item.month === month) || calculateStudentBill(student, { month: month.split(' ')[0], feeRates: state.settings.feeRates }), receipt: index + 1 }))
-  return <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="print-preview-modal"><div className="print-modal-heading"><div><span className="eyebrow">PRINT STATION</span><h2>{preview.title}</h2><p>{preview.summary}</p></div><div><button className="print-button" onClick={() => window.print()}><Printer size={17} />Print now</button><button className="icon-button" onClick={onClose}><X size={20} /></button></div></div><div className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`} data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}>{preview.type === 'vouchers' ? slips.map(({ student, bill, receipt }) => <FeeSlip key={student.id} student={student} bill={bill} receipt={receipt} settings={state.settings} month={month} />) : preview.type === 'results' ? students.map((student) => <ResultCard key={student.id} student={student} result={preview.results?.find((item) => item.id === student.id)} term={preview.title} />) : <div className="print-report"><img src="/ams_logo.png" alt="" /><h1>AMS Model School</h1><h2>{preview.title}</h2><p>{preview.summary}</p><table className="data-table"><thead><tr><th>Student</th><th>Class</th><th>Reg. No.</th><th>Amount due</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.className}</td><td>{student.regNo}</td><td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td></tr>)}</tbody></table></div>}</div><div className="print-footer"><span>Page preview · {students.length} record{students.length === 1 ? '' : 's'}</span><button className="secondary-button" onClick={onClose}>Done</button></div></section></div>
+  const slips = students.map((student) => ({
+    student,
+    bill: state.bills.find((item) => String(item.studentId) === String(student.id) && item.month === month)
+      || calculateStudentBill(student, { month: month.split(' ')[0], feeRates: state.settings.feeRates }),
+  })).filter(({ bill }) => Number(bill.totalPayable) > 0)
+  const recordCount = preview.type === 'vouchers' ? slips.length : students.length
+  return <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="print-preview-modal"><div className="print-modal-heading"><div><span className="eyebrow">PRINT STATION</span><h2>{preview.title}</h2><p>{preview.summary}</p></div><div><button className="print-button" onClick={() => window.print()}><Printer size={17} />Print now</button><button className="icon-button" onClick={onClose}><X size={20} /></button></div></div><div className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`} data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}>{preview.type === 'vouchers' ? slips.map(({ student, bill }) => <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={month} />) : preview.type === 'results' ? students.map((student) => <ResultCard key={student.id} student={student} result={preview.results?.find((item) => item.id === student.id)} term={preview.term || preview.title} session={preview.session} />) : <div className="print-report"><img src="/ams_logo.png" alt="" /><h1>AMS Model School</h1><h2>{preview.title}</h2><p>{preview.summary}</p><table className="data-table"><thead><tr><th>Student</th><th>Class</th><th>Reg. No.</th><th>Amount due</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.className}</td><td>{student.regNo}</td><td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td></tr>)}</tbody></table></div>}</div><div className="print-footer"><span>Page preview · {recordCount} record{recordCount === 1 ? '' : 's'}</span><button className="secondary-button" onClick={onClose}>Done</button></div></section></div>
 }
 
-function FeeSlip({ student, bill, receipt, settings, month }) {
-  return <article className="fee-slip"><div className="slip-header"><img src="/ams_logo.png" alt="" /><div><strong>AMS MODEL SCHOOL</strong><b>Fee Slip</b></div></div><div className="slip-meta"><span>Receipt No. {receipt}</span><span>Due: 07 {month}</span></div><h2>{student.name}</h2><div className="slip-details"><span>Father: <strong>{student.fatherName}</strong></span><span>Class: <strong>{student.className}</strong></span><span>Reg. No: <strong>{student.regNo}</strong></span></div><table><tbody><tr><td>1. Arrears</td><td>{formatMoney(bill.arrears)}</td></tr><tr><td>2. Monthly Fee</td><td>{formatMoney(bill.tuition - bill.siblingDiscount)}</td></tr><tr><td>3. Exam Fee</td><td>{formatMoney(bill.examFee)}</td></tr><tr><td>4. Paper Fund</td><td>{formatMoney(bill.paperFund)}</td></tr><tr className="slip-total"><td>Total amount</td><td>{formatMoney(bill.totalPayable)}</td></tr><tr><td>Received amount</td><td>Rs. __________</td></tr><tr><td>Remaining amount</td><td>Rs. __________</td></tr></tbody></table><div className="slip-signatures"><span>Signature: ______________</span><span>Received on: ___________</span></div><p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p></article>
+function FeeSlip({ student, bill, settings, month }) {
+  const printDate = new Date().toLocaleDateString('en-GB')
+  return <article className="fee-slip"><div className="slip-header"><img src="/ams_logo.png" alt="" /><div><strong>AMS MODEL SCHOOL</strong><b>Fee Slip</b></div></div><div className="slip-meta"><span>Receipt No. {bill.receiptNo || 'Pending'}</span><span>Due: 07 {month}</span><span>Print Date: {printDate}</span></div><h2>{student.name}</h2><div className="slip-details"><span>Father: <strong>{student.fatherName}</strong></span><span>Class: <strong>{student.className}</strong></span><span>Reg. No: <strong>{student.regNo}</strong></span></div><table><tbody><tr><td>1. Arrears</td><td>{formatMoney(bill.arrears)}</td></tr><tr><td>2. Monthly Fee</td><td>{formatMoney(bill.tuition - bill.siblingDiscount)}</td></tr><tr><td>3. Exam Fee</td><td>{formatMoney(bill.examFee)}</td></tr><tr><td>4. Paper Fund</td><td>{formatMoney(bill.paperFund)}</td></tr><tr className="slip-total"><td>Total amount</td><td>{formatMoney(bill.totalPayable)}</td></tr><tr><td>Received amount</td><td>{formatMoney(bill.received || 0)}</td></tr><tr><td>Remaining amount</td><td>{formatMoney(bill.remaining ?? bill.totalPayable)}</td></tr></tbody></table><div className="slip-signatures"><span>Signature: ______________</span><span>Received on: ___________</span></div><p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p></article>
 }
 
-function ResultCard({ student, result, term }) {
-  return <article className="result-card-print"><div className="print-school-header"><img src="/ams_logo.png" alt="" /><div><h1>AMS MODEL SCHOOL</h1><p>Student Result Card · {term}</p></div></div><div className="result-student"><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo}</p></div></div><table><thead><tr><th>Subject</th><th>Total marks</th><th>Written</th><th>Oral</th><th>Obtained</th></tr></thead><tbody>{(result?.marks || []).map((mark) => <tr key={mark.subject}><td>{mark.subject || 'Subject'}</td><td>{Number(mark.maxWritten || 0) + Number(mark.maxOral || 0)}</td><td>{mark.written || 0}</td><td>{mark.oral || 0}</td><td>{Number(mark.written || 0) + Number(mark.oral || 0)}</td></tr>)}</tbody><tfoot><tr><th>Result</th><th>{result?.maximum || 0}</th><th colSpan="2">{result?.percentage?.toFixed(2) || '0.00'}% · {result?.grade || '—'}</th><th>{result?.total || 0}</th></tr></tfoot></table><div className="result-summary"><span>Class position: <strong>{result?.position ? `#${result.position}` : '—'}</strong></span><span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span></div><p className="signature-row">Class Teacher: _______________ Principal: _______________</p></article>
+function ResultCard({ student, result, term, session }) {
+  const avatar = student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
+  const status = result ? (result.grade === 'F' ? 'Fail' : 'Pass') : 'Pending'
+  return <article className="result-card-print"><div className="print-school-header"><img src="/ams_logo.png" alt="" /><div><h1>AMS MODEL SCHOOL</h1><p>Student Result Card · {term} · Session {session || '—'}</p></div></div><div className="result-student"><img src={student.photoLink || avatar} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p></div></div><table><thead><tr><th>Subject</th><th>Total marks</th><th>Written</th><th>Oral</th><th>Obtained</th></tr></thead><tbody>{(result?.marks || []).map((mark) => <tr key={mark.subject}><td>{mark.subject || 'Subject'}</td><td>{Number(mark.maxWritten || 0) + Number(mark.maxOral || 0)}</td><td>{mark.written || 0}</td><td>{mark.oral || 0}</td><td>{Number(mark.written || 0) + Number(mark.oral || 0)}</td></tr>)}</tbody><tfoot><tr><th>Result</th><th>{result?.maximum || 0}</th><th colSpan="2">{result?.percentage?.toFixed(2) || '0.00'}% · {result?.grade || '—'}</th><th>{result?.total || 0}</th></tr></tfoot></table><div className="result-summary"><span>Result status: <strong>{status}</strong></span><span>Class position: <strong>{result?.position ? `#${result.position}` : '—'}</strong></span><span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span></div><p>Teacher remarks: ____________________________________</p><p className="signature-row">Class Teacher: _______________ Principal: _______________</p></article>
 }
 
 function EmptyState({ title, message, action, onClick }) {

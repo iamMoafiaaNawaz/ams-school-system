@@ -357,18 +357,25 @@ export class LocalAdapter {
       previousRemainingByStudent,
     })
     let generated = 0
+    const highestReceipt = this.memory.bills.reduce((highest, bill) =>
+      Math.max(highest, Number(bill.receiptNo) || 0), 0,
+    )
+    let receiptCounter = Math.max(Number(this.memory.settings.receiptCounter) || 1, highestReceipt + 1)
     for (const student of activeStudents) {
       if (className && student.className !== className) continue
       const exists = this.memory.bills.some((bill) =>
         bill.month === month && String(bill.studentId) === String(student.id),
       )
       if (exists) continue
+      const receiptNo = receiptCounter++
+      this.memory.settings.receiptCounter = receiptCounter
       await this.save('bills', {
         ...calculated.get(String(student.id)),
         id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
         studentId: student.id,
         familyId: student.familyId,
         month,
+        receiptNo,
       }, user)
       generated += 1
     }

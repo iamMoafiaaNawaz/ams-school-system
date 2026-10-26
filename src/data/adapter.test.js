@@ -77,8 +77,15 @@ describe('student persistence', () => {
       .resolves.toMatchObject({ generated: 1 })
     const bill = (await adapter.getState()).bills.find((item) => item.month === 'October 2026')
     expect(bill).toMatchObject({ tuition: 1500, siblingDiscount: 750, paperFund: 500, arrears: 300, totalPayable: 1550 })
+    expect(bill.receiptNo).toBe(1)
     await expect(adapter.generateBills({ month: 'October 2026', className: 'One' }))
       .resolves.toMatchObject({ generated: 0 })
+    await expect(adapter.generateBills({ month: 'October 2026', className: 'Nursery' }))
+      .resolves.toMatchObject({ generated: 1 })
+    const receipts = (await adapter.getState()).bills
+      .filter((entry) => entry.month === 'October 2026')
+      .map((entry) => entry.receiptNo)
+    expect(new Set(receipts).size).toBe(receipts.length)
   })
 
   it('persists a date-only change to the most recent payment', async () => {
@@ -140,5 +147,31 @@ describe('student persistence', () => {
     const reloaded = new LocalAdapter()
     await reloaded.initialize()
     expect((await reloaded.getState()).settings.subjectsByClass.Nursery).toEqual(subjectsByClass.Nursery)
+  })
+
+  it('assigns and persists sequential receipt numbers when bills are generated', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    for (const [regNo, name] of [['26001', 'Amina'], ['26002', 'Sara']]) {
+      await adapter.saveStudent({
+        name,
+        regNo,
+        fatherName: 'Imran Khan',
+        className: 'Nursery',
+        sex: 'Female',
+      }, 'Admin', 'create')
+    }
+
+    await expect(adapter.generateBills({ month: 'October 2026' }))
+      .resolves.toMatchObject({ generated: 2 })
+    const saved = await adapter.getState()
+    expect(saved.bills.map((bill) => bill.receiptNo)).toEqual([1, 2])
+    expect(saved.settings.receiptCounter).toBe(3)
+
+    const reloaded = new LocalAdapter()
+    await reloaded.initialize()
+    await expect(reloaded.generateBills({ month: 'October 2026' }))
+      .resolves.toMatchObject({ generated: 0 })
+    expect((await reloaded.getState()).bills.map((bill) => bill.receiptNo)).toEqual([1, 2])
   })
 })

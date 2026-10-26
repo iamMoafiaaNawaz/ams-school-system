@@ -34,3 +34,8 @@
 @media(max-width:500px){.page-heading>.primary-button,.page-heading>.secondary-button{min-height:44px}}
 @media(max-width:820px){.help-button{bottom:74px;right:12px}}
 @media print{.voucher-sheet[data-slips="2"] .fee-slip{height:279mm!important}.voucher-sheet[data-slips="2"] .fee-slip:nth-child(4n){break-after:auto}.voucher-sheet[data-slips="2"] .fee-slip:nth-child(2n){break-after:page}.voucher-sheet[data-slips="6"] .fee-slip{height:92mm!important;padding:3mm!important;font-size:8px!important}.voucher-sheet[data-slips="6"] .fee-slip:nth-child(4n){break-after:auto}.voucher-sheet[data-slips="6"] .fee-slip:nth-child(6n){break-after:page}.voucher-sheet[data-slips="6"] .slip-header img{width:30px;height:30px}.voucher-sheet[data-slips="6"] .fee-slip>h2{font-size:11px;margin:3px 0}.voucher-sheet[data-slips="6"] .fee-slip>table{font-size:8px;margin-top:2px}.voucher-sheet[data-slips="6"] .fee-slip td{padding:2px}.voucher-sheet[data-slips="6"] .slip-signatures,.voucher-sheet[data-slips="6"] .urdu-note{font-size:7px;margin-top:3px}}
+.loading-error{display:grid;justify-items:center;gap:10px;max-width:min(480px,calc(100vw - 32px));text-align:center}
+.loading-error p{margin:0;color:#991b1b}
+.loading-error .primary-button,.toast-item button,.subject-row-actions .compact-button,.help-button,.mobile-menu-panel button,.icon-button{min-height:44px}
+.toast-item button{width:44px;flex-basis:44px}
+.icon-button{width:44px;height:44px}
