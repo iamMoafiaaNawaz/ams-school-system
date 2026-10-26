@@ -296,7 +296,7 @@ function generateBills(data, identity) {
     row.Ledger_ID = ledgerId;
     row.Student_ID = student.Student_ID;
     row.Month_Year = month;
-    upsert(billing, row, identity, ledgerId);
+    upsert(billing, row, null, ledgerId);
     logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(row));
     generated += 1;
   });
@@ -354,7 +354,7 @@ function recordPayment(data, identity) {
   const received = Number(bill.Received || 0) + amount;
   const remaining = Math.max(0, Number(bill.Total_Payable || 0) - received);
   const next = Object.assign({}, bill, { Received: received, Remaining: remaining, Payment_Status: remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid' });
-  upsert(ledger, next, identity, bill.Ledger_ID);
+  upsert(ledger, next, null, bill.Ledger_ID);
   const payment = { Payment_ID: Utilities.getUuid(), Family_ID: String(data.familyId || ''), Student_ID: studentId, Month_Year: month, Amount: amount, Date: data.date || new Date().toISOString(), Receipt_No: bill.Receipt_No };
   appendMapped(sheetFor('Payments'), payment);
   logActivity(identity, 'Recorded payment', 'Monthly_Billing/' + bill.Ledger_ID, old, JSON.stringify(next));
@@ -441,7 +441,7 @@ function promoteClass(data, identity) {
   const result = students.map(function (student) {
     const old = JSON.stringify(student);
     const next = Object.assign({}, student, { Class: target, Roll_No: '' });
-    upsert(sheet, next, identity, student.Student_ID);
+    upsert(sheet, next, null, student.Student_ID);
     logActivity(identity, 'Promoted student', 'Students/' + student.Student_ID, old, JSON.stringify(next));
     return next;
   });
@@ -455,7 +455,7 @@ function setStatus(data, identity) {
   const found = findByKey(sheet, 1, String(data.studentId || ''));
   if (!found) throw new Error('Student not found.');
   const next = Object.assign({}, found.record, { Status: status, Status_Date: new Date().toISOString(), Leaving_Reason: String(data.reason || '') });
-  upsert(sheet, next, identity, next.Student_ID);
+  upsert(sheet, next, null, next.Student_ID);
   logActivity(identity, 'Changed student status', 'Students/' + next.Student_ID, JSON.stringify(found.record), JSON.stringify(next));
   return next;
 }
