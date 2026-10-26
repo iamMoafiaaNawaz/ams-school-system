@@ -62,7 +62,7 @@ function App() {
   useEffect(() => {
     dataAdapter.initialize().then(setState).catch((error) => flash(error.message, 'error'))
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
-    const syncError = (event) => flash(`Sync needs attention: ${event.detail}`)
+    const syncError = (event) => flash(`Sync needs attention: ${event.detail}`, 'error')
     window.addEventListener('ams-queue-change', queueChanged)
     window.addEventListener('ams-sync-error', syncError)
     const online = () => setOffline(false)
