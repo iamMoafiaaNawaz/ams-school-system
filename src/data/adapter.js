@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { createDefaultSubjectsByClass, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
+import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
@@ -339,6 +339,42 @@ export class LocalAdapter {
     }, user)
   }
 
+  async generateBills({ month, className = '' }, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const previousDate = new Date(`${month} 1`)
+    previousDate.setMonth(previousDate.getMonth() - 1)
+    const previousMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(previousDate)
+    const activeStudents = this.memory.students.filter((student) => (student.status || 'Active') === 'Active')
+    const previousRemainingByStudent = Object.fromEntries(
+      this.memory.bills
+        .filter((bill) => bill.month === previousMonth)
+        .map((bill) => [String(bill.studentId), bill.remaining]),
+    )
+    const calculated = calculateFamilyBills(activeStudents, {
+      month: String(month).split(' ')[0],
+      feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
+      settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+      previousRemainingByStudent,
+    })
+    let generated = 0
+    for (const student of activeStudents) {
+      if (className && student.className !== className) continue
+      const exists = this.memory.bills.some((bill) =>
+        bill.month === month && String(bill.studentId) === String(student.id),
+      )
+      if (exists) continue
+      await this.save('bills', {
+        ...calculated.get(String(student.id)),
+        id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
+        studentId: student.id,
+        familyId: student.familyId,
+        month,
+      }, user)
+      generated += 1
+    }
+    return { generated, month }
+  }
+
   async setReceived(bill, amount, date, user = 'Admin') {
     const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
     const received = Number(amount)
@@ -357,6 +393,14 @@ export class LocalAdapter {
         date: date || new Date().toISOString().slice(0, 10),
         receiptNo: currentBill.receiptNo || '',
       }, user)
+    } else if (date && date !== currentBill.paymentDate) {
+      const payments = this.memory.payments.filter((payment) =>
+        String(payment.studentId) === String(currentBill.studentId) && payment.month === currentBill.month,
+      )
+      if (payments.length) {
+        const payment = payments[payments.length - 1]
+        await this.save('payments', { ...payment, date }, user)
+      }
     }
     return next
   }
@@ -489,13 +533,42 @@ export class SheetsAdapter extends LocalAdapter {
     return saved
   }
 
+  async generateBills({ month, className = '' }, user = 'Admin') {
+    if (navigator.onLine) {
+      return this.request('generateBills', { month, className }, localStorage.getItem('ams-sheets-token') || '')
+    }
+    this.enqueue('generateBills', { month, className })
+    return super.generateBills({ month, className }, user)
+  }
+
   async setReceived(bill, amount, date) {
     const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
     const received = Number(amount)
-    if (!Number.isFinite(received) || received < Number(currentBill.received || 0)) throw new Error('Received amounts cannot be reduced here. Contact the Owner to correct a payment.')
+    if (!Number.isFinite(received) || received < 0) throw new Error('Enter an amount of zero or more.')
+    if (received < Number(currentBill.received || 0)) throw new Error('Received amounts cannot be reduced here. Contact the Owner to correct a payment.')
     if (received > Number(currentBill.totalPayable || 0)) throw new Error('Received cannot be greater than the bill total.')
     const difference = received - Number(currentBill.received || 0)
-    if (!difference) return bill
+    if (!difference) {
+      if (!date || date === currentBill.paymentDate) return currentBill
+      if (navigator.onLine) {
+        return this.request('updatePaymentDate', {
+          studentId: currentBill.studentId,
+          month: currentBill.month,
+          date,
+        }, localStorage.getItem('ams-sheets-token') || '')
+      }
+      this.enqueue('updatePaymentDate', { studentId: currentBill.studentId, month: currentBill.month, date })
+      const next = { ...currentBill, paymentDate: date }
+      const billIndex = this.memory.bills.findIndex((entry) => String(entry.id) === String(currentBill.id))
+      if (billIndex >= 0) this.memory.bills[billIndex] = next
+      const payment = [...this.memory.payments].reverse().find((entry) =>
+        String(entry.studentId) === String(currentBill.studentId) && entry.month === currentBill.month,
+      )
+      if (payment) payment.date = date
+      this.recordHistory({ user: 'Admin', action: 'Queued payment date update', record: `bills/${currentBill.id}`, oldValue: currentBill.paymentDate, newValue: date })
+      await this.persist()
+      return next
+    }
     const request = { studentId: currentBill.studentId, month: currentBill.month, amount: difference, date, familyId: currentBill.familyId }
     if (navigator.onLine) return this.request('recordPayment', request, localStorage.getItem('ams-sheets-token') || '')
     const next = { ...currentBill, ...getPaymentStatus(currentBill.totalPayable, received), paymentDate: date || currentBill.paymentDate || '' }

@@ -86,13 +86,25 @@ function App() {
   })
   const currentBills = useMemo(() => {
     if (!state) return new Map()
-    const existing = state.bills.filter((bill) => bill.month === month)
-    if (existing.length) return new Map(existing.map((bill) => [String(bill.studentId), bill]))
-    return calculateFamilyBills(activeStudents, {
+    const lastMonth = new Date(`${month} 1`)
+    lastMonth.setMonth(lastMonth.getMonth() - 1)
+    const lastMonthKey = monthForDate(lastMonth)
+    const calculated = calculateFamilyBills(activeStudents, {
       month: month.split(' ')[0],
       feeRates: state.settings?.feeRates || DEFAULT_FEE_RATES,
       settings: { ...DEFAULT_SETTINGS, ...state.settings },
+      previousRemainingByStudent: Object.fromEntries(
+        state.bills.filter((bill) => bill.month === lastMonthKey).map((bill) => [String(bill.studentId), bill.remaining]),
+      ),
     })
+    const existing = new Map(state.bills
+      .filter((bill) => bill.month === month)
+      .map((bill) => [String(bill.studentId), bill]))
+    return new Map(activeStudents.map((student) => {
+      const key = String(student.id)
+      const bill = calculated.get(key)
+      return [key, existing.has(key) ? { ...bill, ...existing.get(key) } : { ...bill, studentId: student.id, month }]
+    }))
   }, [state, month, activeStudents])
   const billFor = (student) => currentBills.get(String(student.id)) || currentBills.get(String(student.regNo)) || calculateStudentBill(student, { month: month.split(' ')[0], feeRates: state?.settings?.feeRates })
   const expected = visibleStudents.reduce((sum, student) => sum + billFor(student).totalPayable, 0)
@@ -146,29 +158,13 @@ function App() {
   }
 
   const makeBills = async () => {
-    const lastMonth = new Date(`${month} 1`)
-    lastMonth.setMonth(lastMonth.getMonth() - 1)
-    const lastMonthKey = monthForDate(lastMonth)
-    const studentsForBills = activeStudents.filter((student) => classFilter === 'All Classes' || student.className === classFilter)
-    const bills = calculateFamilyBills(studentsForBills, {
-      month: month.split(' ')[0],
-      feeRates: state.settings.feeRates || DEFAULT_FEE_RATES,
-      settings: { ...DEFAULT_SETTINGS, ...state.settings },
-      previousRemainingByStudent: Object.fromEntries(state.bills.filter((bill) => bill.month === lastMonthKey).map((bill) => [bill.studentId, bill.remaining])),
-    })
-    for (const student of studentsForBills) {
-      const existing = state.bills.find((bill) => bill.month === month && String(bill.studentId) === String(student.id))
-      const next = {
-        ...(existing || {}),
-        id: existing?.id || `${student.id}-${month.replace(' ', '-')}`,
-        studentId: student.id,
-        month,
-        ...bills.get(String(student.id)),
-      }
-      await dataAdapter.save('bills', next, username)
+    try {
+      const result = await dataAdapter.generateBills({ month, className: classFilter === 'All Classes' ? '' : classFilter }, username)
+      await refresh()
+      flash(`${result.generated} new student bills are ready for ${month}.`)
+    } catch (error) {
+      flash(`Could not make bills: ${error.message}`, 'error')
     }
-    await refresh()
-    flash(`${studentsForBills.length} student bills are ready for ${month}.`)
   }
 
   const handleExcelFile = async (file) => {
@@ -368,7 +364,36 @@ function ProfilePage({ student, state, onBack }) {
   const avatar = student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const family = state.students.filter((item) => item.familyId === student.familyId && item.id !== student.id)
   const bills = state.bills.filter((bill) => String(bill.studentId) === String(student.id))
-  const results = calculateClassResults(state.marks.filter((mark) => String(mark.studentId) === String(student.id)))
+  const studentMarks = state.marks.filter((mark) => String(mark.studentId) === String(student.id))
+  const periods = [...new Map(studentMarks.map((mark) => {
+    const session = String(mark.session || state.settings.session || state.settings.Session || new Date().getFullYear())
+    return [`${session}|${mark.term}|${mark.className}`, { session, term: mark.term, className: mark.className }]
+  })).values()]
+  const results = periods.flatMap((period) => {
+    const classStudents = state.students.filter((item) => item.className === period.className)
+    const subjects = state.settings.subjectsByClass?.[period.className] || DEFAULT_SETTINGS.subjectsByClass[period.className] || []
+    const classMarks = state.marks.filter((mark) =>
+      mark.className === period.className
+      && mark.term === period.term
+      && String(mark.session || period.session) === period.session,
+    )
+    return calculateClassResults(classStudents.map((item) => ({
+      id: item.id,
+      student: item,
+      marks: subjects.map((subject) => {
+        const mark = classMarks.find((row) => String(row.studentId) === String(item.id) && row.subject === subject.subject)
+        return {
+          subject: subject.subject,
+          written: Number(mark?.written || 0),
+          oral: Number(mark?.oral || 0),
+          maxWritten: Number(subject.maxWritten),
+          maxOral: Number(subject.maxOral),
+        }
+      }),
+    })), state.settings.grades || DEFAULT_SETTINGS.grades)
+      .filter((result) => String(result.id) === String(student.id))
+      .map((result) => ({ ...result, session: period.session, term: period.term }))
+  })
   return <div className="profile-layout"><section className="panel profile-hero"><button className="back-link" onClick={onBack}><ChevronRight className="back-arrow" size={16} /> Back to Students</button><div className="profile-main"><img src={student.photoLink || avatar} alt="" /><div><span className="status-chip status-paid">{student.status || 'Active'}</span><h2>{student.name}</h2><p>{student.fatherName || 'Family details not recorded'} · Reg. No. {student.regNo}</p><div className="profile-tags"><span><GraduationCap size={14} />Class {student.className}</span><span><Users size={14} />Family {student.familyId || 'Not assigned'}</span></div></div></div></section><div className="profile-quick-actions">{[['Print voucher', Printer], ['Print result card', BookOpen], ['Print fee receipt', WalletCards]].map(([name, Icon]) => <button key={name} className="secondary-button" onClick={() => window.print()}><Icon size={16} />{name}</button>)}</div><div className="profile-panels"><section className="panel profile-panel"><div className="panel-heading"><div><h3>Fee history</h3><p>Monthly bills and recorded payments.</p></div></div>{bills.length ? <div className="mini-list">{bills.map((bill) => <div className="mini-row" key={bill.id}><span>{bill.month}</span><strong>{formatMoney(bill.totalPayable)}</strong><span className={`status-chip ${bill.paymentStatus === 'Paid' ? 'status-paid' : 'status-unpaid'}`}>{bill.paymentStatus}</span></div>)}</div> : <p className="muted">No bills have been generated yet.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Family members</h3><p>Students registered with this family.</p></div></div>{family.length ? family.map((sibling) => <div className="recent-row" key={sibling.id}><img src={sibling.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{sibling.name}</strong><small>Class {sibling.className} · Reg. {sibling.regNo}</small></span></div>) : <p className="muted">No other students in this family.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Results</h3><p>Examination history and class position.</p></div></div>{results.length ? results.map((result) => <div className="mini-row" key={result.id}><span>{result.term || 'Examination'}</span><strong>{result.percentage.toFixed(1)}% · {result.grade}</strong><span>#{result.position}</span></div>) : <p className="muted">No examination results recorded yet.</p>}</section></div></div>
 }
 
@@ -634,7 +659,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash }) {
   return <section className="panel settings-panel">
     <div className="panel-heading"><div><h3>Subjects by class</h3><p>Set each class’s subjects, mark limits and display order.</p></div></div>
     <div className="subject-config-toolbar">
-      <label>Class<select aria-label="Class subject settings" value={className} onChange={(event) => setClassName(event.target.value)}>{classNames.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label>Class<select aria-label="Class subject settings" value={className} onChange={(event) => { setClassName(event.target.value); if (copyFrom === event.target.value) setCopyFrom('') }}>{classNames.map((item) => <option key={item}>{item}</option>)}</select></label>
       <label>Copy subjects from<select aria-label="Copy subjects from another class" value={copyFrom} onChange={(event) => setCopyFrom(event.target.value)}><option value="">Choose a class</option>{classNames.filter((item) => item !== className).map((item) => <option key={item}>{item}</option>)}</select></label>
       <button type="button" className="secondary-button" onClick={copy}>Copy subjects</button>
       <button type="button" className="secondary-button" onClick={add}><Plus size={16} />Add subject</button>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { assignMissingFamilyIds, parseWorkbook } from '../data/adapter.js'
-import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, getPaymentStatus } from './fees.js'
+import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, DEFAULT_SETTINGS, getPaymentStatus } from './fees.js'
 
 describe('school fee calculations', () => {
   it('applies 50% tuition discount only to the third sibling by admission order', () => {
@@ -26,6 +26,19 @@ describe('school fee calculations', () => {
     const student = { class: 'One' }
     expect(calculateStudentBill(student, { month: 'October' }).paperFund).toBe(500)
     expect(calculateStudentBill(student, { month: 'May' }).paperFund).toBe(0)
+  })
+
+  it('uses the current class rate and applies exam fees only in configured months', () => {
+    const student = { class: 'One', classFee: 1200, examFee: 125 }
+    const settings = { ...DEFAULT_SETTINGS, examFeeMonths: ['October'] }
+    expect(calculateStudentBill(student, { month: 'October 2026', feeRates: { One: 1500 }, settings }))
+      .toMatchObject({ tuition: 1500, examFee: 125 })
+    expect(calculateStudentBill(student, { month: 'November 2026', feeRates: { One: 1500 }, settings }).examFee).toBe(0)
+  })
+
+  it('shows zero tuition and discount for No Fee students', () => {
+    expect(calculateStudentBill({ class: 'One', exemptionStatus: 'No Fee (Orphan)' }, { month: 'May' }))
+      .toMatchObject({ tuition: 0, siblingDiscount: 0, totalPayable: 0, paymentStatus: 'No Fee' })
   })
 
   it('calculates Paid, Partial, and Unpaid balances', () => {

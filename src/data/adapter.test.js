@@ -64,4 +64,40 @@ describe('student persistence', () => {
     expect(state.students).toHaveLength(3)
     expect(state.students[0].name).toBe('Amina I. Khan')
   })
+
+  it('generates class-filtered bills using all family siblings and carries arrears forward idempotently', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent({ name: 'Older sibling', regNo: '1', fatherName: 'Same parent', className: 'Nursery', sex: 'Male', admissionDate: '2023-01-01' }, 'Admin', 'create')
+    await adapter.saveStudent({ name: 'Second sibling', regNo: '2', fatherName: 'Same parent', className: 'KG', sex: 'Female', admissionDate: '2024-01-01' }, 'Admin', 'create')
+    await adapter.saveStudent({ name: 'Third sibling', regNo: '3', fatherName: 'Same parent', className: 'One', sex: 'Male', admissionDate: '2025-01-01' }, 'Admin', 'create')
+    await adapter.save('bills', { id: '3-September-2026', studentId: '3', month: 'September 2026', totalPayable: 1000, received: 700, remaining: 300 })
+
+    await expect(adapter.generateBills({ month: 'October 2026', className: 'One' }))
+      .resolves.toMatchObject({ generated: 1 })
+    const bill = (await adapter.getState()).bills.find((item) => item.month === 'October 2026')
+    expect(bill).toMatchObject({ tuition: 1500, siblingDiscount: 750, paperFund: 500, arrears: 300, totalPayable: 1550 })
+    await expect(adapter.generateBills({ month: 'October 2026', className: 'One' }))
+      .resolves.toMatchObject({ generated: 0 })
+  })
+
+  it('persists a date-only change to the most recent payment', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const bill = await adapter.save('bills', {
+      id: '26001-October-2026',
+      studentId: '26001',
+      month: 'October 2026',
+      totalPayable: 1000,
+      received: 0,
+    })
+    await adapter.setReceived(bill, 300, '2026-10-01')
+    const savedBill = (await adapter.getState()).bills[0]
+
+    await adapter.setReceived(savedBill, 300, '2026-10-02')
+
+    const state = await adapter.getState()
+    expect(state.bills[0].paymentDate).toBe('2026-10-02')
+    expect(state.payments[0].date).toBe('2026-10-02')
+  })
 })

@@ -43,16 +43,17 @@ export function calculateStudentBill(student, options = {}) {
   const status = student.exemptionStatus || student.exemption_status || student.statusType || ''
   const noFee = /no fee|orphan|staff child/i.test(status)
   const className = student.className || student.class || ''
-  const tuition = Number(student.tuition ?? student.classFee ?? student.class_fee ?? feeRates[className] ?? 0) || 0
-  const explicitDiscount = Number(student.discountPercent ?? student.discount_percent ?? 0) || 0
+  const tuition = money(student.tuition ?? feeRates[className] ?? student.classFee ?? student.class_fee ?? 0)
+  const explicitDiscount = Math.min(100, money(student.discountPercent ?? student.discount_percent ?? 0))
   const isThirdSibling = siblingIndex === 2
   const discountRate = isThirdSibling ? 50 : explicitDiscount
   const tuitionAfterDiscount = Math.round(tuition * (1 - discountRate / 100))
   const months = settings.paperFundMonths || []
-  const paperFund = month && months.some((item) => item.toLowerCase() === month.toLowerCase())
+  const monthName = String(month || '').split(' ')[0].toLowerCase()
+  const paperFund = monthName && months.some((item) => item.toLowerCase() === monthName)
     ? money(student.paperFund ?? settings.paperFundRate)
     : 0
-  const examFee = settings.examFeeMonths?.some((item) => item.toLowerCase() === (month || '').toLowerCase())
+  const examFee = settings.examFeeMonths?.some((item) => item.toLowerCase() === monthName)
     ? money(student.examFee ?? settings.examFeeRate)
     : 0
   const other = money(student.other)
@@ -60,8 +61,8 @@ export function calculateStudentBill(student, options = {}) {
   const net = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other + arrears
 
   return {
-    tuition,
-    siblingDiscount: isThirdSibling ? Math.round(tuition * 0.5) : Math.round(tuition * explicitDiscount / 100),
+    tuition: noFee ? 0 : tuition,
+    siblingDiscount: noFee ? 0 : isThirdSibling ? Math.round(tuition * 0.5) : Math.round(tuition * explicitDiscount / 100),
     discountRate,
     paperFund: noFee ? 0 : paperFund,
     examFee: noFee ? 0 : examFee,

@@ -41,7 +41,7 @@ function updatePaymentDate(data, identity) {
   if (!studentId || !month || !date) throw new Error('Choose a payment date to save.');
   const sheet = sheetFor('Payments');
   const matching = records(sheet).filter(function (payment) { return String(payment.Student_ID) === studentId && payment.Month_Year === month; });
-  if (!matching.length) return { updated: false };
+  if (!matching.length) throw new Error('There is no recorded payment for this bill to update.');
   const payment = matching[matching.length - 1];
   const found = findByKey(sheet, 1, payment.Payment_ID);
   const oldDate = payment.Date;
@@ -287,6 +287,8 @@ function generateBills(data, identity) {
   const students = records(sheetFor('Students')).filter(function (student) { return student.Status === 'Active' && (!data.className || student.Class === data.className); });
   const billing = sheetFor('Monthly_Billing');
   const month = String(data.month || '');
+  if (!month) throw new Error('Choose a month before making bills.');
+  let generated = 0;
   students.forEach(function (student) {
     const ledgerId = student.Student_ID + '-' + month.replace(/\s+/g, '-');
     if (findByKey(billing, 1, ledgerId)) return;
@@ -296,26 +298,34 @@ function generateBills(data, identity) {
     row.Month_Year = month;
     upsert(billing, row, identity, ledgerId);
     logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(row));
+    generated += 1;
   });
-  return { generated: students.length, month: month };
+  return { generated: generated, month: month };
 }
 
 function calculateBill(student, month) {
-  const family = records(sheetFor('Students')).filter(function (item) { return item.Family_ID === student.Family_ID; }).sort(function (a, b) { return String(a.Admission_Date || a.Student_ID).localeCompare(String(b.Admission_Date || b.Student_ID), undefined, { numeric: true }); });
+  const family = records(sheetFor('Students')).filter(function (item) { return item.Family_ID === student.Family_ID && item.Status === 'Active'; }).sort(function (a, b) { return String(a.Admission_Date || a.Student_ID).localeCompare(String(b.Admission_Date || b.Student_ID), undefined, { numeric: true }); });
   const position = family.findIndex(function (item) { return item.Student_ID === student.Student_ID; });
   const settings = settingsMap();
   const rates = records(sheetFor('Fee_Structure')).find(function (item) { return item.Class === student.Class; }) || {};
   const noFee = /no fee|orphan|staff child/i.test(String(student.Exemption_Status || ''));
   const tuition = Number(rates.Base_Tuition_Fee || 0);
-  const siblingDiscount = position === 2 ? Math.round(tuition * 0.5) : Math.round(tuition * Number(student.Discount_Percent || 0) / 100);
+  const discountPercent = Math.min(100, Math.max(0, Number(student.Discount_Percent || 0)));
+  const siblingDiscount = noFee ? 0 : position === 2 ? Math.round(tuition * 0.5) : Math.round(tuition * discountPercent / 100);
   const paperMonths = parseJsonSetting(settings.paperFundMonths || settings.Paper_Fund_Months, []);
-  const paperFund = paperMonths.some(function (item) { return String(item).toLowerCase() === month.split(' ')[0].toLowerCase(); }) ? Number(settings.paperFundRate ?? settings.Paper_Fund_Rate ?? rates.Paper_Fund_Rate ?? 0) : 0;
+  const monthName = month.split(' ')[0].toLowerCase();
+  const paperFund = !noFee && paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; }) ? Number(settings.paperFundRate ?? settings.Paper_Fund_Rate ?? rates.Paper_Fund_Rate ?? 0) : 0;
+  const examMonths = parseJsonSetting(settings.examFeeMonths || settings.Exam_Fee_Months, []);
+  const examFee = !noFee && examMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
+    ? Number(settings.examFeeRate ?? settings.Exam_Fee_Rate ?? rates.Exam_Fee_Rate ?? 0)
+    : 0;
   const arrears = previousBalance(student.Student_ID, month);
-  const total = noFee ? 0 : Math.max(0, tuition - siblingDiscount) + paperFund + Number(rates.Exam_Fee_Rate || 0) + arrears;
+  const other = noFee ? 0 : Math.max(0, Number(student.Other || 0));
+  const total = noFee ? 0 : Math.max(0, tuition - siblingDiscount) + paperFund + examFee + other + arrears;
   return {
     Tuition: noFee ? 0 : tuition, Sibling_Discount: noFee ? 0 : siblingDiscount,
-    Paper_Fund: noFee ? 0 : paperFund, Exam_Fee: noFee ? 0 : Number(rates.Exam_Fee_Rate || 0),
-    Other: 0, Arrears: noFee ? 0 : arrears, Total_Payable: total,
+    Paper_Fund: paperFund, Exam_Fee: examFee,
+    Other: other, Arrears: noFee ? 0 : arrears, Total_Payable: total,
     Received: 0, Remaining: total, Payment_Status: noFee ? 'No Fee' : 'Unpaid', Receipt_No: nextReceiptNumber(settings),
   };
 }
@@ -338,9 +348,12 @@ function recordPayment(data, identity) {
   const bill = records(ledger).find(function (row) { return row.Student_ID === studentId && row.Month_Year === month; });
   if (!bill) throw new Error('Make this month’s bills before recording a payment.');
   const old = JSON.stringify(bill);
+  if (amount > Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0))) {
+    throw new Error('Payment cannot be greater than the remaining bill balance.');
+  }
   const received = Number(bill.Received || 0) + amount;
   const remaining = Math.max(0, Number(bill.Total_Payable || 0) - received);
-  const next = Object.assign({}, bill, { Received: received, Remaining: remaining, Payment_Status: remaining === 0 ? 'Paid' : 'Partial' });
+  const next = Object.assign({}, bill, { Received: received, Remaining: remaining, Payment_Status: remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid' });
   upsert(ledger, next, identity, bill.Ledger_ID);
   const payment = { Payment_ID: Utilities.getUuid(), Family_ID: String(data.familyId || ''), Student_ID: studentId, Month_Year: month, Amount: amount, Date: data.date || new Date().toISOString(), Receipt_No: bill.Receipt_No };
   appendMapped(sheetFor('Payments'), payment);
