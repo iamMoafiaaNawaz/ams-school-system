@@ -65,3 +65,13 @@ Run `npm test` and `npm run build`.
 | Subject and whole-term absence | Mark one subject Absent, then test Absent in whole term; save and reload. | Absent disables the marks fields, is not treated as a validation error, and prints ABS. With the default rule, absent subjects count as zero against their maximum; the configurable excluded rule removes them from totals. |
 | Live totals and result printouts | Change a mark without saving and inspect the live summary, Result Gazette and result card previews. | Grand Total / Out of, percentage, grade, class position and class average update. Gazette and cards show Written, Oral, Subject Total with maxima and ABS where applicable. |
 | Marks batch persistence | Attempt a batch containing one valid mark and one over-maximum mark, then save a valid absent mark. | Validation rejects the invalid batch before any row is written; a valid absent row persists with zero marks and configured maxima. |
+
+## Numeric input regression checks
+
+Run `npm test` and `npm run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Shared numeric fields | Enter and paste letters, signs and punctuation into received amounts, discounts, fee rates, subject maxima, marks and numeric settings. | Values use the shared text-based NumberField; only digits remain for whole-number fields, and decimal fields retain at most one decimal point. No field renders native number spinners. |
+| Decimal editing | Enter a fractional mark and a fractional grade threshold, including a decimal point before typing fractional digits. | Fractional values remain editable and persist without the decimal point disappearing during controlled updates. |
+| Select wheel behavior | Focus a select and scroll the mouse wheel over it, including while the page is scrolled. | The selected option stays unchanged while the page scrolls normally. |

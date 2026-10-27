@@ -39,3 +39,5 @@
 - **Whole-term absence:** the switch marks every configured subject absent and records both per-subject and whole-term flags, so Gazette and card output consistently displays ABS.
 - **Marks batch writes:** all marks in a student's save are validated against the current class subject maxima before any row is written, preventing a partially saved student result when one field is invalid.
 - **Results print previews:** the Gazette is one row per student with grouped Written, Oral and Subject Total columns per configured subject; result cards use the same configured maxima and display absent subjects as ABS.
+- **Numeric input:** whole-number monetary amounts, discounts, settings and subject maxima accept digits only; marks and percentage thresholds accept a single decimal point. A shared text input prevents native number spinners and sanitizes typed or pasted values.
+- **Select wheel scrolling:** wheel events over a select are cancelled to protect its selected value, then routed to page scrolling so users can continue scrolling without changing the option.
