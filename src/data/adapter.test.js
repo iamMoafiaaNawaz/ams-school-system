@@ -174,4 +174,21 @@ describe('student persistence', () => {
       .resolves.toMatchObject({ generated: 0 })
     expect((await reloaded.getState()).bills.map((bill) => bill.receiptNo)).toEqual([1, 2])
   })
+
+  it('requires configured passwords and locks a role after five failures', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    await adapter.setLocalAuth({ Owner: 'owner-pass', Admin: 'admin-pass' })
+
+    await expect(adapter.login('Owner', 'owner-pass', 'Owner')).resolves.toMatchObject({ role: 'Owner' })
+    await expect(adapter.login('Owner', 'wrong-pass', 'Owner')).rejects.toThrow('Incorrect password')
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await expect(adapter.login('Owner', 'wrong-pass', 'Owner')).rejects.toThrow('Incorrect password')
+    }
+
+    await expect(adapter.login('Owner', 'owner-pass', 'Owner')).rejects.toThrow('temporarily locked')
+    await expect(adapter.login('Admin', 'admin-pass', 'Admin')).resolves.toMatchObject({ role: 'Admin' })
+  })
 })

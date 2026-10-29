@@ -16,7 +16,7 @@
 - **Deleting a configured subject:** deleting it from the active class list preserves existing mark records, but excludes them from current totals and results. The settings screen confirms this before saving.
 - **Student registration number:** Reg. No. is immutable after admission because it is the stable key shared by student, fee, payment and marks records.
 - **Student status and permanent deletion:** Passed Out and Left School are status changes that retain history; Left School requires a reason. Permanent deletion is Owner-only and removes the student record while retaining associated fee, payment and mark history.
-- **Local sign-in:** any non-empty password is accepted in local demo mode because no school password store is configured locally. It is not suitable for production use.
+- **Local sign-in:** local mode now stores Owner/Admin passwords with a PBKDF2 hash and random salt, rejects wrong passwords inline, and locks a role after five failures for one minute. This was implemented to remove the insecure demo-login behavior while keeping the existing local-only app flow intact.
 - **Offline changes:** queued Sheets edits are sent in order when the device reconnects. If the backend refuses a queued write (for example, an expired sign-in), the queue is retained and a sync error is displayed.
 - **Photo requirements:** supplied avatar placeholders are used; uploading a photo is outside the requested scope.
 - **The Urdu slip note:** an editable reminder to pay by the due date replaces the old fine/penalty wording.

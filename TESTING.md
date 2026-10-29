@@ -2,6 +2,15 @@
 
 Run `npm test` and `npm run build` first. Use the included dummy workbook for the first walkthrough; its people and payment values are fictional.
 
+## Requested scope: item 0A, 3 and 4
+
+| Item | How to reproduce the old problem | What should happen now |
+|---|---|---|
+| 0A. Design foundation | Open the app in a browser and review the login and dashboard. | The app uses a consistent blue-accent shell, softer cards, grouped inputs and clearer hierarchy without replacing the existing app structure. |
+| 3. No number spinners or wheel changes | Try using the mouse wheel or arrow keys on a fee amount, discount field or marks entry cell. | The shared numeric field prevents spinner/wheel edits and accepts only valid digits or decimals. |
+| 4. Real login | Open local mode without any stored credentials and attempt to sign in with any non-empty password. | The first run requires an Owner password and an Admin password; later logins reject incorrect passwords inline and lock a role after five bad attempts. |
+
+
 | Requirement | How to test | Current result |
 |---|---|---|
 | 1. Imported final fee matches the old workbook | Open Students and check the workbook's `Fee Entry` records; compare `Class Fee`, discount, paper fund, other and final fee with the original sheet. | Student/fee columns import. Imported October bill and results are retained; compare values before replacing school data. |

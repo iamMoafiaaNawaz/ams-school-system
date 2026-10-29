@@ -9,6 +9,39 @@ import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapt
 import { calculateClassResults, calculateFamilyBills, calculateStudentBill, DEFAULT_FEE_RATES, DEFAULT_SETTINGS } from './lib/fees.js'
 import ToastViewport from './ToastViewport.jsx'
 
+function NumberField({ value, onChange, min, max, step = 'any', decimal = false, className = '', ...props }) {
+  const handleChange = (event) => {
+    const next = event.target.value
+    if (next === '') {
+      onChange?.(event)
+      return
+    }
+    if (!decimal && /[^\d]/.test(next)) return
+    if (decimal && !/^\d*\.?\d*$/.test(next)) return
+    onChange?.(event)
+  }
+
+  return (
+    <input
+      {...props}
+      type="text"
+      inputMode={decimal ? 'decimal' : 'numeric'}
+      className={className}
+      value={value}
+      onChange={handleChange}
+      onWheel={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (['ArrowUp', 'ArrowDown', 'e', 'E', '+', '-'].includes(event.key)) {
+          event.preventDefault()
+        }
+      }}
+      min={min}
+      max={max}
+      step={step}
+    />
+  )
+}
+
 const NAVIGATION = [
   ['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign],
   ['Bills & Print', Printer], ['Results', GraduationCap], ['Promotion', ArrowDownToLine],
@@ -289,8 +322,8 @@ function App() {
   }
 
   if (!state) return <div className="loading-screen"><img src="/ams_logo.png" alt="AMS Model School" />{loadError ? <div className="loading-error" role="alert"><p>Could not open the school register: {loadError}</p><button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button></div> : <p>Opening your school register…</p>}</div>
-  if (!role) return <Login onLogin={async (selectedRole, name, password) => {
-    if (import.meta.env.VITE_DATA_MODE === 'sheets') {
+  if (!role) return <Login
+    onLogin={async (selectedRole, name, password) => {
       try {
         const account = await dataAdapter.login(name, password, selectedRole)
         setRole(account.role)
@@ -299,11 +332,16 @@ function App() {
       } catch (error) {
         throw new Error(error.message)
       }
-      return
-    }
-    setRole(selectedRole)
-    setUsername(name)
-  }} />
+    }}
+    onSetupLocalAuth={async (ownerPassword, adminPassword) => {
+      if (import.meta.env.VITE_DATA_MODE === 'sheets') return
+      await dataAdapter.setLocalAuth({ Owner: ownerPassword, Admin: adminPassword })
+      const account = await dataAdapter.login('School Owner', ownerPassword, 'Owner')
+      setRole(account.role)
+      setUsername(account.name)
+      await refresh()
+    }}
+  />
 
   const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner'))
   const openProfile = (student) => { setSelectedStudent(student); setPage('Student Profile') }
@@ -373,18 +411,33 @@ function XLSXBook(state) {
   return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin, onSetupLocalAuth }) {
+  const requiresSetup = import.meta.env.VITE_DATA_MODE !== 'sheets' && !dataAdapter.isLocalAuthConfigured()
   const [name, setName] = useState('School Administrator')
   const [password, setPassword] = useState('')
   const [role, setRole] = useState('Admin')
+  const [ownerPassword, setOwnerPassword] = useState('')
+  const [adminPassword, setAdminPassword] = useState('')
   const [error, setError] = useState('')
   const submit = async (event) => {
     event.preventDefault()
+    if (requiresSetup) {
+      if (!ownerPassword.trim() || !adminPassword.trim()) {
+        setError('Set both the Owner and Admin passwords before continuing.')
+        return
+      }
+      try {
+        await onSetupLocalAuth(ownerPassword, adminPassword)
+      } catch (loginError) {
+        setError(loginError.message)
+      }
+      return
+    }
     if (!password.trim()) { setError('Enter your password to open the school office.'); return }
     try { await onLogin(role, name.trim() || role, password) }
     catch (loginError) { setError(loginError.message) }
   }
-  return <div className="login-page"><div className="login-decoration decoration-one" /><div className="login-decoration decoration-two" /><div className="login-card"><img src="/ams_logo.png" alt="AMS Model School logo" /><div className="eyebrow">SCHOOL OFFICE</div><h1>Welcome back</h1><p>Sign in to your school workspace.</p><form onSubmit={submit}><label>Your name<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>Your role<select value={role} onChange={(event) => setRole(event.target.value)}><option>Admin</option><option>Owner</option></select></label><label>Password<input type="password" value={password} placeholder="Enter your password" onChange={(event) => { setPassword(event.target.value); setError('') }} /></label>{error && <div className="form-error">{error}</div>}<button className="primary-button login-submit">Open school office <ChevronRight size={18} /></button></form><div className="login-secure"><Shield size={15} />Your student records stay private and secure.</div>{import.meta.env.VITE_DATA_MODE !== 'sheets' && <small className="demo-login-note">Local demo: any non-empty password opens the selected workspace.</small>}</div><span className="login-footer">AMS MODEL SCHOOL · SCHOOL MANAGEMENT</span></div>
+  return <div className="login-page"><div className="login-decoration decoration-one" /><div className="login-decoration decoration-two" /><div className="login-card"><img src="/ams_logo.png" alt="AMS Model School logo" /><div className="eyebrow">SCHOOL OFFICE</div><h1>{requiresSetup ? 'Set up school passwords' : 'Welcome back'}</h1><p>{requiresSetup ? 'Create the first Owner and Admin passwords for this local school office.' : 'Sign in to your school workspace.'}</p><form onSubmit={submit}>{requiresSetup ? <><label>Owner password<input type="password" value={ownerPassword} placeholder="Owner password" onChange={(event) => { setOwnerPassword(event.target.value); setError('') }} /></label><label>Admin password<input type="password" value={adminPassword} placeholder="Admin password" onChange={(event) => { setAdminPassword(event.target.value); setError('') }} /></label></> : <><label>Your name<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>Your role<select value={role} onChange={(event) => setRole(event.target.value)}><option>Admin</option><option>Owner</option></select></label><label>Password<input type="password" value={password} placeholder="Enter your password" onChange={(event) => { setPassword(event.target.value); setError('') }} /></label></>}{error && <div className="form-error">{error}</div>}<button className="primary-button login-submit">{requiresSetup ? 'Create school passwords' : 'Open school office'} <ChevronRight size={18} /></button></form><div className="login-secure"><Shield size={15} />Your student records stay private and secure.</div></div><span className="login-footer">AMS MODEL SCHOOL · SCHOOL MANAGEMENT</span></div>
 }
 
 function Dashboard({ students, bills, expected, received, waived, onNavigate, onAdd, onSearch }) {
@@ -445,7 +498,7 @@ function AdmissionModal({ students, onClose, onSubmit, initialStudent = null, ti
       setSaving(false)
     }
   }
-  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>{title}</h2><p>{initialStudent ? 'Update student details. The registration number cannot be changed.' : 'Enter the student details to add them to your register.'}</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} disabled={Boolean(initialStudent)} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus || ''} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<input min="0" max="100" type="number" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : submitLabel}</button></div></form></section></div>
+  return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>{title}</h2><p>{initialStudent ? 'Update student details. The registration number cannot be changed.' : 'Enter the student details to add them to your register.'}</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} disabled={Boolean(initialStudent)} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{Object.keys(DEFAULT_FEE_RATES).map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus || ''} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<NumberField min="0" max="100" name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : submitLabel}</button></div></form></section></div>
 }
 
 function ProfilePage({ student, state, month, onPreview, onBack }) {
@@ -553,14 +606,20 @@ function FeeRegister({ students, allStudents = students, month, setMonth, classF
                         <td>{formatMoney(Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0)))}</td>
                         <td>{formatMoney(bill.arrears)}</td>
                         <td>{formatMoney(bill.totalPayable)}</td>
-                        <td><input className="grid-input" aria-label={`Received for ${student.name}`} type="number" min="0" max={bill.totalPayable} disabled={bill.noFee} defaultValue={paid || ''} onKeyDown={(event) => {
+                        <td><NumberField className="grid-input" aria-label={`Received for ${student.name}`} min="0" max={bill.totalPayable} disabled={bill.noFee} value={paid || ''} onChange={(event) => {
+                          const nextValue = event.target.value
+                          const amount = Number(nextValue || 0)
+                          if (Number.isNaN(amount)) return
+                          bill.received = amount
+                          recordReceived(event, bill)
+                        }} onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             recordReceived(event, bill)
-                            const inputs = [...event.currentTarget.closest('table').querySelectorAll('input[type="number"]')]
+                            const inputs = [...event.currentTarget.closest('table').querySelectorAll('input[type="text"]')]
                             inputs[inputs.indexOf(event.currentTarget) + 1]?.focus()
                           }
-                        }} onBlur={(event) => recordReceived(event, bill)} /></td>
+                        }} /></td>
                         <td><input className="grid-input date-input" type="date" aria-label={`Payment date for ${student.name}`} disabled={bill.noFee} defaultValue={bill.paymentDate || ''} onBlur={(event) => recordDate(event, bill)} /></td>
                         <td className="strong-cell">{formatMoney(remaining)}</td>
                         <td><span className={`status-chip ${bill.noFee ? 'status-no-fee' : remaining === 0 ? 'status-paid' : paid ? 'status-partial' : 'status-unpaid'}`}>{bill.noFee ? 'No Fee' : remaining === 0 ? 'Paid' : paid ? 'Partial' : 'Unpaid'}</span></td>
@@ -678,8 +737,8 @@ function ResultsPage({ students, state, onSave, onPreview, classFilter, classes,
         return <tr key={`${student.id}-${subject.subject}`}>
           <td>{student.name}<small>{student.regNo}</small></td>
           <td>{subject.subject}</td>
-          <td><input aria-label={`${student.name} ${subject.subject} written marks, maximum ${subject.maxWritten}`} className="grid-input marks-input" type="number" min="0" max={subject.maxWritten} defaultValue={mark.written ?? ''} onBlur={(event) => saveMark(student, subject, 'written', event.target.value)} /></td>
-          <td><input aria-label={`${student.name} ${subject.subject} oral marks, maximum ${subject.maxOral}`} className="grid-input marks-input" type="number" min="0" max={subject.maxOral} defaultValue={mark.oral ?? ''} onBlur={(event) => saveMark(student, subject, 'oral', event.target.value)} /></td>
+          <td><NumberField aria-label={`${student.name} ${subject.subject} written marks, maximum ${subject.maxWritten}`} className="grid-input marks-input" min="0" max={subject.maxWritten} value={mark.written ?? ''} onBlur={(event) => saveMark(student, subject, 'written', event.target.value)} /></td>
+          <td><NumberField aria-label={`${student.name} ${subject.subject} oral marks, maximum ${subject.maxOral}`} className="grid-input marks-input" min="0" max={subject.maxOral} value={mark.oral ?? ''} onBlur={(event) => saveMark(student, subject, 'oral', event.target.value)} /></td>
           <td>{result?.total || 0}</td><td>{result ? `${result.percentage.toFixed(1)}%` : '—'}</td><td>{result?.grade || '—'}</td><td>{result ? `#${result.position}` : '—'}</td>
         </tr>
       }))}</tbody>
@@ -837,8 +896,8 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash }) {
       <tbody>{subjects.map((subject, index) => <tr key={`${className}-${index}`}>
         <td>{index + 1}</td>
         <td><input aria-label={`Subject ${index + 1} name`} value={subject.subject} onChange={(event) => update(index, { subject: event.target.value })} /></td>
-        <td><input aria-label={`${subject.subject || 'Subject'} maximum written marks`} type="number" min="0" value={subject.maxWritten} onChange={(event) => update(index, { maxWritten: Number(event.target.value) })} /></td>
-        <td><input aria-label={`${subject.subject || 'Subject'} maximum oral marks`} type="number" min="0" value={subject.maxOral} onChange={(event) => update(index, { maxOral: Number(event.target.value) })} /></td>
+        <td><NumberField aria-label={`${subject.subject || 'Subject'} maximum written marks`} min="0" value={subject.maxWritten} onChange={(event) => update(index, { maxWritten: Number(event.target.value) })} /></td>
+        <td><NumberField aria-label={`${subject.subject || 'Subject'} maximum oral marks`} min="0" value={subject.maxOral} onChange={(event) => update(index, { maxOral: Number(event.target.value) })} /></td>
         <td><div className="subject-row-actions">
           <button type="button" className="secondary-button compact-button" disabled={index === 0} onClick={() => move(index, -1)}>Move up</button>
           <button type="button" className="secondary-button compact-button" disabled={index === subjects.length - 1} onClick={() => move(index, 1)}>Move down</button>
@@ -883,9 +942,9 @@ function SettingsPage({ state, refresh, flash, role }) {
   return <div className="settings-layout">
     <SubjectsConfigEditor subjectsByClass={subjectsByClass} onChange={setSubjectsByClass} flash={flash} />
     {isOwner && <>
-      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Class fee rates</h3><p>Monthly tuition amounts in Pakistani rupees.</p></div></div><div className="settings-rates">{Object.entries(rates).map(([name, value]) => <label key={name}>{name}<input aria-label={`${name} monthly fee`} type="number" min="0" value={value} onChange={(event) => setRates({ ...rates, [name]: Number(event.target.value) })} /></label>)}</div></section>
-      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Paper fund</h3><p>Choose which months include the examination paper fund.</p></div></div><label className="settings-field">Amount per eligible student<input type="number" min="0" value={paperFundRate} onChange={(event) => setPaperFundRate(event.target.value)} /></label><div className="month-checks">{MONTH_NAMES.map((label) => <label key={label}><input type="checkbox" checked={paperMonths.some((m) => m.toLowerCase() === label.toLowerCase())} onChange={() => toggleMonth(label)} />{label}</label>)}</div></section>
-      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Grade boundaries</h3><p>Set the minimum percentage for each result grade.</p></div></div><div className="settings-rates">{grades.map((item, index) => <label key={item.grade}>{item.grade} and above<input aria-label={`${item.grade} minimum percentage`} type="number" min="0" max="100" value={item.minimum} onChange={(event) => setGrades(grades.map((grade, row) => row === index ? { ...grade, minimum: Number(event.target.value) } : grade))} /></label>)}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Class fee rates</h3><p>Monthly tuition amounts in Pakistani rupees.</p></div></div><div className="settings-rates">{Object.entries(rates).map(([name, value]) => <label key={name}>{name}<NumberField aria-label={`${name} monthly fee`} min="0" value={value} onChange={(event) => setRates({ ...rates, [name]: Number(event.target.value) })} /></label>)}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Paper fund</h3><p>Choose which months include the examination paper fund.</p></div></div><label className="settings-field">Amount per eligible student<NumberField min="0" value={paperFundRate} onChange={(event) => setPaperFundRate(event.target.value)} /></label><div className="month-checks">{MONTH_NAMES.map((label) => <label key={label}><input type="checkbox" checked={paperMonths.some((m) => m.toLowerCase() === label.toLowerCase())} onChange={() => toggleMonth(label)} />{label}</label>)}</div></section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Grade boundaries</h3><p>Set the minimum percentage for each result grade.</p></div></div><div className="settings-rates">{grades.map((item, index) => <label key={item.grade}>{item.grade} and above<NumberField aria-label={`${item.grade} minimum percentage`} min="0" max="100" value={item.minimum} onChange={(event) => setGrades(grades.map((grade, row) => row === index ? { ...grade, minimum: Number(event.target.value) } : grade))} /></label>)}</div></section>
       <section className="panel settings-panel"><div className="panel-heading"><div><h3>Fee slip layout</h3><p>Choose how many student slips fit on each A4 page.</p></div></div><label className="settings-field">Slips per page<select value={slips} onChange={(event) => setSlips(event.target.value)}><option value="2">2 slips</option><option value="4">4 slips</option><option value="6">6 slips</option></select></label><label className="settings-field note-field">Urdu fee slip note<textarea value={note} onChange={(event) => setNote(event.target.value)} rows="3" /></label></section>
     </>}
     <button className="primary-button" onClick={save}>Save settings</button>

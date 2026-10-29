@@ -2,8 +2,56 @@ import * as XLSX from 'xlsx'
 import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
+const AUTH_STORAGE_KEY = 'ams-school-auth-v1'
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
 const environment = import.meta.env || {}
+
+const encode = (value) => new TextEncoder().encode(value)
+
+async function pbkdf2Hash(password, saltBytes) {
+  const keyMaterial = await crypto.subtle.importKey('raw', encode(password), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits({
+    name: 'PBKDF2',
+    salt: saltBytes,
+    iterations: 200000,
+    hash: 'SHA-256',
+  }, keyMaterial, 256)
+  return Array.from(new Uint8Array(bits)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function randomSalt() {
+  return crypto.getRandomValues(new Uint8Array(16))
+}
+
+function readStoredAuth() {
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredAuth(next) {
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(next))
+}
+
+function readLockState(role) {
+  try {
+    const raw = localStorage.getItem(`ams-auth-lock-${role}`)
+    return raw ? JSON.parse(raw) : { failedAttempts: 0, lockedUntil: 0 }
+  } catch {
+    return { failedAttempts: 0, lockedUntil: 0 }
+  }
+}
+
+function writeLockState(role, state) {
+  localStorage.setItem(`ams-auth-lock-${role}`, JSON.stringify(state))
+}
+
+function clearLockState(role) {
+  localStorage.removeItem(`ams-auth-lock-${role}`)
+}
 
 const initialState = () => ({
   students: [],
@@ -436,6 +484,63 @@ export class LocalAdapter {
     this.recordHistory({ user, action: 'Deleted', record: `students/${id}`, oldValue: student, newValue: null })
     await this.persist()
     return student
+  }
+
+  async setLocalAuth(credentials = {}) {
+    const next = {}
+    for (const role of ['Owner', 'Admin']) {
+      const password = String(credentials[role] || '').trim()
+      if (!password) continue
+      const salt = randomSalt()
+      next[role] = {
+        salt: Array.from(salt).map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+        hash: await pbkdf2Hash(password, salt),
+      }
+    }
+    writeStoredAuth(next)
+    return next
+  }
+
+  isLocalAuthConfigured() {
+    const auth = readStoredAuth()
+    return Boolean(auth.Owner && auth.Admin)
+  }
+
+  async login(name, password, role) {
+    const auth = readStoredAuth()
+    const entry = auth[role]
+    if (!entry || !auth.Owner || !auth.Admin) {
+      throw new Error('School passwords are not configured yet. Set the Owner and Admin passwords before signing in.')
+    }
+
+    const lockState = readLockState(role)
+    const now = Date.now()
+    if (lockState.lockedUntil && lockState.lockedUntil > now) {
+      throw new Error(`${role} account is temporarily locked for 1 minute.`)
+    }
+
+    const saltBytes = Uint8Array.from(
+      String(entry.salt || '').match(/.{1,2}/g)?.map((pair) => Number.parseInt(pair, 16)) || [],
+    )
+    const expectedHash = await pbkdf2Hash(String(password), saltBytes)
+    if (expectedHash !== entry.hash) {
+      const nextState = {
+        failedAttempts: (lockState.failedAttempts || 0) + 1,
+        lockedUntil: 0,
+      }
+      if (nextState.failedAttempts >= 5) {
+        nextState.lockedUntil = now + 60000
+        nextState.failedAttempts = 0
+      }
+      writeLockState(role, nextState)
+      if (nextState.lockedUntil) {
+        throw new Error(`${role} account is temporarily locked for 1 minute.`)
+      }
+      throw new Error('Incorrect password.')
+    }
+
+    clearLockState(role)
+    return { name: String(name || role).trim() || role, role }
   }
 
   recordHistory(entry) {
