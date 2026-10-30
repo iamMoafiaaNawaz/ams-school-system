@@ -94,6 +94,7 @@ function normalizeStudent(row, index) {
     discountedFee: numeric(student.discountedfee ?? student.discountedtuition ?? student.classfee),
     paperFund: numeric(student.paperfund),
     other: numeric(student.other),
+    finalFee: numeric(student.finalfee ?? (numeric(student.discountedfee ?? student.discountedtuition ?? student.classfee) + numeric(student.paperfund) + numeric(student.other))),
     photoLink: student.photolink || '',
   }
 }
@@ -487,7 +488,7 @@ export class LocalAdapter {
   }
 
   async setLocalAuth(credentials = {}) {
-    const next = {}
+    const next = { ...readStoredAuth() }
     for (const role of ['Owner', 'Admin']) {
       const password = String(credentials[role] || '').trim()
       if (!password) continue
@@ -533,9 +534,6 @@ export class LocalAdapter {
         nextState.failedAttempts = 0
       }
       writeLockState(role, nextState)
-      if (nextState.lockedUntil) {
-        throw new Error(`${role} account is temporarily locked for 1 minute.`)
-      }
       throw new Error('Incorrect password.')
     }
 
