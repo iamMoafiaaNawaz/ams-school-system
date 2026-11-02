@@ -75,3 +75,29 @@ Run `npm test` and `npm run build`.
 | Shared numeric fields | Enter and paste letters, signs and punctuation into received amounts, discounts, fee rates, subject maxima, marks and numeric settings. | Values use the shared text-based NumberField; only digits remain for whole-number fields, and decimal fields retain at most one decimal point. No field renders native number spinners. |
 | Decimal editing | Enter a fractional mark and a fractional grade threshold, including a decimal point before typing fractional digits. | Fractional values remain editable and persist without the decimal point disappearing during controlled updates. |
 | Select wheel behavior | Focus a select and scroll the mouse wheel over it, including while the page is scrolled. | The selected option stays unchanged while the page scrolls normally. |
+
+
+## Design foundation and UI kit checks (Item 0A)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Text size adjustment | Open the user avatar menu in the topbar; switch between Normal (16px), Large (18px) and Extra Large (20px). Reload the browser. | Font size across the app smoothly scales to the selected level and persists across page reloads. |
+| Print isolation | Switch text size to Extra Large, then open Print Preview on a fee voucher or result card and trigger browser print (`Ctrl+P`). | The printed voucher/card size is unchanged (12pt baseline) and unaffected by the chosen screen text size. |
+| Global quick search | Press `Ctrl+K` (or `Cmd+K` on Mac) anywhere on any screen. | The top search input immediately gains focus, allowing the administrator to search students without clicking. |
+| Modern UI Kit components | Inspect buttons, cards, stat cards, status chips, modals, inputs, and tables across screens. | All interactive controls meet the 44px touch target height with visible focus states; print actions display emerald-to-teal gradient buttons; status chips display colored dots with clear text. |
+
+## Real login and authentication checks (Item 4)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| First-time setup | In an empty browser session (or after clearing localStorage), launch the app. | The first-run setup screen appears, prompting the Owner to set both Owner and Admin passwords. Passwords shorter than 4 characters or mismatching confirmation fields are rejected. |
+| Salted PBKDF2 hashing | Inspect `localStorage.getItem('ams-local-auth')` after setup. | Passwords are saved as cryptographically secure salt:hash strings using Web Crypto PBKDF2 (100,000 iterations, SHA-256). No plain text password is stored. The old "Local demo: any password works" note is removed. |
+| Wrong password rejection | On the login screen, choose role Admin and enter an incorrect password. | An inline error message appears above the submit button stating the password was incorrect and showing the remaining allowed attempts. |
+| Account lockout | Enter 5 incorrect passwords consecutively. | The account locks for 60 seconds with an active countdown timer, disabling the input and submit button until the lockout duration expires. |
+| Inactivity session timeout | Sign in, set session timeout in Settings to 1 minute, and leave the browser idle without pointer/keyboard activity for 60 seconds. | The app signs out automatically and displays a warning that the session expired due to inactivity. |
+| User sign out | Click the user avatar menu (or sidebar) and choose Sign out. | Active session is terminated, clearing stored credentials, and the user is redirected to the login screen. |
+| Password changes in Settings | Sign in as Owner; navigate to Settings → Users and security. Change the Admin password and Owner password. Sign in as Admin and change own password. | Both roles can manage passwords with proper role authorization and current password verification; updated passwords immediately take effect on subsequent logins. |

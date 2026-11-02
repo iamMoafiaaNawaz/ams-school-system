@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
+import { authenticateLocalUser, updateLocalPassword } from '../lib/auth.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
@@ -290,6 +291,15 @@ export class LocalAdapter {
   async getState() {
     if (!this.memory) await this.initialize()
     return structuredClone(this.memory)
+  }
+
+  async login(name, password, role) {
+    const account = await authenticateLocalUser(role, password)
+    return { ...account, name: name || account.name }
+  }
+
+  async changePassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {
+    return updateLocalPassword({ actorRole, targetRole, currentPassword, newPassword })
   }
 
   async save(collection, record, user = 'Admin') {

@@ -2,13 +2,14 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import * as XLSX from 'xlsx'
 import {
   Activity, ArrowDownToLine, BarChart3, BookOpen, CheckCircle2, ChevronDown, ChevronRight,
-  CircleDollarSign, ClipboardList, GraduationCap, Home, LogOut, Menu, Plus, Printer,
+  CircleDollarSign, ClipboardList, Eye, EyeOff, GraduationCap, Home, Key, Lock, LogOut, Menu, Plus, Printer,
   Search, Settings, Shield, Upload, Users, WalletCards, X,
 } from 'lucide-react'
 import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapter.js'
 import { calculateClassResults, calculateFamilyBills, calculateStudentBill, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, mergeClassOrder, nextRegistrationNumber } from './lib/fees.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
+import { getActiveSession, setActiveSession, getLocalAuth, initializeFirstRunPasswords, getLockoutState } from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 
 const NAVIGATION = [
@@ -47,8 +48,11 @@ function App() {
   const [loadError, setLoadError] = useState('')
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [page, setPage] = useState('Dashboard')
-  const [role, setRole] = useState('')
-  const [username, setUsername] = useState('School Administrator')
+  const [authInitialized, setAuthInitialized] = useState(() => import.meta.env.VITE_DATA_MODE === 'sheets' || getLocalAuth().initialized)
+  const [role, setRole] = useState(() => getActiveSession()?.role || '')
+  const [username, setUsername] = useState(() => getActiveSession()?.username || 'School Administrator')
+  const [textSize, setTextSize] = useState(() => localStorage.getItem('ams-text-size') || 'large')
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [selectedStudent, setSelectedStudent] = useState(null)
   const [toasts, setToasts] = useState([])
@@ -67,6 +71,22 @@ function App() {
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [resultsDirty, setResultsDirty] = useState(false)
   const [settingsInitialSection, setSettingsInitialSection] = useState('')
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-text-size', textSize)
+    localStorage.setItem('ams-text-size', textSize)
+  }, [textSize])
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        document.querySelector('.top-search input')?.focus()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
 
   useEffect(() => {
     const onWheel = (event) => guardSelectWheel(event, (_select, deltaX, deltaY) => {
@@ -111,9 +131,13 @@ function App() {
     const resetTimeout = () => {
       window.clearTimeout(timeout)
       const minutes = Number(state?.settings?.sessionTimeoutMinutes) || 60
-      timeout = window.setTimeout(() => setRole(''), minutes * 60 * 1000)
+      timeout = window.setTimeout(() => {
+        setActiveSession(null)
+        setRole('')
+        flash('Your session has expired due to inactivity. Please sign in again.', 'warning')
+      }, minutes * 60 * 1000)
     }
-    const activityEvents = ['pointerdown', 'keydown', 'touchstart']
+    const activityEvents = ['pointerdown', 'keydown', 'touchstart', 'scroll']
     activityEvents.forEach((name) => window.addEventListener(name, resetTimeout, { passive: true }))
     resetTimeout()
     return () => {
@@ -345,22 +369,49 @@ function App() {
     flash('Your Excel backup has been downloaded.')
   }
 
+  const handleSignOut = () => {
+    setActiveSession(null)
+    setRole('')
+    setUsername('School Administrator')
+    setUserMenuOpen(false)
+  }
+
   if (!state) return <div className="loading-screen"><img src="/ams_logo.png" alt="AMS Model School" />{loadError ? <div className="loading-error" role="alert"><p>Could not open the school register: {loadError}</p><button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button></div> : <p>Opening your school register…</p>}</div>
-  if (!role) return <Login settings={state.settings} onLogin={async (selectedRole, name, password) => {
-    if (import.meta.env.VITE_DATA_MODE === 'sheets') {
-      try {
-        const account = await dataAdapter.login(name, password, selectedRole)
-        setRole(account.role)
-        setUsername(account.name)
-        await refresh()
-      } catch (error) {
-        throw new Error(error.message)
-      }
-      return
+  if (!role) {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets' && !authInitialized) {
+      return (
+        <FirstRunSetup
+          settings={state.settings}
+          onComplete={({ role: newRole, name: newName }) => {
+            setAuthInitialized(true)
+            setRole(newRole)
+            setUsername(newName)
+            setActiveSession({ role: newRole, username: newName })
+          }}
+        />
+      )
     }
-    setRole(selectedRole)
-    setUsername(name)
-  }} />
+    return (
+      <Login
+        settings={state.settings}
+        onLogin={async (selectedRole, name, password) => {
+          try {
+            const account = await dataAdapter.login(name, password, selectedRole)
+            const effectiveRole = account.role || selectedRole
+            const effectiveName = account.name || name || effectiveRole
+            setRole(effectiveRole)
+            setUsername(effectiveName)
+            setActiveSession({ role: effectiveRole, username: effectiveName })
+            if (import.meta.env.VITE_DATA_MODE === 'sheets') {
+              await refresh()
+            }
+          } catch (error) {
+            throw new Error(error.message)
+          }
+        }}
+      />
+    )
+  }
 
   const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner'))
   const openProfile = (student) => { setSelectedStudent(student); setPage('Student Profile') }
@@ -370,7 +421,7 @@ function App() {
       <aside className="sidebar">
         <div className="brand-block"><img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" /><span>{state.settings.schoolName || 'AMS Model School'}<small>Student management</small></span></div>
         <nav>{visibleNavigation.map(([label, Icon]) => <button className={page === label ? 'nav-link active' : 'nav-link'} key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); navigate(label); setImportRows(null) }}><Icon size={19} />{label}</button>)}</nav>
-        <div className="sidebar-bottom"><span className="role-pill"><Shield size={15} />{role} access</span><button className="nav-link" onClick={() => { if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return; if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return; setSettingsDirty(false); setResultsDirty(false); setRole('') }}><LogOut size={18} />Sign out</button></div>
+        <div className="sidebar-bottom"><span className="role-pill"><Shield size={15} />{role} access</span><button className="nav-link" onClick={() => { if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return; if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return; setSettingsDirty(false); setResultsDirty(false); handleSignOut() }}><LogOut size={18} />Sign out</button></div>
       </aside>
       <div className="main-column">
         <header className="topbar">
@@ -378,7 +429,40 @@ function App() {
           <img className="mobile-logo" src={state.settings.logo || '/ams_logo.png'} alt="" />
           <div className="top-brand"><img src={state.settings.logo || '/ams_logo.png'} alt="" /><strong>{state.settings.schoolName || 'AMS Model School'}</strong></div>
           <div className="top-search"><Search size={19} /><input placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
-          <div className="top-actions"><button className="backup-button" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>Excel Backup</span></button><span className="top-divider" /><span className="user-avatar">{username[0]}</span><span className="user-label">{username}<small>{role}</small></span></div>
+          <div className="top-actions">
+            <button className="backup-button" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>Excel Backup</span></button>
+            <span className="top-divider" />
+            <div className="user-menu-wrap">
+              <button className="user-menu-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-label="User menu" aria-expanded={userMenuOpen}>
+                <span className="user-avatar">{username[0]}</span>
+                <span className="user-label">{username}<small>{role}</small></span>
+                <ChevronDown size={14} className="text-slate-400" />
+              </button>
+              {userMenuOpen && (
+                <div className="user-dropdown">
+                  <div className="user-dropdown-header">
+                    <strong className="text-sm text-slate-800">{username}</strong>
+                    <span className="text-xs text-slate-500 font-medium">{role} Access</span>
+                  </div>
+                  <div className="text-size-section">
+                    <span className="text-size-title">Text Size</span>
+                    <div className="text-size-options">
+                      <button type="button" className={`text-size-opt ${textSize === 'normal' ? 'active' : ''}`} onClick={() => setTextSize('normal')}>Normal</button>
+                      <button type="button" className={`text-size-opt ${textSize === 'large' ? 'active' : ''}`} onClick={() => setTextSize('large')}>Large</button>
+                      <button type="button" className={`text-size-opt ${textSize === 'xlarge' ? 'active' : ''}`} onClick={() => setTextSize('xlarge')}>Extra Large</button>
+                    </div>
+                  </div>
+                  <button type="button" className="signout-item" onClick={() => {
+                    if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return
+                    if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return
+                    setSettingsDirty(false)
+                    setResultsDirty(false)
+                    handleSignOut()
+                  }}><LogOut size={16} /> Sign out</button>
+                </div>
+              )}
+            </div>
+          </div>
         </header>
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
@@ -434,18 +518,310 @@ function XLSXBook(state) {
   return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
+function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
+  const [ownerPassword, setOwnerPassword] = useState('')
+  const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
+  const [adminPassword, setAdminPassword] = useState('')
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    setError('')
+    if (ownerPassword.length < 4) {
+      setError('Owner password must be at least 4 characters long.')
+      return
+    }
+    if (ownerPassword !== confirmOwnerPassword) {
+      setError('Owner passwords do not match.')
+      return
+    }
+    if (adminPassword.length < 4) {
+      setError('Admin password must be at least 4 characters long.')
+      return
+    }
+    if (adminPassword !== confirmAdminPassword) {
+      setError('Admin passwords do not match.')
+      return
+    }
+    setSaving(true)
+    try {
+      await initializeFirstRunPasswords({ ownerPassword, adminPassword })
+      onComplete?.({ role: 'Owner', name: 'School Owner' })
+    } catch (err) {
+      setError(err.message)
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="login-page">
+      <div className="login-split-container">
+        <div className="login-brand-panel">
+          <div className="brand-glow-circle circle-1" />
+          <div className="brand-glow-circle circle-2" />
+          <div className="login-brand-content">
+            <div className="login-logo-wrap">
+              <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
+            </div>
+            <h1>{settings.schoolName || 'AMS Model School'}</h1>
+            <p className="login-brand-tagline">Student Management & School Office Engine</p>
+            <div className="login-brand-points">
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Web Crypto PBKDF2 Encrypted Security</span>
+              </div>
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Protected Student & Financial Records</span>
+              </div>
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Zero Server Hassle — Offline Ready</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="login-form-panel">
+          <div className="login-card-content">
+            <div className="login-form-header">
+              <span className="eyebrow">FIRST-TIME SECURITY SETUP</span>
+              <h2>Set school passwords</h2>
+              <p>Configure secure passwords for the Owner and Administrator accounts before entering.</p>
+            </div>
+
+            <form onSubmit={handleSubmit} className="login-fields-form">
+              <div className="first-run-section">
+                <h4>School Owner (Full Access)</h4>
+                <label>Owner password
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={ownerPassword}
+                    onChange={(e) => { setOwnerPassword(e.target.value); setError('') }}
+                    placeholder="At least 4 characters"
+                    required
+                  />
+                </label>
+                <label>Confirm Owner password
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmOwnerPassword}
+                    onChange={(e) => { setConfirmOwnerPassword(e.target.value); setError('') }}
+                    placeholder="Repeat Owner password"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div className="first-run-section">
+                <h4>School Administrator</h4>
+                <label>Admin password
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={adminPassword}
+                    onChange={(e) => { setAdminPassword(e.target.value); setError('') }}
+                    placeholder="At least 4 characters"
+                    required
+                  />
+                </label>
+                <label>Confirm Admin password
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmAdminPassword}
+                    onChange={(e) => { setConfirmAdminPassword(e.target.value); setError('') }}
+                    placeholder="Repeat Admin password"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div className="show-pw-toggle">
+                <button
+                  type="button"
+                  className="toggle-text-btn"
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  <span>{showPassword ? 'Hide passwords' : 'Show passwords'}</span>
+                </button>
+              </div>
+
+              {error && <div className="form-error" role="alert">{error}</div>}
+
+              <button type="submit" className="primary-button login-submit" disabled={saving}>
+                <Shield size={18} />
+                {saving ? 'Saving...' : 'Save passwords and open office'}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
+  const [role, setRole] = useState('Admin')
   const [name, setName] = useState('School Administrator')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('Admin')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [lockout, setLockout] = useState(getLockoutState)
+
+  useEffect(() => {
+    if (!lockout.isLocked) return undefined
+    const timer = setInterval(() => {
+      const state = getLockoutState()
+      setLockout(state)
+      if (!state.isLocked) clearInterval(timer)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [lockout.isLocked])
+
+  const handleRoleChange = (newRole) => {
+    setRole(newRole)
+    setName(newRole === 'Owner' ? 'School Owner' : 'School Administrator')
+    setError('')
+  }
+
   const submit = async (event) => {
     event.preventDefault()
-    if (!password.trim()) { setError('Enter your password to open the school office.'); return }
-    try { await onLogin(role, name.trim() || role, password) }
-    catch (loginError) { setError(loginError.message) }
+    if (lockout.isLocked) {
+      setError(`Login is locked. Please wait ${lockout.remainingSeconds} seconds.`)
+      return
+    }
+    if (!password.trim()) {
+      setError('Enter your password to open the school office.')
+      return
+    }
+    setSubmitting(true)
+    setError('')
+    try {
+      await onLogin(role, name.trim() || role, password)
+    } catch (loginError) {
+      setError(loginError.message)
+      setLockout(getLockoutState())
+    } finally {
+      setSubmitting(false)
+    }
   }
-  return <div className="login-page"><div className="login-decoration decoration-one" /><div className="login-decoration decoration-two" /><div className="login-card"><img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} /><div className="eyebrow">SCHOOL OFFICE</div><h1>Welcome back</h1><p>Sign in to your school workspace.</p><form onSubmit={submit}><label>Your name<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>Your role<select value={role} onChange={(event) => setRole(event.target.value)}><option>Admin</option><option>Owner</option></select></label><label>Password<input type="password" value={password} placeholder="Enter your password" onChange={(event) => { setPassword(event.target.value); setError('') }} /></label>{error && <div className="form-error">{error}</div>}<button className="primary-button login-submit">Open school office <ChevronRight size={18} /></button></form><div className="login-secure"><Shield size={15} />Your student records stay private and secure.</div>{import.meta.env.VITE_DATA_MODE !== 'sheets' && <small className="demo-login-note">Local demo: any non-empty password opens the selected workspace.</small>}</div><span className="login-footer">{settings.schoolName || 'AMS MODEL SCHOOL'} · SCHOOL MANAGEMENT</span></div>
+
+  return (
+    <div className="login-page">
+      <div className="login-split-container">
+        <div className="login-brand-panel">
+          <div className="brand-glow-circle circle-1" />
+          <div className="brand-glow-circle circle-2" />
+          <div className="login-brand-content">
+            <div className="login-logo-wrap">
+              <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
+            </div>
+            <h1>{settings.schoolName || 'AMS Model School'}</h1>
+            <p className="login-brand-tagline">Student Management & School Office Engine</p>
+            <div className="login-brand-points">
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Instant Admissions & Family Ledger</span>
+              </div>
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Monthly Fee Register & Vouchers</span>
+              </div>
+              <div className="point-item">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>Examinations, Marks & Gazette Rankings</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="login-form-panel">
+          <div className="login-card-content">
+            <div className="login-form-header">
+              <span className="eyebrow">SCHOOL OFFICE</span>
+              <h2>Welcome back</h2>
+              <p>Sign in to your school workspace.</p>
+            </div>
+
+            {lockout.isLocked && (
+              <div className="lockout-alert" role="alert">
+                <Shield size={18} className="text-red-600 shrink-0" />
+                <div>
+                  <strong>Account temporarily locked</strong>
+                  <p>Too many failed attempts. Try again in {lockout.remainingSeconds} seconds.</p>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={submit} className="login-fields-form">
+              <label>Your role
+                <select
+                  value={role}
+                  onChange={(event) => handleRoleChange(event.target.value)}
+                  disabled={lockout.isLocked}
+                >
+                  <option value="Admin">Administrator</option>
+                  <option value="Owner">Owner</option>
+                </select>
+              </label>
+
+              <label>Your name
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={lockout.isLocked}
+                />
+              </label>
+
+              <label>Password
+                <div className="password-input-wrapper">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    placeholder="Enter your password"
+                    disabled={lockout.isLocked}
+                    onChange={(event) => {
+                      setPassword(event.target.value)
+                      setError('')
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </label>
+
+              {error && <div className="form-error" role="alert">{error}</div>}
+
+              <button
+                type="submit"
+                className="primary-button login-submit"
+                disabled={submitting || lockout.isLocked}
+              >
+                {submitting ? 'Verifying...' : 'Open school office'}
+                <ChevronRight size={18} />
+              </button>
+            </form>
+
+            <div className="login-secure">
+              <Shield size={16} />
+              <span>Secure PBKDF2 authentication · Private local records</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch }) {
@@ -1191,7 +1567,7 @@ function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSecti
       </>}
       {section === 'Numbering' && <section className="panel settings-panel"><h3>Numbering rules</h3><label>Reg. No. format<select value={draft.regNoFormat} onChange={(event) => update('regNoFormat', event.target.value)}><option value="year2-serial3">Last 2 admission year digits + 3-digit serial</option></select></label><label>Roll No. rule<select value={draft.rollNoRule} onChange={(event) => update('rollNoRule', event.target.value)}><option value="next-in-class">Next number within class</option></select></label><label>Family ID format<input value={draft.familyIdFormat} onChange={(event) => update('familyIdFormat', event.target.value)} /></label><label>Receipt No. starting number<NumberField value={draft.receiptCounter} onChange={(event) => update('receiptCounter', Number(event.target.value || 1))} /></label></section>}
       {section === 'Printing' && <section className="panel settings-panel"><h3>Printing</h3><label>Fee slips per A4<select value={draft.slipsPerPage} onChange={(event) => update('slipsPerPage', Number(event.target.value))}><option value="2">2</option><option value="4">4</option><option value="6">6</option></select></label><label>Result cards per A4<select value={draft.resultCardsPerPage} onChange={(event) => update('resultCardsPerPage', Number(event.target.value))}><option value="1">1</option><option value="2">2</option></select></label><label>Due date day<NumberField value={draft.dueDateDay} onChange={(event) => update('dueDateDay', Number(event.target.value || 1))} /></label><label><input type="checkbox" checked={draft.showUrduSlipNote} onChange={(event) => update('showUrduSlipNote', event.target.checked)} />Show Urdu note</label><textarea value={draft.urduSlipNote} onChange={(event) => update('urduSlipNote', event.target.value)} rows="3" /></section>}
-      {section === 'Users and security' && <section className="panel settings-panel"><h3>Users and security</h3><label>Session timeout (minutes)<NumberField value={draft.sessionTimeoutMinutes} onChange={(event) => update('sessionTimeoutMinutes', Number(event.target.value || 1))} /></label>{import.meta.env.VITE_DATA_MODE === 'sheets' ? (isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => <div className="password-change" key={targetRole}><h4>{targetRole} password</h4>{(targetRole === role ? [['currentPassword', 'Current password']] : []).concat([['newPassword', 'New password'], ['confirmPassword', 'Confirm new password']]).map(([key, label]) => <label key={key}>{label}<input type="password" autoComplete="new-password" value={passwordDraft[targetRole]?.[key] || ''} onChange={(event) => setPasswordDraft((current) => ({ ...current, [targetRole]: { ...current[targetRole], [key]: event.target.value } }))} /></label>)}<button className="secondary-button" onClick={() => savePassword(targetRole)}>Change {targetRole} password</button></div>) : <p>Password updates require the authenticated Google Sheets adapter; local demo mode intentionally has no persisted password store.</p>}</section>}
+      {section === 'Users and security' && <section className="panel settings-panel"><h3>Users and security</h3><label>Session timeout (minutes)<NumberField value={draft.sessionTimeoutMinutes} onChange={(event) => update('sessionTimeoutMinutes', Number(event.target.value || 1))} /></label>{(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => <div className="password-change" key={targetRole}><h4>{targetRole} password</h4>{(targetRole === role ? [['currentPassword', 'Current password']] : []).concat([['newPassword', 'New password'], ['confirmPassword', 'Confirm new password']]).map(([key, label]) => <label key={key}>{label}<input type="password" autoComplete="new-password" value={passwordDraft[targetRole]?.[key] || ''} onChange={(event) => setPasswordDraft((current) => ({ ...current, [targetRole]: { ...current[targetRole], [key]: event.target.value } }))} /></label>)}<button className="secondary-button" onClick={() => savePassword(targetRole)}>Change {targetRole} password</button></div>)}</section>}
       {section === 'Backup' && <section className="panel settings-panel"><h3>Backup and restore</h3><p>Download a workbook with students, bills, payments, marks, settings and history. Only the Owner can restore a backup.</p>{isOwner && <label>Restore from AMS Excel or JSON backup<input type="file" accept=".xlsx,.json,application/json" onChange={(event) => setRestoreFile(event.target.files?.[0] || null)} /></label>}</section>}
       <div className="settings-actions"><button className="secondary-button" onClick={reset}>Reset to defaults</button><button className="primary-button" onClick={save}>{section === 'Backup' ? (restoreFile ? 'Restore backup' : 'Excel backup now') : 'Save settings'}</button></div>
     </div>
