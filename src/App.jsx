@@ -488,7 +488,7 @@ function App() {
           {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} />}
           {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
           {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} onPreview={setPreview} onBack={() => setPage('Students')} />}
-          {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
+          {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
           {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} />}
           {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
@@ -943,7 +943,56 @@ function ProfilePage({ student, state, month, onPreview, onBack }) {
   </div><div className="profile-panels"><section className="panel profile-panel"><div className="panel-heading"><div><h3>Fee history</h3><p>Monthly bills and recorded payments.</p></div></div>{bills.length ? <div className="mini-list">{bills.map((bill) => <div className="mini-row" key={bill.id}><span>{bill.month}</span><strong>{formatMoney(bill.totalPayable)}</strong><span className={`status-chip ${bill.paymentStatus === 'Paid' ? 'status-paid' : 'status-unpaid'}`}>{bill.paymentStatus}</span><button className="secondary-button compact-button" onClick={() => openVoucher(bill.month, `Fee receipt · ${bill.month}`)}>Reprint</button></div>)}</div> : <p className="muted">No bills have been generated yet.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Family members</h3><p>Students registered with this family.</p></div></div>{family.length ? family.map((sibling) => <div className="recent-row" key={sibling.id}><img src={sibling.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{sibling.name}</strong><small>Class {sibling.className} · Reg. {sibling.regNo}</small></span></div>) : <p className="muted">No other students in this family.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Results</h3><p>Examination history and class position.</p></div></div>{results.length ? results.map((result) => <div className="mini-row" key={result.id}><span>{result.term || 'Examination'}</span><strong>{result.percentage.toFixed(1)}% · {result.grade}</strong><span>#{result.position}</span></div>) : <p className="muted">No examination results recorded yet.</p>}</section></div></div>
 }
 
-function FeeRegister({ students, allStudents = students, month, setMonth, classFilter, classes, setClassFilter, bills, onSetReceived, expanded, setExpanded }) {
+function toDisplayDate(isoDate) {
+  if (!isoDate) return ''
+  const parts = String(isoDate).slice(0, 10).split('-')
+  if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`
+  return String(isoDate)
+}
+
+function toIsoDate(displayDate) {
+  if (!displayDate) return ''
+  const parts = String(displayDate).trim().split('/')
+  if (parts.length === 3) return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`
+  return String(displayDate)
+}
+
+function FeeRegister({
+  students,
+  allStudents = students,
+  month,
+  setMonth,
+  classFilter,
+  classes,
+  setClassFilter,
+  bills,
+  onSetReceived,
+  refresh,
+  flash,
+  onProfile,
+  expanded,
+  setExpanded,
+}) {
+  const [drafts, setDrafts] = useState({})
+  const [saving, setSaving] = useState(false)
+  const [saveSuccess, setSaveSuccess] = useState(false)
+  const [showDefaulters, setShowDefaulters] = useState(false)
+
+  // Initialize or re-sync draft values when month or bills change
+  useEffect(() => {
+    const nextDrafts = {}
+    for (const student of allStudents) {
+      const bill = bills.get(String(student.id)) || {}
+      nextDrafts[student.id] = {
+        received: bill.received ? String(bill.received) : '',
+        date: toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10)),
+        receivedError: '',
+        dateError: '',
+      }
+    }
+    setDrafts(nextDrafts)
+  }, [month, bills, allStudents])
+
   const familyGroups = new Map()
   const visibleIds = new Set(students.map((student) => String(student.id)))
   for (const student of allStudents) {
@@ -951,79 +1000,529 @@ function FeeRegister({ students, allStudents = students, month, setMonth, classF
     if (!familyGroups.has(id)) familyGroups.set(id, [])
     familyGroups.get(id).push(student)
   }
-  const recordReceived = (event, bill) => {
-    const row = event.currentTarget.closest('tr')
-    const amount = Number(event.currentTarget.value || 0)
-    const date = row.querySelector('input[type="date"]').value
-    onSetReceived(bill, amount, date)
-  }
-  const recordDate = (event, bill) => {
-    if (bill.received > 0 && event.currentTarget.value) onSetReceived(bill, bill.received, event.currentTarget.value)
+
+  // Check if any draft field differs from the bill
+  const isDirty = useMemo(() => {
+    return students.some((student) => {
+      const bill = bills.get(String(student.id)) || {}
+      const draft = drafts[student.id]
+      if (!draft) return false
+      const origPaid = bill.received ? String(bill.received) : ''
+      const origDate = toDisplayDate(bill.paymentDate || '')
+      return (draft.received !== origPaid && !(draft.received === '' && !origPaid))
+        || (draft.received && draft.date !== origDate)
+    })
+  }, [students, bills, drafts])
+
+  const hasErrors = useMemo(() => {
+    return Object.values(drafts).some((d) => Boolean(d.receivedError || d.dateError))
+  }, [drafts])
+
+  useEffect(() => {
+    if (!isDirty) return undefined
+    const preventUnload = (event) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', preventUnload)
+    return () => window.removeEventListener('beforeunload', preventUnload)
+  }, [isDirty])
+
+  const handleReceivedChange = (studentId, rawValue, totalPayable) => {
+    const cleanValue = rawValue.replace(/[^\d]/g, '')
+    const num = cleanValue === '' ? 0 : Number(cleanValue)
+    let error = ''
+    if (num > totalPayable) {
+      error = `Exceeds total of ${formatMoney(totalPayable)}`
+    }
+    setDrafts((curr) => ({
+      ...curr,
+      [studentId]: {
+        ...curr[studentId],
+        received: cleanValue,
+        receivedError: error,
+      },
+    }))
   }
 
+  const handleDateChange = (studentId, rawValue) => {
+    let error = ''
+    if (rawValue && !/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(rawValue.trim())) {
+      error = 'Enter dd/mm/yyyy'
+    }
+    setDrafts((curr) => ({
+      ...curr,
+      [studentId]: {
+        ...curr[studentId],
+        date: rawValue,
+        dateError: error,
+      },
+    }))
+  }
+
+  const savePayments = async () => {
+    if (hasErrors) return
+    try {
+      setSaving(true)
+      let count = 0
+      for (const student of students) {
+        const bill = bills.get(String(student.id)) || {}
+        const draft = drafts[student.id]
+        if (!draft) continue
+        const origPaid = bill.received ? String(bill.received) : ''
+        const origDate = toDisplayDate(bill.paymentDate || '')
+        const changed = (draft.received !== origPaid && !(draft.received === '' && !origPaid))
+          || (draft.received && draft.date !== origDate)
+        if (changed) {
+          const amount = Number(draft.received || 0)
+          const isoDate = toIsoDate(draft.date)
+          await dataAdapter.setReceived(bill, amount, isoDate)
+          count++
+        }
+      }
+      if (refresh) await refresh()
+      setSaveSuccess(true)
+      setTimeout(() => setSaveSuccess(false), 3000)
+      if (flash) flash(`${count} payment record${count === 1 ? '' : 's'} saved successfully.`)
+    } catch (error) {
+      if (flash) flash(`Could not save payments: ${error.message}`, 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const discardChanges = () => {
+    if (!window.confirm('Discard all unsaved payments in this register view?')) return
+    const nextDrafts = {}
+    for (const student of allStudents) {
+      const bill = bills.get(String(student.id)) || {}
+      nextDrafts[student.id] = {
+        received: bill.received ? String(bill.received) : '',
+        date: toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10)),
+        receivedError: '',
+        dateError: '',
+      }
+    }
+    setDrafts(nextDrafts)
+  }
+
+  // Summary statistics for the compact card
+  const summary = useMemo(() => {
+    let totalExpected = 0
+    let totalReceived = 0
+    let paidCount = 0
+    let partialCount = 0
+    let unpaidCount = 0
+    let noFeeCount = 0
+    const defaulters = []
+
+    for (const student of students) {
+      const bill = bills.get(String(student.id)) || {}
+      const payable = Number(bill.totalPayable || 0)
+      const draft = drafts[student.id]
+      const received = draft?.received !== undefined && draft.received !== ''
+        ? Number(draft.received)
+        : Number(bill.received || 0)
+      const remaining = Math.max(0, payable - received)
+
+      totalExpected += payable
+      totalReceived += received
+
+      if (bill.noFee) {
+        noFeeCount++
+      } else if (remaining === 0) {
+        paidCount++
+      } else if (received > 0) {
+        partialCount++
+        defaulters.push({ student, bill, remaining, payable, received })
+      } else {
+        unpaidCount++
+        defaulters.push({ student, bill, remaining, payable, received })
+      }
+    }
+
+    const totalRemaining = Math.max(0, totalExpected - totalReceived)
+    const rate = totalExpected > 0 ? (totalReceived / totalExpected * 100).toFixed(1) : '100'
+
+    return {
+      expected: totalExpected,
+      received: totalReceived,
+      remaining: totalRemaining,
+      rate,
+      paidCount,
+      partialCount,
+      unpaidCount,
+      noFeeCount,
+      defaulters,
+    }
+  }, [students, bills, drafts])
+
   return (
-    <section className="panel grid-panel">
-      <GridToolbar month={month} setMonth={setMonth} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} count={`${students.length} students`} />
-      <div className="grid-summary">
-        <span>Expected <strong>{formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))}</strong></span>
-        <span>Active <strong>{students.length}</strong></span>
-        <span>No Fee <strong>{students.filter((student) => bills.get(String(student.id))?.noFee).length}</strong></span>
-        <button onClick={() => window.print()}><Printer size={15} /> Print register</button>
-      </div>
-      <div className="table-wrap">
-        <table className="data-table fee-table">
-          <thead><tr><th>Student / Family</th><th>Fee</th><th>Arrears</th><th>Total</th><th>Received · type here</th><th>Date</th><th>Remaining</th><th>Status</th></tr></thead>
-          <tbody>
+    <div className="space-y-6">
+      <PageHeader
+        title="Fee Register"
+        subtitle="Review family fee accounts, record monthly collections, and track pending dues."
+        breadcrumbs={[{ label: 'Dashboard' }, { label: 'Fee Register' }]}
+      />
+
+      {/* Top Filter and Action Bar */}
+      <Card className="p-4 md:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-52">
+              <Select
+                label="Billing Month"
+                value={month}
+                onChange={(e) => {
+                  if (isDirty && !window.confirm('You have unsaved payments. Change month without saving?')) return
+                  setMonth(e.target.value)
+                }}
+                options={[...new Set([thisMonth, ...MONTH_OPTIONS])]}
+              />
+            </div>
+            <div className="w-44">
+              <Select
+                label="Class Filter"
+                value={classFilter}
+                onChange={(e) => {
+                  if (isDirty && !window.confirm('You have unsaved payments. Change class without saving?')) return
+                  setClassFilter(e.target.value)
+                }}
+                options={classes}
+              />
+            </div>
+            <div className="pt-6">
+              <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold">
+                {students.length} students shown
+              </Badge>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pt-2 lg:pt-0">
+            {saveSuccess && (
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl flex items-center gap-1.5">
+                <Check size={16} className="text-emerald-600" /> Payments saved
+              </span>
+            )}
+            {isDirty && (
+              <Button
+                variant="secondary"
+                icon={RotateCcw}
+                onClick={discardChanges}
+              >
+                Discard Changes
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              icon={Save}
+              loading={saving}
+              disabled={!isDirty || hasErrors}
+              onClick={savePayments}
+            >
+              Save Payments
+            </Button>
+            <Button
+              variant="print"
+              icon={Printer}
+              onClick={() => window.print()}
+            >
+              Print Register
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {/* Fee Table Card */}
+      <Card className="p-0 overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div>
+            <h3 className="font-extrabold text-slate-900 text-base">Monthly Register Sheet · {month}</h3>
+            <p className="text-xs text-slate-500">Grouped by family. Enter received amount and date (dd/mm/yyyy), then click Save Payments.</p>
+          </div>
+          {isDirty && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+              <AlertCircle size={14} className="text-amber-700" /> Unsaved payment drafts
+            </span>
+          )}
+        </div>
+
+        <DataTable wrapClassName="border-0 shadow-none rounded-none">
+          <TableHead>
+            <TableRow>
+              <TableHeaderCell>Student / Family</TableHeaderCell>
+              <TableHeaderCell className="text-right">Tuition Fee</TableHeaderCell>
+              <TableHeaderCell className="text-right">Arrears</TableHeaderCell>
+              <TableHeaderCell className="text-right">Total Payable</TableHeaderCell>
+              <TableHeaderCell className="w-44">Received (Rs.)</TableHeaderCell>
+              <TableHeaderCell className="w-36">Payment Date</TableHeaderCell>
+              <TableHeaderCell className="text-right">Remaining</TableHeaderCell>
+              <TableHeaderCell className="text-center">Status</TableHeaderCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
             {[...familyGroups.entries()].map(([familyId, group]) => {
               const visibleGroup = group.filter((student) => visibleIds.has(String(student.id)))
               if (!visibleGroup.length) return null
               const familyOpen = expanded[familyId] !== false
-              const familyTotal = group.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0)
+              const familyTotal = group.reduce(
+                (sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0),
+                0
+              )
+              const familyTuition = group.reduce((sum, student) => {
+                const bill = bills.get(String(student.id))
+                return sum + Math.max(0, Number(bill?.tuition || 0) - Number(bill?.siblingDiscount || 0))
+              }, 0)
+              const familyArrears = group.reduce(
+                (sum, student) => sum + (bills.get(String(student.id))?.arrears || 0),
+                0
+              )
+
               return (
                 <Fragment key={familyId}>
-                  <tr className="family-row" onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}>
-                    <td><button className="family-expand">{familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />} {group[0].fatherName || 'Family'} <span>[{group[0].familyId || '—'}]</span></button></td>
-                    <td>{formatMoney(group.reduce((sum, student) => { const bill = bills.get(String(student.id)); return sum + Math.max(0, Number(bill?.tuition || 0) - Number(bill?.siblingDiscount || 0)) }, 0))}</td>
-                    <td>{formatMoney(group.reduce((sum, student) => sum + (bills.get(String(student.id))?.arrears || 0), 0))}</td>
-                    <td className="strong-cell">{formatMoney(familyTotal)}</td>
-                    <td colSpan="4">{group.length} student{group.length === 1 ? '' : 's'} in family</td>
-                  </tr>
-                  {familyOpen && visibleGroup.map((student) => {
-                    const bill = bills.get(String(student.id)) || {}
-                    const paid = Number(bill.received || 0)
-                    const remaining = Math.max(0, bill.totalPayable - paid)
-                    return (
-                      <tr key={student.id}>
-                        <td className="indented-name">{student.name}<small>{student.className} · {student.regNo}</small></td>
-                        <td>{formatMoney(Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0)))}</td>
-                        <td>{formatMoney(bill.arrears)}</td>
-                        <td>{formatMoney(bill.totalPayable)}</td>
-                        <td><NumberField className="grid-input" aria-label={`Received for ${student.name}`} disabled={bill.noFee} defaultValue={paid || ''} onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            recordReceived(event, bill)
-                            const inputs = [...event.currentTarget.closest('table').querySelectorAll('[data-number-field="true"]')]
-                            inputs[inputs.indexOf(event.currentTarget) + 1]?.focus()
-                          }
-                        }} onBlur={(event) => recordReceived(event, bill)} /></td>
-                        <td><input className="grid-input date-input" type="date" aria-label={`Payment date for ${student.name}`} disabled={bill.noFee} defaultValue={bill.paymentDate || ''} onBlur={(event) => recordDate(event, bill)} /></td>
-                        <td className="strong-cell">{formatMoney(remaining)}</td>
-                        <td><span className={`status-chip ${bill.noFee ? 'status-no-fee' : remaining === 0 ? 'status-paid' : paid ? 'status-partial' : 'status-unpaid'}`}>{bill.noFee ? 'No Fee' : remaining === 0 ? 'Paid' : paid ? 'Partial' : 'Unpaid'}</span></td>
-                      </tr>
-                    )
-                  })}
+                  <TableRow
+                    className="bg-slate-50/80 font-bold border-t border-b border-slate-200 cursor-pointer hover:bg-slate-100"
+                    onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
+                  >
+                    <TableCell>
+                      <button
+                        type="button"
+                        className="flex items-center gap-2 font-bold text-slate-800 hover:text-blue-700 text-left"
+                      >
+                        {familyOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                        <span>{group[0].fatherName || 'Family'}</span>
+                        <Badge variant="neutral" className="text-[11px] font-mono">
+                          {group[0].familyId || '—'}
+                        </Badge>
+                      </button>
+                    </TableCell>
+                    <TableCell className="text-right text-slate-700">{formatMoney(familyTuition)}</TableCell>
+                    <TableCell className="text-right text-slate-700">{formatMoney(familyArrears)}</TableCell>
+                    <TableCell className="text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotal)}</TableCell>
+                    <TableCell colSpan={4} className="text-xs text-slate-500 font-medium italic">
+                      {group.length} student{group.length === 1 ? '' : 's'} in this family account
+                    </TableCell>
+                  </TableRow>
+
+                  {familyOpen &&
+                    visibleGroup.map((student) => {
+                      const bill = bills.get(String(student.id)) || {}
+                      const draft = drafts[student.id] || {
+                        received: bill.received ? String(bill.received) : '',
+                        date: toDisplayDate(bill.paymentDate || ''),
+                        receivedError: '',
+                        dateError: '',
+                      }
+                      const paidNum = draft.received !== '' ? Number(draft.received) : Number(bill.received || 0)
+                      const payableNum = Number(bill.totalPayable || 0)
+                      const remaining = Math.max(0, payableNum - paidNum)
+
+                      return (
+                        <TableRow key={student.id} className="hover:bg-blue-50/40">
+                          <TableCell className="pl-8">
+                            <div className="flex flex-col">
+                              <button
+                                type="button"
+                                onClick={() => onProfile && onProfile(student)}
+                                className="font-bold text-slate-900 hover:text-blue-700 text-left"
+                                title="Click to view student profile"
+                              >
+                                {student.name}
+                              </button>
+                              <span className="text-xs text-slate-400">
+                                Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {formatMoney(Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0)))}
+                          </TableCell>
+                          <TableCell className="text-right text-slate-600">{formatMoney(bill.arrears)}</TableCell>
+                          <TableCell className="text-right font-extrabold text-slate-900">
+                            {formatMoney(bill.totalPayable)}
+                          </TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              <NumberField
+                                aria-label={`Received for ${student.name}`}
+                                disabled={bill.noFee}
+                                placeholder="0"
+                                value={draft.received}
+                                onChange={(e) =>
+                                  handleReceivedChange(student.id, e.target.value, bill.totalPayable)
+                                }
+                              />
+                              {draft.receivedError && (
+                                <p className="text-xs text-red-600 font-semibold">{draft.receivedError}</p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              <Input
+                                aria-label={`Payment date for ${student.name}`}
+                                disabled={bill.noFee}
+                                placeholder="dd/mm/yyyy"
+                                value={draft.date}
+                                onChange={(e) => handleDateChange(student.id, e.target.value)}
+                              />
+                              {draft.dateError && (
+                                <p className="text-xs text-red-600 font-semibold">{draft.dateError}</p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right font-black text-slate-900">
+                            {formatMoney(remaining)}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            {bill.noFee ? (
+                              <StatusChip status="No Fee" label="No Fee" />
+                            ) : remaining === 0 ? (
+                              <StatusChip status="Paid" label="Paid" />
+                            ) : paidNum > 0 ? (
+                              <StatusChip status="Partial" label="Partial" />
+                            ) : (
+                              <StatusChip status="Unpaid" label="Unpaid" />
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
                 </Fragment>
               )
             })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+          </TableBody>
+        </DataTable>
+      </Card>
+
+      {/* Compact Monthly Summary Card */}
+      <Card className="p-5 md:p-6 bg-gradient-to-r from-slate-50 to-blue-50/30 border border-slate-200">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <h4 className="text-base font-extrabold text-slate-900">
+                Collection Summary · {classFilter} ({month})
+              </h4>
+              <Badge variant="blue">{summary.rate}% Collected</Badge>
+            </div>
+            <p className="text-xs text-slate-500">Live summary of expected fees, recorded drafts, and outstanding accounts for this view.</p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="p-3 bg-white rounded-xl border border-slate-200/80 shadow-xs">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Expected</span>
+              <span className="text-base font-black text-slate-900">{formatMoney(summary.expected)}</span>
+            </div>
+            <div className="p-3 bg-white rounded-xl border border-emerald-200/80 shadow-xs">
+              <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider block">Received</span>
+              <span className="text-base font-black text-emerald-700">{formatMoney(summary.received)}</span>
+            </div>
+            <div className="p-3 bg-white rounded-xl border border-rose-200/80 shadow-xs">
+              <span className="text-[11px] font-bold text-rose-700 uppercase tracking-wider block">Remaining</span>
+              <span className="text-base font-black text-rose-700">{formatMoney(summary.remaining)}</span>
+            </div>
+            <div className="p-3 bg-white rounded-xl border border-slate-200/80 shadow-xs flex flex-col justify-center">
+              <div className="flex flex-wrap gap-1 text-[11px] font-bold">
+                <span className="text-emerald-700">{summary.paidCount} Paid</span> ·{' '}
+                <span className="text-amber-600">{summary.partialCount} Part</span> ·{' '}
+                <span className="text-rose-600">{summary.unpaidCount} Unpaid</span>
+              </div>
+              <span className="text-[10px] text-slate-400 mt-0.5">{summary.noFeeCount} No Fee</span>
+            </div>
+          </div>
+
+          <Button
+            variant="secondary"
+            icon={Users}
+            onClick={() => setShowDefaulters(true)}
+          >
+            Pending List ({summary.defaulters.length})
+          </Button>
+        </div>
+      </Card>
+
+      {/* Pending Defaulters Modal */}
+      {showDefaulters && (
+        <Modal
+          isOpen={showDefaulters}
+          onClose={() => setShowDefaulters(false)}
+          title={`Pending Dues Defaulters List · ${classFilter} (${month})`}
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">
+              Students in {classFilter} with outstanding balances for {month}. Total pending: <strong>{formatMoney(summary.remaining)}</strong> across <strong>{summary.defaulters.length}</strong> accounts.
+            </p>
+
+            <div className="max-h-[60vh] overflow-y-auto">
+              {summary.defaulters.length ? (
+                <DataTable>
+                  <TableHead>
+                    <TableRow>
+                      <TableHeaderCell>Student</TableHeaderCell>
+                      <TableHeaderCell>Class</TableHeaderCell>
+                      <TableHeaderCell>Father Name</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Payable</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Received</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Pending</TableHeaderCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {summary.defaulters.map(({ student, payable, received, remaining }, i) => (
+                      <TableRow key={student.id} isZebra={i % 2 === 1}>
+                        <TableCell>
+                          <div className="font-bold text-slate-800">{student.name}</div>
+                          <div className="text-xs text-slate-400">Reg. #{student.regNo}</div>
+                        </TableCell>
+                        <TableCell className="font-medium text-slate-700">{student.className}</TableCell>
+                        <TableCell className="text-slate-600">{student.fatherName || '—'}</TableCell>
+                        <TableCell className="text-right text-slate-700">{formatMoney(payable)}</TableCell>
+                        <TableCell className="text-right text-emerald-700 font-bold">{formatMoney(received)}</TableCell>
+                        <TableCell className="text-right text-rose-700 font-black">{formatMoney(remaining)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </DataTable>
+              ) : (
+                <div className="p-8 text-center text-slate-500 font-medium">
+                  🎉 All students in this selection have cleared their dues for {month}!
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button variant="secondary" onClick={() => setShowDefaulters(false)}>
+                Close
+              </Button>
+              <Button variant="print" icon={Printer} onClick={() => window.print()}>
+                Print Defaulters List
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
   )
 }
 
 function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, count }) {
-  return <div className="grid-toolbar"><div className="filter-group"><label>Month</label><select value={month} onChange={(event) => setMonth(event.target.value)}>{[...new Set([thisMonth, ...MONTH_OPTIONS])].map((item) => <option key={item}>{item}</option>)}</select></div><div className="filter-group"><label>Class</label><select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>{classes.map((item) => <option key={item}>{item}</option>)}</select></div><span className="result-count">{count}</span></div>
+  return (
+    <div className="grid-toolbar">
+      <div className="filter-group">
+        <label>Month</label>
+        <select value={month} onChange={(event) => setMonth(event.target.value)}>
+          {[...new Set([thisMonth, ...MONTH_OPTIONS])].map((item) => (
+            <option key={item}>{item}</option>
+          ))}
+        </select>
+      </div>
+      <div className="filter-group">
+        <label>Class</label>
+        <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
+          {classes.map((item) => (
+            <option key={item}>{item}</option>
+          ))}
+        </select>
+      </div>
+      <span className="result-count">{count}</span>
+    </div>
+  )
 }
 
 function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview }) {

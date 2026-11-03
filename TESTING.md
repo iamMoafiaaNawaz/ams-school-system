@@ -124,3 +124,14 @@ Run `npm.cmd test` and `npm.cmd run build`.
 | Hold back selection | In the preview table, check "Hold Back" for one student. | The summary card decrements "To Be Promoted" and increments "Held Back". Confirming promotion leaves the held student in their current class while advancing others. |
 | Promotion updates | Promote Class Seven students to Class Eight. | Promoted students receive the new class (`Eight`), a sequential roll number in the target class, target class tuition rate (Rs. 1,800), and updated paper fund/exam fee rates. Historical marks in Class Seven remain intact. |
 | Undo last promotion | Immediately after promoting, click "Undo Last Promotion" and confirm. | All promoted students are restored to their previous classes, roll numbers, and rates. History logs the reverted promotion. |
+
+## Fee register draft & summary checklist (Item 6)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Draft payments and unsaved guard | In Fee Register, change a Received amount or Date without saving. Note the "Unsaved payment drafts" indicator. Try changing month or class filter. | Navigation prompts before leaving unsaved drafts. "Discard Changes" reverts to saved values; "Save Payments" explicitly commits changes. |
+| Date formatting (dd/mm/yyyy) | Enter dates using `dd/mm/yyyy` format (e.g. `15/10/2026`). Enter an invalid date like `abc`. | Dates are entered and displayed in `dd/mm/yyyy`. Invalid formats trigger inline validation errors and disable the Save button. |
+| Overpayment prevention | In a student's Received field, type an amount greater than Total Payable. | The input flags an inline red error ("Exceeds total of Rs. X") and disables the Save button. |
+| Compact monthly summary & defaulters | Inspect the summary card under the register table. Click "Pending List". | Shows live Expected, Received, Remaining, Collection %, and count breakdown (Paid / Partial / Unpaid / No Fee). "Pending List" opens a modal listing all defaulters with print capabilities. |
