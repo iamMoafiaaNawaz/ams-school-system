@@ -1052,6 +1052,7 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
   const [selectedSession, setSelectedSession] = useState(session)
   const [selectedStudentId, setSelectedStudentId] = useState('')
   const [studentSearch, setStudentSearch] = useState('')
+  const [saving, setSaving] = useState(false)
   const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass[className] || []
   const classMarks = state.marks.filter((mark) =>
     mark.className === className && mark.term === term && String(mark.session || session) === selectedSession,
@@ -1084,8 +1085,6 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
     setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
     setErrors({})
     onDirtyChange(false)
-  // Selection changes are guarded before the key is updated.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionKey, state.marks])
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
   useEffect(() => {
@@ -1095,7 +1094,7 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
     return () => window.removeEventListener('beforeunload', preventUnload)
   }, [dirty])
   const changeSelection = (change) => {
-    if (dirty && !window.confirm('You have unsaved marks. Leave without saving?')) return false
+    if (dirty && !window.confirm('You have unsaved marks for this student. Leave without saving?')) return false
     onDirtyChange(false)
     change()
     return true
@@ -1143,27 +1142,35 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
   const fieldErrors = Object.values(errors).some(Boolean)
   const saveCurrent = async () => {
     if (!activeStudent || fieldErrors) return false
-    const records = draftMarks.map((mark) => {
-      const existing = classMarks.find((item) => String(item.studentId) === String(activeStudent.id) && item.subject === mark.subject)
-      return {
-        ...existing,
-        id: existing?.id || `${activeStudent.id}-${selectedSession}-${term}-${mark.subject}`,
-        studentId: activeStudent.id,
-        className,
-        session: selectedSession,
-        term,
-        subject: mark.subject,
-        written: mark.absent ? 0 : Number(mark.written || 0),
-        oral: mark.absent ? 0 : Number(mark.oral || 0),
-        maxWritten: mark.maxWritten,
-        maxOral: mark.maxOral,
-        absent: mark.absent,
-        wholeTermAbsent: wholeTermAbsent,
+    try {
+      setSaving(true)
+      const records = draftMarks.map((mark) => {
+        const existing = classMarks.find((item) => String(item.studentId) === String(activeStudent.id) && item.subject === mark.subject)
+        return {
+          ...existing,
+          id: existing?.id || `${activeStudent.id}-${selectedSession}-${term}-${mark.subject}`,
+          studentId: activeStudent.id,
+          className,
+          session: selectedSession,
+          term,
+          subject: mark.subject,
+          written: mark.absent ? 0 : Number(mark.written || 0),
+          oral: mark.absent ? 0 : Number(mark.oral || 0),
+          maxWritten: mark.maxWritten,
+          maxOral: mark.maxOral,
+          absent: mark.absent,
+          wholeTermAbsent: wholeTermAbsent,
+        }
+      })
+      const success = await onSaveMarks(records)
+      if (success) {
+        onDirtyChange(false)
+        flash(`Marks saved for ${activeStudent.name}.`)
       }
-    })
-    const success = await onSaveMarks(records)
-    if (success) onDirtyChange(false)
-    return success
+      return success
+    } finally {
+      setSaving(false)
+    }
   }
   const filteredStudents = classStudents.filter((student) =>
     `${student.name} ${student.regNo}`.toLowerCase().includes(studentSearch.toLowerCase()),
@@ -1180,54 +1187,304 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
   })
   const changeTerm = (value) => changeSelection(() => setTerm(value))
   const changeSession = (value) => changeSelection(() => setSelectedSession(value))
-  return <section className="panel grid-panel results-editor">
-    <div className="grid-toolbar">
-      <div className="filter-group"><label>Class</label><select value={className} onChange={(event) => changeClass(event.target.value)}>{availableClasses.map((item) => <option key={item}>{item}</option>)}</select></div>
-      <div className="filter-group"><label>Term</label><select value={term} onChange={(event) => changeTerm(event.target.value)}>{terms.map((item) => <option key={item}>{item}</option>)}</select></div>
-      <div className="filter-group"><label>Session</label><select value={selectedSession} onChange={(event) => changeSession(event.target.value)}>{sessions.map((item) => <option key={item}>{item}</option>)}</select></div>
-      <span className="result-count">{classStudents.length} students</span>
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Examination Results"
+        subtitle="Record examination marks student by student, review live standings, and print official result cards."
+        breadcrumbs={[{ label: 'Dashboard' }, { label: 'Results' }]}
+      />
+
+      {/* Top Filter & Print Station Bar */}
+      <Card className="p-4 md:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-36">
+              <Select label="Class" value={className} onChange={(e) => changeClass(e.target.value)} options={availableClasses} />
+            </div>
+            <div className="w-32">
+              <Select label="Term" value={term} onChange={(e) => changeTerm(e.target.value)} options={terms} />
+            </div>
+            <div className="w-36">
+              <Select label="Session" value={selectedSession} onChange={(e) => changeSession(e.target.value)} options={sessions} />
+            </div>
+            <div className="pt-6">
+              <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold">
+                {classStudents.length} students enrolled
+              </Badge>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pt-2 lg:pt-0">
+            <Button
+              variant="secondary"
+              icon={Printer}
+              onClick={() => onPreview({
+                type: 'gazette',
+                students: classStudents,
+                results: classResults,
+                term,
+                session: selectedSession,
+                title: `${className} ${term} Result Gazette`,
+                summary: `${classStudents.length} students`,
+              })}
+            >
+              Result Gazette
+            </Button>
+            <Button
+              variant="print"
+              icon={Printer}
+              onClick={() => onPreview({
+                type: 'results',
+                students: classStudents,
+                results: classResults,
+                term,
+                session: selectedSession,
+                title: `${term} examination result cards`,
+                summary: `${classStudents.length} result cards`,
+              })}
+            >
+              Print Result Cards
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {/* Student Picker Card */}
+      <Card className="p-4 md:p-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
+            <div className="w-full sm:w-64">
+              <Input
+                placeholder="Search name or Reg. No."
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+              />
+            </div>
+            <div className="w-full sm:w-72">
+              <Select
+                value={activeStudent?.id || ''}
+                onChange={(e) => selectStudent(e.target.value)}
+              >
+                {visibleStudentOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · Reg. {s.regNo}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 self-end sm:self-auto">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={ChevronDown}
+              className="rotate-90"
+              disabled={studentIndex <= 0}
+              onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
+            >
+              Previous
+            </Button>
+            <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
+              {classStudents.length ? `${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={ChevronRight}
+              disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
+              onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {/* Active Student Marks Form */}
+      {activeStudent ? (
+        <Card>
+          <CardHeader className="border-b border-slate-100 pb-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-500 text-white font-extrabold flex items-center justify-center text-lg shadow-sm">
+                  {activeStudent.name.charAt(0)}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <CardTitle>{activeStudent.name}</CardTitle>
+                    <Badge variant="neutral">Roll #{activeStudent.rollNo || '—'}</Badge>
+                    <Badge variant="blue">Reg. {activeStudent.regNo}</Badge>
+                  </div>
+                  <CardDescription>Father: {activeStudent.fatherName || '—'} · Class: {className}</CardDescription>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {dirty && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                    <AlertCircle size={14} className="text-amber-700" /> Unsaved changes
+                  </span>
+                )}
+                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
+                  <Switch
+                    label="Absent in whole term"
+                    checked={wholeTermAbsent}
+                    onChange={(checked) => toggleWholeTermAbsent(checked)}
+                  />
+                </div>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-6 pt-2">
+            <DataTable>
+              <TableHead>
+                <TableRow>
+                  <TableHeaderCell>Subject</TableHeaderCell>
+                  <TableHeaderCell className="w-48">Written Marks</TableHeaderCell>
+                  <TableHeaderCell className="w-48">Oral Marks</TableHeaderCell>
+                  <TableHeaderCell className="w-36 text-center">Subject Total</TableHeaderCell>
+                  <TableHeaderCell className="w-24 text-center">Absent</TableHeaderCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {draftMarks.map((mark, index) => {
+                  const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
+                  const maximum = mark.maxWritten + mark.maxOral
+                  return (
+                    <TableRow key={mark.subject} isZebra={index % 2 === 1}>
+                      <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
+                      <TableCell>
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <NumberField
+                              allowDecimal
+                              aria-label={`${mark.subject} Written marks`}
+                              value={mark.written}
+                              disabled={mark.absent}
+                              onChange={(e) => updateScore(index, 'written', e.target.value)}
+                            />
+                            <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxWritten}</span>
+                          </div>
+                          {errors[`${mark.subject}:written`] && (
+                            <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:written`]}</p>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <NumberField
+                              allowDecimal
+                              aria-label={`${mark.subject} Oral marks`}
+                              value={mark.oral}
+                              disabled={mark.absent}
+                              onChange={(e) => updateScore(index, 'oral', e.target.value)}
+                            />
+                            <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxOral}</span>
+                          </div>
+                          {errors[`${mark.subject}:oral`] && (
+                            <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:oral`]}</p>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-center">
+                        {mark.absent ? (
+                          <Badge variant="danger" className="font-extrabold px-2.5 py-1">ABS</Badge>
+                        ) : (
+                          <span className="font-extrabold text-slate-800 text-sm">
+                            {total} <span className="text-xs font-normal text-slate-400">/ {maximum}</span>
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <div className="flex justify-center">
+                          <Checkbox
+                            aria-label={`${mark.subject} absent`}
+                            checked={mark.absent}
+                            onChange={(checked) => toggleAbsent(index, checked)}
+                          />
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </DataTable>
+
+            {/* Live Performance KPI Summary Tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2">
+              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grand Total</span>
+                <span className="text-lg font-black text-slate-900">{selectedResult?.total || 0}</span>
+                <span className="text-xs text-slate-400 ml-1">/ {selectedResult?.maximum || 0}</span>
+              </div>
+              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Percentage</span>
+                <span className="text-lg font-black text-blue-700">
+                  {selectedResult ? `${selectedResult.percentage.toFixed(2)}%` : '0.00%'}
+                </span>
+              </div>
+              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grade</span>
+                <span className="text-lg font-black text-slate-900">{selectedResult?.grade || '—'}</span>
+              </div>
+              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Position</span>
+                <span className="text-lg font-black text-amber-600">
+                  {selectedResult?.position ? `#${selectedResult.position}` : '—'}
+                </span>
+              </div>
+              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl col-span-2 sm:col-span-1">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Average</span>
+                <span className="text-lg font-black text-slate-700">
+                  {selectedResult ? `${selectedResult.classAverage.toFixed(2)}%` : '0.00%'}
+                </span>
+              </div>
+            </div>
+          </CardContent>
+
+          <CardFooter className="flex items-center justify-between gap-3">
+            <span className="text-xs text-slate-500">
+              Changes are saved only when you click Save.
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                icon={Save}
+                loading={saving}
+                disabled={!dirty || fieldErrors}
+                onClick={saveCurrent}
+              >
+                Save Marks
+              </Button>
+              <Button
+                variant="primary"
+                icon={Check}
+                loading={saving}
+                disabled={!dirty || fieldErrors}
+                onClick={async () => {
+                  if (await saveCurrent() && studentIndex < classStudents.length - 1) {
+                    setSelectedStudentId(classStudents[studentIndex + 1].id)
+                  }
+                }}
+              >
+                Save & Next Student
+              </Button>
+            </div>
+          </CardFooter>
+        </Card>
+      ) : (
+        <EmptyState
+          title="No students in this class"
+          message="Choose an academic class with active students to record examination marks."
+        />
+      )}
     </div>
-    <div className="results-intro">
-      <div><h3>Examination marks</h3><p>Enter marks for one student. Changes are saved only when you press Save marks.</p></div>
-      <div className="results-print-actions">
-        <button className="secondary-button" onClick={() => onPreview({ type: 'gazette', students: classStudents, results: classResults, term, session: selectedSession, title: `${className} ${term} Result Gazette`, summary: `${classStudents.length} students` })}><Printer size={17} />Result Gazette</button>
-        <button className="print-button" onClick={() => onPreview({ type: 'results', students: classStudents, results: classResults, term, session: selectedSession, title: `${term} examination result cards`, summary: `${classStudents.length} result cards` })}><Printer size={17} />Print result cards</button>
-      </div>
-    </div>
-    <div className="student-mark-selector">
-      <label>Find student<input type="search" placeholder="Search name or Reg. No." value={studentSearch} onChange={(event) => setStudentSearch(event.target.value)} /></label>
-      <label>Student<select value={activeStudent?.id || ''} onChange={(event) => selectStudent(event.target.value)}>{visibleStudentOptions.map((student) => <option key={student.id} value={student.id}>{student.name} · {student.regNo}</option>)}</select></label>
-      <button className="secondary-button" disabled={studentIndex <= 0} onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}>Previous student</button>
-      <span className="student-position">{classStudents.length ? `${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}</span>
-      <button className="secondary-button" disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1} onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}>Next student</button>
-    </div>
-    {activeStudent ? <>
-      {dirty && <p className="unsaved-indicator" role="status">Unsaved changes</p>}
-      <div className="whole-term-toggle"><label><input type="checkbox" checked={wholeTermAbsent} onChange={(event) => toggleWholeTermAbsent(event.target.checked)} />Absent in whole term</label></div>
-      <div className="table-wrap"><table className="data-table marks-entry-table">
-        <thead><tr><th>Subject</th><th>Written</th><th>Oral</th><th>Subject Total</th><th>Absent</th></tr></thead>
-        <tbody>{draftMarks.map((mark, index) => {
-          const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
-          const maximum = mark.maxWritten + mark.maxOral
-          return <tr key={mark.subject}>
-            <td>{mark.subject}</td>
-            <td><div className="mark-field"><NumberField allowDecimal aria-label={`${mark.subject} Written marks`} value={mark.written} disabled={mark.absent} onChange={(event) => updateScore(index, 'written', event.target.value)} /><span>/ {mark.maxWritten}</span></div>{errors[`${mark.subject}:written`] && <small className="field-error">{errors[`${mark.subject}:written`]}</small>}</td>
-            <td><div className="mark-field"><NumberField allowDecimal aria-label={`${mark.subject} Oral marks`} value={mark.oral} disabled={mark.absent} onChange={(event) => updateScore(index, 'oral', event.target.value)} /><span>/ {mark.maxOral}</span></div>{errors[`${mark.subject}:oral`] && <small className="field-error">{errors[`${mark.subject}:oral`]}</small>}</td>
-            <td>{mark.absent ? 'ABS' : `${total} / ${maximum}`}</td>
-            <td><input type="checkbox" aria-label={`${mark.subject} absent`} checked={mark.absent} onChange={(event) => toggleAbsent(index, event.target.checked)} /></td>
-          </tr>
-        })}</tbody>
-      </table></div>
-      <div className="marks-summary">
-        <span>Grand Total <strong>{selectedResult?.total || 0} / {selectedResult?.maximum || 0}</strong></span>
-        <span>Percentage <strong>{selectedResult ? `${selectedResult.percentage.toFixed(2)}%` : '0.00%'}</strong></span>
-        <span>Grade <strong>{selectedResult?.grade || '—'}</strong></span>
-        <span>Position <strong>{selectedResult?.position ? `#${selectedResult.position}` : '—'}</strong></span>
-        <span>Class average <strong>{selectedResult ? `${selectedResult.classAverage.toFixed(2)}%` : '0.00%'}</strong></span>
-      </div>
-      <div className="marks-save-actions"><button className="primary-button" disabled={!dirty || fieldErrors} onClick={saveCurrent}>Save marks</button><button className="primary-button" disabled={!dirty || fieldErrors} onClick={async () => { if (await saveCurrent() && studentIndex < classStudents.length - 1) setSelectedStudentId(classStudents[studentIndex + 1].id) }}>Save and next student</button></div>
-    </> : <EmptyState title="No students in this class" message="Choose a class with active students to enter marks." />}
-  </section>
+  )
 }
 
 function PromotionPage({ students, state, onSave, refresh, flash }) {
