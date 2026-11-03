@@ -11,7 +11,7 @@ Run `npm test` and `npm run build` first. Use the included dummy workbook for th
 | 5. Results agree with the old workbook | Select a class and Final term; compare total, percentage, grade and class position with Result Gazette. | Marks and tie ranking are implemented; validate against your original workbook. |
 | 6. Offline entry syncs | In Google Sheets mode, load records while online, disconnect, record a payment, reconnect, and confirm the sync banner clears and the Sheet is updated. | PWA cache and Sheets write queue are implemented; verify with the deployed script. |
 | 7. Excel backup opens | Click Excel Backup, then open the downloaded `.xlsx` and inspect each worksheet. | Implemented using SheetJS. |
-| 8. Promote class 8 to class 9 | Select Eight, tick a student to hold back, confirm promotion, then check class, fee, and unchanged Reg. No. | Class/fee updates and pre-promotion backup work; promotion undo is not implemented. |
+| 8. Promote class 8 to class 9 | Select Eight, tick a student to hold back, confirm promotion, then check class, fee, and unchanged Reg. No. | Class, fee, roll numbers, and rates update with automatic backup. Promotion undo is fully implemented. |
 | 9. Pass out class 10 | Select Ten and confirm; verify the student is removed from the active list. | Status changes to Passed Out. |
 | 10. Bulk result cards | Select Results and click Print result cards. | Print preview and per-student cards exist; verify printed card detail and pagination. |
 | 11. Reprint from a student profile | Search a student, open their profile, preview the current-month voucher and result card, then use Reprint beside an older fee-history row. | Each action opens a student-specific print preview; historical fee slips use that bill's saved receipt number and month. No-fee slips are omitted. |
@@ -113,3 +113,14 @@ Run `npm.cmd test` and `npm.cmd run build`.
 | Per-section Save and Unsaved indicator | Modify a setting in Fees or Discounts without saving. Note the amber unsaved dot in the left list and the "Unsaved changes" indicator tag. Try clicking another section. | The app warns before navigating away with unsaved changes. Clicking "Reset to defaults" restores the section; clicking "Save Settings" saves only that section and clears the indicator. |
 | Rate change confirmation | Change Class 8 tuition fee with a future effective month (e.g. 2 months from now). Click Save Settings. | A confirmation dialog warns that the rate change will apply only to bills generated from the effective month onward and will not alter existing bills. |
 | Class order and promotion | In Classes, reorder a class using Up/Down buttons and add a class. Save and verify. | Classes list reorders cleanly; changes persist on reload and drive promotion sequencing. |
+
+## Promotion workflow checklist (Item 5)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Class order sequencing | Open Promotion and choose Class Seven. | The destination class clearly indicates Class Eight (using Settings class order). The last class (Class Ten) promotes to "Passed Out". |
+| Hold back selection | In the preview table, check "Hold Back" for one student. | The summary card decrements "To Be Promoted" and increments "Held Back". Confirming promotion leaves the held student in their current class while advancing others. |
+| Promotion updates | Promote Class Seven students to Class Eight. | Promoted students receive the new class (`Eight`), a sequential roll number in the target class, target class tuition rate (Rs. 1,800), and updated paper fund/exam fee rates. Historical marks in Class Seven remain intact. |
+| Undo last promotion | Immediately after promoting, click "Undo Last Promotion" and confirm. | All promoted students are restored to their previous classes, roll numbers, and rates. History logs the reverted promotion. |

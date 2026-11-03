@@ -488,6 +488,107 @@ export class LocalAdapter {
     return student
   }
 
+  async promoteClass({ fromClass, targetClass, heldIds = [], user = 'Admin' }) {
+    if (!this.memory) await this.initialize()
+    const studentsInClass = this.memory.students.filter(
+      (s) => s.className === fromClass && (s.status || 'Active') === 'Active'
+    )
+    if (!studentsInClass.length) throw new Error(`No active students found in ${fromClass}.`)
+
+    this.memory.lastPromotionBackup = structuredClone(this.memory.students)
+    try {
+      localStorage.setItem('ams-last-promotion-backup', JSON.stringify(this.memory.lastPromotionBackup))
+    } catch {}
+
+    const isGraduating = !targetClass || targetClass === 'Passed Out'
+    const targetClassStudents = isGraduating
+      ? []
+      : this.memory.students.filter((s) => s.className === targetClass && (s.status || 'Active') === 'Active')
+    const existingTargetRolls = targetClassStudents
+      .map((s) => Number(s.rollNo) || 0)
+      .filter((n) => n > 0)
+    let nextRollNo = existingTargetRolls.length ? Math.max(...existingTargetRolls) + 1 : 1
+
+    const promoted = []
+    const settings = this.memory.settings || DEFAULT_SETTINGS
+    const today = new Date().toISOString().slice(0, 10)
+
+    for (const student of studentsInClass) {
+      if (heldIds.includes(String(student.id)) || heldIds.includes(String(student.regNo))) {
+        continue
+      }
+      if (isGraduating) {
+        const updated = {
+          ...student,
+          status: 'Passed Out',
+          statusDate: today,
+        }
+        await this.save('students', updated, user)
+        promoted.push(updated)
+      } else {
+        const updated = {
+          ...student,
+          className: targetClass,
+          rollNo: String(nextRollNo++),
+          classFee: settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? student.classFee,
+          paperFund: settings.paperFundRates?.[targetClass] ?? settings.paperFundRate ?? 500,
+          examFee: settings.examFeeRates?.[targetClass] ?? settings.examFeeRate ?? 0,
+        }
+        await this.save('students', updated, user)
+        promoted.push(updated)
+      }
+    }
+
+    this.recordHistory({
+      user,
+      action: 'Promoted class',
+      record: 'Promotion',
+      oldValue: { fromClass, count: promoted.length },
+      newValue: { targetClass: targetClass || 'Passed Out', count: promoted.length, heldCount: heldIds.length },
+    })
+    await this.persist()
+    return { promotedCount: promoted.length, targetClass: targetClass || 'Passed Out' }
+  }
+
+  async undoLastPromotion(user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    let backup = this.memory.lastPromotionBackup
+    if (!backup) {
+      try {
+        const stored = localStorage.getItem('ams-last-promotion-backup')
+        if (stored) backup = JSON.parse(stored)
+      } catch {}
+    }
+    if (!backup || !Array.isArray(backup) || !backup.length) {
+      throw new Error('No promotion backup available to undo.')
+    }
+    const previous = this.memory.students
+    this.memory.students = structuredClone(backup)
+    this.memory.lastPromotionBackup = null
+    try {
+      localStorage.removeItem('ams-last-promotion-backup')
+    } catch {}
+
+    this.recordHistory({
+      user,
+      action: 'Reverted promotion',
+      record: 'Promotion',
+      oldValue: { studentCount: previous.length },
+      newValue: { studentCount: backup.length },
+    })
+    await this.persist()
+    return { restored: true }
+  }
+
+  canUndoPromotion() {
+    if (this.memory?.lastPromotionBackup?.length) return true
+    try {
+      return Boolean(localStorage.getItem('ams-last-promotion-backup'))
+    } catch {
+      return false
+    }
+  }
+
   recordHistory(entry) {
     this.memory.history.push({ id: crypto.randomUUID(), time: new Date().toISOString(), ...entry })
   }

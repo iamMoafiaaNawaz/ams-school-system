@@ -491,7 +491,7 @@ function App() {
           {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
           {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} />}
-          {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} />}
+          {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
           {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} />}
           {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
           {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
@@ -1487,41 +1487,246 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
   )
 }
 
-function PromotionPage({ students, state, onSave, refresh, flash }) {
+function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin' }) {
   const [fromClass, setFromClass] = useState('')
   const [held, setHeld] = useState([])
-  const configuredClasses = state.settings.classOrder || Object.keys(state.settings.feeRates || DEFAULT_FEE_RATES)
+  const [isPromoting, setIsPromoting] = useState(false)
+  const configuredClasses = state.settings.classOrder || DEFAULT_SETTINGS.classOrder
   const classList = mergeClassOrder(configuredClasses, students.map((student) => student.className))
+  const fromIndex = fromClass ? classList.indexOf(fromClass) : -1
+  const targetClass = fromIndex >= 0
+    ? (fromIndex < classList.length - 1 ? classList[fromIndex + 1] : 'Passed Out')
+    : ''
+  const isGraduating = targetClass === 'Passed Out'
   const choices = students.filter((student) => !fromClass || student.className === fromClass)
+  const targetTuition = targetClass && !isGraduating
+    ? (state.settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? '—')
+    : 'None'
+
   const promote = async () => {
-    if (!fromClass || !window.confirm(`Promote ${choices.length - held.length} students from ${fromClass}? A backup should be saved before changes.`)) return
-    const targetClass = classList[classList.indexOf(fromClass) + 1]
-    if (!targetClass && classList.indexOf(fromClass) !== classList.length - 1) { flash('There is no next class in the configured class list.', 'error'); return }
-    const backup = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(backup)
-    link.download = `AMS-before-promotion-${new Date().toISOString().slice(0, 10)}.json`
-    link.click()
-    if (!targetClass) {
-      for (const student of choices.filter((item) => !held.includes(item.id))) await onSave('students', { ...student, status: 'Passed Out', statusDate: new Date().toISOString().slice(0, 10) })
-      await refresh()
-      flash(`${choices.length - held.length} students marked as Passed Out.`)
+    if (!fromClass) return
+    const promoteCount = choices.length - held.length
+    if (promoteCount <= 0) {
+      flash('All students are marked as held back. Uncheck at least one student to promote.', 'error')
       return
     }
-    const targetRolls = state.students.filter((student) => student.className === targetClass).map((student) => Number(student.rollNo) || 0)
-    let nextRollNo = Math.max(0, ...targetRolls) + 1
-    for (const student of choices.filter((item) => !held.includes(item.id))) {
-      await onSave('students', {
-        ...student,
-        className: targetClass,
-        rollNo: String(nextRollNo++),
-        classFee: state.settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? 0,
+    const message = isGraduating
+      ? `Promote ${promoteCount} students from ${fromClass} to Passed Out? An automatic backup is created before saving, and you can undo if needed.`
+      : `Promote ${promoteCount} students from ${fromClass} to ${targetClass}? New roll numbers and tuition rates (${formatMoney(targetTuition)}) will be assigned. An automatic backup is created before saving, and you can undo if needed.`
+    if (!window.confirm(message)) return
+
+    try {
+      setIsPromoting(true)
+      const backup = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(backup)
+      link.download = `AMS-before-promotion-${fromClass}-${new Date().toISOString().slice(0, 10)}.json`
+      link.click()
+      URL.revokeObjectURL(link.href)
+
+      await dataAdapter.promoteClass({
+        fromClass,
+        targetClass,
+        heldIds: held,
+        user: role,
       })
+      await refresh()
+      flash(
+        isGraduating
+          ? `${promoteCount} students graduated as Passed Out.`
+          : `${promoteCount} students successfully promoted to ${targetClass}.`
+      )
+      setHeld([])
+    } catch (error) {
+      flash(`Promotion failed: ${error.message}`, 'error')
+    } finally {
+      setIsPromoting(false)
     }
-    await refresh()
-    flash(`${choices.length - held.length} students promoted to ${targetClass}.`)
   }
-  return <section className="panel grid-panel"><div className="grid-toolbar"><div className="filter-group"><label>Promote from</label><select value={fromClass} onChange={(event) => setFromClass(event.target.value)}><option value="">Choose a class</option>{classList.map((item) => <option key={item}>{item}</option>)}</select></div><span className="result-count">{choices.length} students</span><button className="danger-button" onClick={promote}>Promote class</button></div><p className="promotion-notice">Tick students to hold them back. Each promotion first saves a copy of the current records.</p><div className="table-wrap"><table className="data-table"><thead><tr><th>Hold student back</th><th>Student</th><th>Reg. No.</th><th>Class</th><th>Next class</th></tr></thead><tbody>{choices.map((student) => <tr key={student.id}><td><input type="checkbox" checked={held.includes(student.id)} onChange={() => setHeld(held.includes(student.id) ? held.filter((id) => id !== student.id) : [...held, student.id])} /></td><td>{student.name}</td><td>{student.regNo}</td><td>{student.className}</td><td>{classList[classList.indexOf(student.className) + 1] || 'Passed Out'}</td></tr>)}</tbody></table></div></section>
+
+  const handleUndo = async () => {
+    if (!window.confirm('Revert the last promotion? This will restore all students to their classes and roll numbers prior to the promotion.')) return
+    try {
+      setIsPromoting(true)
+      await dataAdapter.undoLastPromotion(role)
+      await refresh()
+      flash('Last promotion was successfully reverted.')
+    } catch (error) {
+      flash(`Could not undo promotion: ${error.message}`, 'error')
+    } finally {
+      setIsPromoting(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Annual Promotion"
+        subtitle="Advance students to their next academic class, calculate new fee schedules, and maintain full academic history."
+        breadcrumbs={[{ label: 'Dashboard' }, { label: 'Promotion' }]}
+      />
+
+      <Card className="p-4 md:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="w-56">
+              <Select
+                label="Promote from class"
+                value={fromClass}
+                onChange={(e) => {
+                  setFromClass(e.target.value)
+                  setHeld([])
+                }}
+              >
+                <option value="">Choose class...</option>
+                {classList.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </Select>
+            </div>
+
+            {fromClass && (
+              <div className="pt-6 flex items-center gap-2">
+                <span className="text-sm font-bold text-slate-700">Next class:</span>
+                <Badge variant={isGraduating ? 'warning' : 'blue'} className="text-sm font-extrabold px-3 py-1">
+                  {targetClass}
+                </Badge>
+                {!isGraduating && (
+                  <span className="text-xs text-slate-500 font-semibold">
+                    (New tuition: {formatMoney(targetTuition)})
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 pt-2 lg:pt-0">
+            {dataAdapter.canUndoPromotion() && (
+              <Button
+                variant="secondary"
+                icon={RotateCcw}
+                disabled={isPromoting}
+                onClick={handleUndo}
+              >
+                Undo Last Promotion
+              </Button>
+            )}
+            <Button
+              variant="danger"
+              icon={ArrowDownToLine}
+              loading={isPromoting}
+              disabled={!fromClass || !choices.length || choices.length === held.length}
+              onClick={promote}
+            >
+              Confirm Promotion
+            </Button>
+          </div>
+        </div>
+
+        {fromClass && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-4 border-t border-slate-100">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80">
+              <span className="text-xs font-bold text-slate-500 block mb-0.5">Total in {fromClass}</span>
+              <span className="text-lg font-black text-slate-900">{choices.length} students</span>
+            </div>
+            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200/80">
+              <span className="text-xs font-bold text-emerald-700 block mb-0.5">To Be Promoted</span>
+              <span className="text-lg font-black text-emerald-900">{choices.length - held.length} students</span>
+            </div>
+            <div className="p-3 bg-amber-50 rounded-xl border border-amber-200/80">
+              <span className="text-xs font-bold text-amber-700 block mb-0.5">Held Back</span>
+              <span className="text-lg font-black text-amber-900">{held.length} students</span>
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {fromClass ? (
+        <Card>
+          <CardHeader className="border-b border-slate-100 pb-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle>Promotion Preview · Class {fromClass}</CardTitle>
+                <CardDescription>
+                  Review students below. Check &ldquo;Hold Back&rdquo; for students repeating the class. Each promotion creates an automatic backup.
+                </CardDescription>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="pt-2">
+            {choices.length ? (
+              <DataTable>
+                <TableHead>
+                  <TableRow>
+                    <TableHeaderCell className="w-28 text-center">Hold Back</TableHeaderCell>
+                    <TableHeaderCell>Student Name</TableHeaderCell>
+                    <TableHeaderCell className="w-32">Reg. No.</TableHeaderCell>
+                    <TableHeaderCell className="w-28">Current Roll</TableHeaderCell>
+                    <TableHeaderCell className="w-32">Current Class</TableHeaderCell>
+                    <TableHeaderCell className="w-36">Destination</TableHeaderCell>
+                    <TableHeaderCell className="w-36 text-right">Future Tuition</TableHeaderCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {choices.map((student, index) => {
+                    const isHeld = held.includes(student.id)
+                    return (
+                      <TableRow key={student.id} isZebra={index % 2 === 1}>
+                        <TableCell className="text-center">
+                          <div className="flex justify-center">
+                            <Checkbox
+                              aria-label={`Hold back ${student.name}`}
+                              checked={isHeld}
+                              onChange={(checked) =>
+                                setHeld(checked ? [...held, student.id] : held.filter((id) => id !== student.id))
+                              }
+                            />
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-bold text-slate-800">{student.name}</div>
+                          <div className="text-xs text-slate-400">Father: {student.fatherName || '—'}</div>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-bold text-slate-600">{student.regNo}</TableCell>
+                        <TableCell className="font-bold text-slate-700">#{student.rollNo || '—'}</TableCell>
+                        <TableCell className="font-medium text-slate-700">{student.className}</TableCell>
+                        <TableCell>
+                          {isHeld ? (
+                            <Badge variant="warning">Hold in {student.className}</Badge>
+                          ) : (
+                            <Badge variant={isGraduating ? 'neutral' : 'blue'}>
+                              {targetClass}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-bold text-slate-800">
+                          {isHeld
+                            ? formatMoney(state.settings.feeRates?.[student.className] ?? DEFAULT_FEE_RATES[student.className] ?? 0)
+                            : isGraduating
+                            ? '—'
+                            : formatMoney(targetTuition)}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </DataTable>
+            ) : (
+              <EmptyState
+                title={`No active students in ${fromClass}`}
+                message="Select another class from the dropdown to preview students for promotion."
+              />
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        <EmptyState
+          title="Choose a class to promote"
+          message="Select a class from the dropdown above to preview students, hold back any repeating students, and advance the class."
+        />
+      )}
+    </div>
+  )
 }
 
 function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) {

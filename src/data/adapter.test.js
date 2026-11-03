@@ -303,4 +303,72 @@ describe('student persistence', () => {
       expect.objectContaining({ id: 'absent', absent: true, written: 0, oral: 0 }),
     ])
   })
+
+  it('promotes a Seven student to Eight, updates tuition rate & roll number, preserves marks, and supports undo', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    const student = await adapter.saveStudent({
+      name: 'Usman Ghani',
+      regNo: '26077',
+      fatherName: 'Ghani Khan',
+      className: 'Seven',
+      sex: 'Male',
+      classFee: 1500,
+      rollNo: '1',
+    }, 'Owner', 'create')
+
+    // Save previous results for Seven
+    await adapter.saveMarks([{
+      id: `${student.id}-2026-27-Final-English`,
+      studentId: student.id,
+      className: 'Seven',
+      session: '2026-27',
+      term: 'Final',
+      subject: 'English',
+      written: 88,
+      oral: 44,
+      maxWritten: 100,
+      maxOral: 50,
+      absent: false,
+    }], 'Admin')
+
+    expect(adapter.canUndoPromotion()).toBe(false)
+
+    // Promote Seven to Eight
+    const result = await adapter.promoteClass({
+      fromClass: 'Seven',
+      targetClass: 'Eight',
+      heldIds: [],
+      user: 'Admin',
+    })
+    expect(result.promotedCount).toBe(1)
+    expect(result.targetClass).toBe('Eight')
+
+    const stateAfter = await adapter.getState()
+    const promotedStudent = stateAfter.students.find((s) => s.id === student.id)
+    expect(promotedStudent.className).toBe('Eight')
+    expect(promotedStudent.classFee).toBe(1800) // Class 8 default fee
+    expect(promotedStudent.rollNo).toBe('1')
+
+    // Verify historical marks in Class Seven are preserved
+    expect(stateAfter.marks).toContainEqual(expect.objectContaining({
+      studentId: student.id,
+      className: 'Seven',
+      session: '2026-27',
+      term: 'Final',
+      subject: 'English',
+      written: 88,
+    }))
+
+    // Verify undo functionality
+    expect(adapter.canUndoPromotion()).toBe(true)
+    await adapter.undoLastPromotion('Admin')
+
+    const stateReverted = await adapter.getState()
+    const revertedStudent = stateReverted.students.find((s) => s.id === student.id)
+    expect(revertedStudent.className).toBe('Seven')
+    expect(revertedStudent.classFee).toBe(1500)
+    expect(adapter.canUndoPromotion()).toBe(false)
+  })
 })
