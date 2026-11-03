@@ -101,3 +101,15 @@ Run `npm.cmd test` and `npm.cmd run build`.
 | Inactivity session timeout | Sign in, set session timeout in Settings to 1 minute, and leave the browser idle without pointer/keyboard activity for 60 seconds. | The app signs out automatically and displays a warning that the session expired due to inactivity. |
 | User sign out | Click the user avatar menu (or sidebar) and choose Sign out. | Active session is terminated, clearing stored credentials, and the user is redirected to the login screen. |
 | Password changes in Settings | Sign in as Owner; navigate to Settings → Users and security. Change the Admin password and Owner password. Sign in as Admin and change own password. | Both roles can manage passwords with proper role authorization and current password verification; updated passwords immediately take effect on subsequent logins. |
+
+## Settings screen UI kit checklist (Item 1)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Complete section layout | Sign in as Owner and open Settings. Verify the left section list has 10 categories with icons, and clicking each section updates the right-hand panel. | Each section displays modern Card containers with friendly descriptions, UI kit controls, and dedicated Save/Reset actions. |
+| Admin permissions | Sign in as Admin and open Settings. | Admin can see and edit Fees, Paper fund months, Discounts, Results, Printing, and their own password. School info, Classes, Numbering, and Backup restore remain Owner-only. |
+| Per-section Save and Unsaved indicator | Modify a setting in Fees or Discounts without saving. Note the amber unsaved dot in the left list and the "Unsaved changes" indicator tag. Try clicking another section. | The app warns before navigating away with unsaved changes. Clicking "Reset to defaults" restores the section; clicking "Save Settings" saves only that section and clears the indicator. |
+| Rate change confirmation | Change Class 8 tuition fee with a future effective month (e.g. 2 months from now). Click Save Settings. | A confirmation dialog warns that the rate change will apply only to bills generated from the effective month onward and will not alter existing bills. |
+| Class order and promotion | In Classes, reorder a class using Up/Down buttons and add a class. Save and verify. | Classes list reorders cleanly; changes persist on reload and drive promotion sequencing. |

@@ -223,6 +223,47 @@ describe('student persistence', () => {
     })
   })
 
+  it('changing Class 8 tuition changes only future bills and applies paper fund only in ticked months', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent({
+      name: 'Ali Raza', regNo: '26081', fatherName: 'Tariq Raza',
+      className: 'Eight', sex: 'Male',
+    }, 'Owner', 'create')
+
+    const initialSettings = (await adapter.getState()).settings
+    await adapter.updateSettings({
+      feeRates: { ...initialSettings.feeRates, Eight: 1800 },
+      paperFundRates: { ...initialSettings.paperFundRates, Eight: 700 },
+      paperFundMonths: ['October'],
+      effectiveFromMonth: '2026-10',
+    }, 'Owner')
+
+    await adapter.generateBills({ month: 'October 2026', className: 'Eight' })
+    const octSavedBill = (await adapter.getState()).bills.find((b) => b.studentId === '26081' && b.month === 'October 2026')
+    expect(octSavedBill.tuition).toBe(1800)
+    expect(octSavedBill.paperFund).toBe(700)
+
+    // Now update Eight tuition to 2200 effective from December 2026
+    const currentSettings = (await adapter.getState()).settings
+    await adapter.updateSettings({
+      feeRates: { ...currentSettings.feeRates, Eight: 2200 },
+      effectiveFromMonth: '2026-12',
+    }, 'Owner')
+
+    // Generate bills for November 2026 (before effective month) -> tuition should still be 1800, paperFund 0
+    await adapter.generateBills({ month: 'November 2026', className: 'Eight' })
+    const novSavedBill = (await adapter.getState()).bills.find((b) => b.studentId === '26081' && b.month === 'November 2026')
+    expect(novSavedBill.tuition).toBe(1800)
+    expect(novSavedBill.paperFund).toBe(0)
+
+    // Generate bills for December 2026 (at/after effective month) -> tuition should be 2200, paperFund 0
+    await adapter.generateBills({ month: 'December 2026', className: 'Eight' })
+    const decSavedBill = (await adapter.getState()).bills.find((b) => b.studentId === '26081' && b.month === 'December 2026')
+    expect(decSavedBill.tuition).toBe(2200)
+    expect(decSavedBill.paperFund).toBe(0)
+  })
+
   it('uses the configured Family ID format for new families', async () => {
     const adapter = new LocalAdapter()
     await adapter.initialize()

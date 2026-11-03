@@ -1,12 +1,16 @@
 import React from 'react'
+import Button from './Button.jsx'
 
 export default function EmptyState({
   title = 'No records found',
-  description = 'There is currently no data to display here.',
+  description,
+  message,
   action,
+  onClick,
   icon,
   className = '',
 }) {
+  const text = description || message || 'There is currently no data to display here.'
   return (
     <div className={`flex flex-col items-center justify-center p-8 md:p-12 text-center bg-white rounded-2xl border border-dashed border-slate-300 ${className}`}>
       <div className="w-14 h-14 rounded-2xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center mb-4 shadow-sm">
@@ -24,8 +28,18 @@ export default function EmptyState({
         )}
       </div>
       <h3 className="text-base md:text-lg font-bold text-slate-800 mb-1">{title}</h3>
-      <p className="text-xs md:text-sm text-slate-500 max-w-sm mb-5">{description}</p>
-      {action && <div>{action}</div>}
+      <p className="text-xs md:text-sm text-slate-500 max-w-sm mb-5">{text}</p>
+      {action && (
+        <div>
+          {typeof action === 'string' ? (
+            <Button variant="primary" onClick={onClick}>
+              {action}
+            </Button>
+          ) : (
+            action
+          )}
+        </div>
+      )}
     </div>
   )
 }
