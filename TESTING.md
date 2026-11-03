@@ -135,3 +135,17 @@ Run `npm.cmd test` and `npm.cmd run build`.
 | Date formatting (dd/mm/yyyy) | Enter dates using `dd/mm/yyyy` format (e.g. `15/10/2026`). Enter an invalid date like `abc`. | Dates are entered and displayed in `dd/mm/yyyy`. Invalid formats trigger inline validation errors and disable the Save button. |
 | Overpayment prevention | In a student's Received field, type an amount greater than Total Payable. | The input flags an inline red error ("Exceeds total of Rs. X") and disables the Save button. |
 | Compact monthly summary & defaulters | Inspect the summary card under the register table. Click "Pending List". | Shows live Expected, Received, Remaining, Collection %, and count breakdown (Paid / Partial / Unpaid / No Fee). "Pending List" opens a modal listing all defaulters with print capabilities. |
+
+## Student profile checklist (Item 7)
+
+Run `npm.cmd test` and `npm.cmd run build`.
+
+| Requirement | Test | Expected result |
+|---|---|---|
+| Universal profile access | Click a student's name from Students list, search results, Dashboard recently enrolled, Fee Register rows, Defaulters modal, Results active header, or Family siblings. | Directly opens the full Student Profile for the selected student. |
+| Header tags and avatar | Inspect profile header. | Displays appropriate gender avatar (or photo link), student name, status chip, father name, admission date (dd/mm/yyyy), Class, Roll No., Reg. No., Family ID, and "Edit Student" action button. |
+| Fee structure breakdown | Switch to "Fee Structure" tab. | Displays structured DataTable showing standard class tuition, student discount % or sibling concession, paper fund schedule, examination fee schedule, other miscellaneous charges, and current month total payable. |
+| Fee history & payment receipts | Switch to "Fee History & Payments" tab. | Lists all monthly fee invoices with tuition, arrears, total payable, received, remaining, status chip, and "Reprint" button. Lists individual payment transaction receipts with date, month, amount, and receipt number. |
+| Multi-term examination cards | Switch to "Examination Results" tab. | Displays distinct cards for every session and term with recorded marks, complete subject-wise marks table (written, oral, total, status, ABS flags), KPI summary (Grand total, percentage, grade, position, class average), and "Print Result Card" button. |
+| Family siblings and combined dues | Switch to "Family" tab. | Shows combined monthly family dues and total outstanding balance across all siblings, and interactive cards for each sibling enrolled at AMS with a direct "View Profile" link. |
+| Audit history timeline | Switch to "Audit History" tab. | Displays chronologically recorded audit entries (creation, status changes, class promotions, edits) filtered specifically for this student. |

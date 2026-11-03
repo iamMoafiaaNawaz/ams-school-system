@@ -485,12 +485,12 @@ function App() {
             {page === 'Student Profile' && selectedStudent && <button className="secondary-button" onClick={() => changeStudentStatus(selectedStudent, 'Left School')}>Mark Left School</button>}
             {page === 'Student Profile' && selectedStudent && role === 'Owner' && <button className="danger-button" onClick={() => deleteStudent(selectedStudent)}>Delete student</button>}
           </div>
-          {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} />}
+          {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
           {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
-          {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} onPreview={setPreview} onBack={() => setPage('Students')} />}
+          {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} />}
           {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} />}
           {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
-          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} />}
+          {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} />}
           {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
           {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} />}
           {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
@@ -832,7 +832,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch }) {
+function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
   const pending = Math.max(0, expected - received)
   const cardData = [
     { title: 'Active students', value: students.length.toLocaleString(), foot: 'Currently enrolled', icon: Users, accent: 'blue' },
@@ -851,7 +851,7 @@ function Dashboard({ students, bills, expected, received, waived, settings, onNa
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
-    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row" key={student.id}><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button><span className="side-number">AMS</span></section></div>
+    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row cursor-pointer" key={student.id} onClick={() => onProfile && onProfile(student)} title="Click to view student profile"><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button><span className="side-number">AMS</span></section></div>
     <div className="waived-note"><span className="waived-dot" />{waived} students currently have No Fee status</div>
   </div>
 }
@@ -893,15 +893,27 @@ function AdmissionModal({ students, classOrder = Object.keys(DEFAULT_FEE_RATES),
   return <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal-card admission-card"><div className="modal-heading"><div><span className="eyebrow">STUDENT REGISTER</span><h2>{title}</h2><p>{initialStudent ? 'Update student details. The registration number cannot be changed.' : 'Enter the student details to add them to your register.'}</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></div><form onSubmit={submit}><div className="form-grid"><label>Student name *<input required name="name" value={form.name} onChange={update} placeholder="Full name" /></label><label>Reg. No. *<input required name="regNo" value={form.regNo} disabled={Boolean(initialStudent)} onChange={update} placeholder="e.g. 26001" /></label><label>Father’s name *<input required name="fatherName" value={form.fatherName} onChange={update} placeholder="Father or guardian" />{form.fatherName && <small className={family ? 'family-hint' : 'field-hint'}>{family ? `Existing family ${family.familyId} found — this student will be added to the family.` : 'A new family ID will be created.'}</small>}</label><label>Class<select name="className" value={form.className} onChange={update}>{classOrder.map((item) => <option key={item}>{item}</option>)}</select></label><label>Sex<select name="sex" value={form.sex} onChange={update}><option>Male</option><option>Female</option></select></label><label>Roll No.<input name="rollNo" value={form.rollNo} onChange={update} placeholder="Optional" /></label><label>Fee status<select name="exemptionStatus" value={form.exemptionStatus || ''} onChange={update}><option value="">Regular fee</option><option>No Fee (Orphan)</option><option>No Fee (Staff Child)</option></select></label><label>Discount %<NumberField name="discountPercent" value={form.discountPercent} onChange={update} /></label></div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}><Plus size={17} />{saving ? 'Saving…' : submitLabel}</button></div></form></section></div>
 }
 
-function ProfilePage({ student, state, month, onPreview, onBack }) {
-  const avatar = student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
+function ProfilePage({
+  student,
+  state,
+  month,
+  onPreview,
+  onBack,
+  onSelectStudent,
+  onEditStudent,
+}) {
+  const [activeTab, setActiveTab] = useState('Overview')
+  const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const family = state.students.filter((item) => item.familyId === student.familyId && item.id !== student.id)
   const bills = state.bills.filter((bill) => String(bill.studentId) === String(student.id))
+  const payments = (state.payments || []).filter((p) => String(p.studentId) === String(student.id))
   const studentMarks = state.marks.filter((mark) => String(mark.studentId) === String(student.id))
+
   const periods = [...new Map(studentMarks.map((mark) => {
     const session = String(mark.session || state.settings.session || state.settings.Session || new Date().getFullYear())
     return [`${session}|${mark.term}|${mark.className}`, { session, term: mark.term, className: mark.className }]
   })).values()]
+
   const results = periods.flatMap((period) => {
     const classStudents = state.students.filter((item) => item.className === period.className)
     const subjects = state.settings.subjectsByClass?.[period.className] || DEFAULT_SETTINGS.subjectsByClass[period.className] || []
@@ -921,14 +933,45 @@ function ProfilePage({ student, state, month, onPreview, onBack }) {
           oral: Number(mark?.oral || 0),
           maxWritten: Number(subject.maxWritten),
           maxOral: Number(subject.maxOral),
+          absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
         }
       }),
-    })), state.settings.grades || DEFAULT_SETTINGS.grades)
+    })), state.settings.grades || DEFAULT_SETTINGS.grades, state.settings.absentRule)
       .filter((result) => String(result.id) === String(student.id))
       .map((result) => ({ ...result, session: period.session, term: period.term }))
   })
+
   const latestBill = [...bills].sort((a, b) => new Date(`${a.month} 1`) - new Date(`${b.month} 1`)).at(-1)
   const latestResult = [...results].sort((a, b) => String(a.session).localeCompare(String(b.session)) || String(a.term).localeCompare(String(b.term))).at(-1)
+  const currentMonthBill = bills.find((b) => b.month === month) || latestBill
+
+  // Sibling discount calculation
+  const allFamilyStudents = state.students.filter((item) => item.familyId === student.familyId)
+    .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+  const studentSiblingIndex = allFamilyStudents.findIndex((s) => s.id === student.id)
+  const siblingDiscountIndex = Number(state.settings.siblingDiscountChild ?? 3) - 1
+  const isThirdSibling = studentSiblingIndex === siblingDiscountIndex
+  const siblingDiscountEnabled = state.settings.siblingDiscountEnabled !== false
+  const classTuition = state.settings.feeRates?.[student.className] ?? DEFAULT_FEE_RATES[student.className] ?? student.classFee ?? 0
+  const paperFund = state.settings.paperFundRates?.[student.className] ?? state.settings.paperFundRate ?? 500
+  const examFee = state.settings.examFeeRates?.[student.className] ?? state.settings.examFeeRate ?? 0
+
+  // Combined family dues
+  const familyBills = allFamilyStudents.map((s) => bills.find((b) => String(b.studentId) === String(s.id) && b.month === month))
+  const familyTotalPayable = familyBills.reduce((sum, b) => sum + Number(b?.totalPayable || 0), 0)
+  const familyTotalRemaining = familyBills.reduce((sum, b) => sum + Number(b?.remaining || 0), 0)
+
+  // Student audit history
+  const studentHistory = (state.history || []).filter((h) => {
+    const rec = String(h.record || '')
+    const details = String(h.details || '')
+    const oldStr = JSON.stringify(h.oldValue || '')
+    const newStr = JSON.stringify(h.newValue || '')
+    const id = String(student.id)
+    const regNo = String(student.regNo)
+    return rec.includes(id) || rec.includes(regNo) || details.includes(regNo) || oldStr.includes(regNo) || newStr.includes(regNo)
+  })
+
   const openVoucher = (billMonth, title) => onPreview({
     type: 'vouchers',
     students: [student],
@@ -936,11 +979,619 @@ function ProfilePage({ student, state, month, onPreview, onBack }) {
     title,
     summary: `${student.name} · ${billMonth}`,
   })
-  return <div className="profile-layout"><section className="panel profile-hero"><button className="back-link" onClick={onBack}><ChevronRight className="back-arrow" size={16} /> Back to Students</button><div className="profile-main"><img src={student.photoLink || avatar} alt="" /><div><span className="status-chip status-paid">{student.status || 'Active'}</span><h2>{student.name}</h2><p>{student.fatherName || 'Family details not recorded'} · Reg. No. {student.regNo}</p><div className="profile-tags"><span><GraduationCap size={14} />Class {student.className}</span><span><Users size={14} />Family {student.familyId || 'Not assigned'}</span></div></div></div></section><div className="profile-quick-actions">
-    <button className="secondary-button" onClick={() => openVoucher(month, 'Student fee voucher')}><Printer size={16} />Print voucher</button>
-    <button className="secondary-button" disabled={!latestResult} onClick={() => onPreview({ type: 'results', students: [student], results: [latestResult], term: latestResult.term, session: latestResult.session, title: 'Student result card', summary: `${student.name} · ${latestResult.term} · ${latestResult.session}` })}><BookOpen size={16} />Print result card</button>
-    <button className="secondary-button" disabled={!latestBill} onClick={() => latestBill && openVoucher(latestBill.month, 'Student fee receipt')}><WalletCards size={16} />Print fee receipt</button>
-  </div><div className="profile-panels"><section className="panel profile-panel"><div className="panel-heading"><div><h3>Fee history</h3><p>Monthly bills and recorded payments.</p></div></div>{bills.length ? <div className="mini-list">{bills.map((bill) => <div className="mini-row" key={bill.id}><span>{bill.month}</span><strong>{formatMoney(bill.totalPayable)}</strong><span className={`status-chip ${bill.paymentStatus === 'Paid' ? 'status-paid' : 'status-unpaid'}`}>{bill.paymentStatus}</span><button className="secondary-button compact-button" onClick={() => openVoucher(bill.month, `Fee receipt · ${bill.month}`)}>Reprint</button></div>)}</div> : <p className="muted">No bills have been generated yet.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Family members</h3><p>Students registered with this family.</p></div></div>{family.length ? family.map((sibling) => <div className="recent-row" key={sibling.id}><img src={sibling.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{sibling.name}</strong><small>Class {sibling.className} · Reg. {sibling.regNo}</small></span></div>) : <p className="muted">No other students in this family.</p>}</section><section className="panel profile-panel"><div className="panel-heading"><div><h3>Results</h3><p>Examination history and class position.</p></div></div>{results.length ? results.map((result) => <div className="mini-row" key={result.id}><span>{result.term || 'Examination'}</span><strong>{result.percentage.toFixed(1)}% · {result.grade}</strong><span>#{result.position}</span></div>) : <p className="muted">No examination results recorded yet.</p>}</section></div></div>
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Student Profile"
+        subtitle="Comprehensive academic, family, and financial records for AMS Model School students."
+        breadcrumbs={[
+          { label: 'Students', onClick: onBack },
+          { label: student.name },
+        ]}
+      />
+
+      {/* Profile Header Hero Card */}
+      <Card className="p-6 md:p-8 bg-gradient-to-r from-blue-900 to-indigo-950 text-white rounded-2xl border-0 shadow-md">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+            <img
+              src={student.photoLink || avatar}
+              alt={student.name}
+              className="w-24 h-24 rounded-2xl bg-white/10 p-1.5 border border-white/20 object-contain shadow-inner"
+            />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-2xl md:text-3xl font-black tracking-tight">{student.name}</h2>
+                <Badge variant={student.status === 'Active' ? 'green' : 'warning'} className="font-bold">
+                  {student.status || 'Active'}
+                </Badge>
+              </div>
+
+              <p className="text-sm text-blue-200">
+                Father: <strong className="text-white">{student.fatherName || 'Not recorded'}</strong> ·{' '}
+                Admission Date: <strong className="text-white">{student.admissionDate ? toDisplayDate(student.admissionDate) : '—'}</strong>
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/15 rounded-lg text-xs font-bold text-white">
+                  <GraduationCap size={15} className="text-amber-300" /> Class {student.className}
+                </span>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/15 rounded-lg text-xs font-bold text-white">
+                  Roll #{student.rollNo || '—'}
+                </span>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/15 rounded-lg text-xs font-bold font-mono text-white">
+                  Reg. #{student.regNo}
+                </span>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/15 rounded-lg text-xs font-bold font-mono text-white">
+                  <Users size={14} className="text-blue-300" /> Family {student.familyId || '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 self-start md:self-center">
+            {onEditStudent && (
+              <Button
+                variant="secondary"
+                icon={Settings}
+                onClick={onEditStudent}
+              >
+                Edit Student
+              </Button>
+            )}
+            <Button
+              variant="print"
+              icon={Printer}
+              onClick={() => openVoucher(month, 'Student fee voucher')}
+            >
+              Print Voucher
+            </Button>
+            {latestResult && (
+              <Button
+                variant="secondary"
+                icon={BookOpen}
+                onClick={() => onPreview({
+                  type: 'results',
+                  students: [student],
+                  results: [latestResult],
+                  term: latestResult.term,
+                  session: latestResult.session,
+                  title: 'Student result card',
+                  summary: `${student.name} · ${latestResult.term} · ${latestResult.session}`,
+                })}
+              >
+                Result Card
+              </Button>
+            )}
+            {latestBill && (
+              <Button
+                variant="secondary"
+                icon={WalletCards}
+                onClick={() => openVoucher(latestBill.month, 'Student fee receipt')}
+              >
+                Print Receipt
+              </Button>
+            )}
+          </div>
+        </div>
+      </Card>
+
+      {/* Tabs navigation */}
+      <Tabs
+        tabs={[
+          { id: 'Overview', label: 'Overview' },
+          { id: 'Fee Structure', label: 'Fee Structure' },
+          { id: 'Fee History', label: 'Fee History & Payments' },
+          { id: 'Results', label: 'Examination Results' },
+          { id: 'Family', label: `Family (${family.length} siblings)` },
+          { id: 'History', label: 'Audit History' },
+        ]}
+        activeTab={activeTab}
+        onChange={setActiveTab}
+      />
+
+      {/* TAB 1: Overview */}
+      {activeTab === 'Overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard
+              title="This Month Payable"
+              value={formatMoney(currentMonthBill?.totalPayable || 0)}
+              caption={month}
+              icon={CircleDollarSign}
+              color="blue"
+            />
+            <StatCard
+              title="Recorded Payments"
+              value={formatMoney(currentMonthBill?.received || 0)}
+              caption={currentMonthBill?.paymentStatus || 'Pending'}
+              icon={CheckCircle2}
+              color="emerald"
+            />
+            <StatCard
+              title="Latest Exam Result"
+              value={latestResult ? `${latestResult.percentage.toFixed(1)}%` : '—'}
+              caption={latestResult ? `Grade ${latestResult.grade} · #${latestResult.position} in class` : 'No results recorded'}
+              icon={GraduationCap}
+              color="amber"
+            />
+            <StatCard
+              title="Family Dues Remaining"
+              value={formatMoney(familyTotalRemaining)}
+              caption={`${allFamilyStudents.length} students in family`}
+              icon={Users}
+              color="slate"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Fee Concession & Category</CardTitle>
+                <CardDescription>Concession breakdown applicable to this student account.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex justify-between py-2 border-b border-slate-100 text-sm">
+                  <span className="text-slate-600 font-medium">Exemption Category</span>
+                  <span className="font-bold text-slate-900">{student.exemptionStatus || 'Standard Paying'}</span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-slate-100 text-sm">
+                  <span className="text-slate-600 font-medium">Individual Concession</span>
+                  <span className="font-bold text-slate-900">{student.discountPercent ? `${student.discountPercent}%` : '0%'}</span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-slate-100 text-sm">
+                  <span className="text-slate-600 font-medium">Sibling Concession</span>
+                  <span className="font-bold text-slate-900">
+                    {isThirdSibling && siblingDiscountEnabled ? `${state.settings.siblingDiscountPercent ?? 50}% (3rd Sibling)` : 'Not applicable'}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 text-sm">
+                  <span className="text-slate-600 font-medium">Monthly Tuition Fee</span>
+                  <span className="font-black text-blue-700">{formatMoney(classTuition)}</span>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Family Members at AMS</CardTitle>
+                <CardDescription>Siblings enrolled in AMS Model School under Family ID {student.familyId || '—'}.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {family.length ? (
+                  <div className="space-y-2">
+                    {family.map((sib) => (
+                      <div
+                        key={sib.id}
+                        className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200/80 hover:bg-slate-100 transition-colors"
+                      >
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={sib.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'}
+                            alt=""
+                            className="w-10 h-10 rounded-xl bg-white p-1 border border-slate-200 object-contain"
+                          />
+                          <div>
+                            <div className="font-bold text-slate-900 text-sm">{sib.name}</div>
+                            <div className="text-xs text-slate-400">Class {sib.className} · Reg. #{sib.regNo}</div>
+                          </div>
+                        </div>
+                        {onSelectStudent && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => onSelectStudent(sib)}
+                          >
+                            View
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 italic py-4">No other siblings registered under this family.</p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Fee Structure */}
+      {activeTab === 'Fee Structure' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Fee Structure & Billing Rates</CardTitle>
+            <CardDescription>Applicable rate card, ancillary funds, and monthly calculation breakdown.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <DataTable>
+              <TableHead>
+                <TableRow>
+                  <TableHeaderCell>Fee Component</TableHeaderCell>
+                  <TableHeaderCell>Rate / Schedule</TableHeaderCell>
+                  <TableHeaderCell>Student Concession</TableHeaderCell>
+                  <TableHeaderCell className="text-right">Net Amount</TableHeaderCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                <TableRow>
+                  <TableCell className="font-bold text-slate-800">Class Monthly Tuition</TableCell>
+                  <TableCell>Standard rate for Class {student.className}</TableCell>
+                  <TableCell>
+                    {isThirdSibling && siblingDiscountEnabled
+                      ? `Sibling Concession (${state.settings.siblingDiscountPercent ?? 50}%)`
+                      : student.discountPercent
+                      ? `Concession (${student.discountPercent}%)`
+                      : 'None'}
+                  </TableCell>
+                  <TableCell className="text-right font-bold text-slate-900">
+                    {formatMoney(currentMonthBill?.tuition ? currentMonthBill.tuition - (currentMonthBill.siblingDiscount || 0) : classTuition)}
+                  </TableCell>
+                </TableRow>
+                <TableRow isZebra>
+                  <TableCell className="font-bold text-slate-800">Paper Fund</TableCell>
+                  <TableCell>Charged in: {(state.settings.paperFundMonths || []).join(', ') || 'None'}</TableCell>
+                  <TableCell>Full amount applies</TableCell>
+                  <TableCell className="text-right font-bold text-slate-900">{formatMoney(paperFund)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell className="font-bold text-slate-800">Examination Fee</TableCell>
+                  <TableCell>Charged in: {(state.settings.examFeeMonths || []).join(', ') || 'None'}</TableCell>
+                  <TableCell>Full amount applies</TableCell>
+                  <TableCell className="text-right font-bold text-slate-900">{formatMoney(examFee)}</TableCell>
+                </TableRow>
+                <TableRow isZebra>
+                  <TableCell className="font-bold text-slate-800">Other Miscellaneous Charges</TableCell>
+                  <TableCell>Per-student additional charge</TableCell>
+                  <TableCell>—</TableCell>
+                  <TableCell className="text-right font-bold text-slate-900">{formatMoney(student.other || 0)}</TableCell>
+                </TableRow>
+                <TableRow className="bg-blue-50/60 font-black">
+                  <TableCell colSpan={3} className="text-blue-900 font-extrabold">Current Month Total Payable ({month})</TableCell>
+                  <TableCell className="text-right text-[#1e3a8a] text-base font-black">
+                    {formatMoney(currentMonthBill?.totalPayable || 0)}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </DataTable>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* TAB 3: Fee History & Payments */}
+      {activeTab === 'Fee History' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle>Monthly Fee Invoices</CardTitle>
+                  <CardDescription>Historical bill generation, arrears roll-forward, and status.</CardDescription>
+                </div>
+                <Button
+                  variant="print"
+                  icon={Printer}
+                  size="sm"
+                  onClick={() => openVoucher(month, 'Student fee voucher')}
+                >
+                  Print Current Voucher
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {bills.length ? (
+                <DataTable>
+                  <TableHead>
+                    <TableRow>
+                      <TableHeaderCell>Month</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Tuition</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Arrears</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Total Payable</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Received</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Remaining</TableHeaderCell>
+                      <TableHeaderCell className="text-center">Status</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Action</TableHeaderCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {[...bills]
+                      .sort((a, b) => new Date(`${b.month} 1`) - new Date(`${a.month} 1`))
+                      .map((bill, i) => (
+                        <TableRow key={bill.id} isZebra={i % 2 === 1}>
+                          <TableCell className="font-bold text-slate-800">{bill.month}</TableCell>
+                          <TableCell className="text-right">{formatMoney(bill.tuition)}</TableCell>
+                          <TableCell className="text-right text-slate-500">{formatMoney(bill.arrears)}</TableCell>
+                          <TableCell className="text-right font-bold text-slate-900">{formatMoney(bill.totalPayable)}</TableCell>
+                          <TableCell className="text-right text-emerald-700 font-bold">{formatMoney(bill.received)}</TableCell>
+                          <TableCell className="text-right text-rose-700 font-bold">{formatMoney(bill.remaining)}</TableCell>
+                          <TableCell className="text-center">
+                            <StatusChip status={bill.paymentStatus} label={bill.paymentStatus} />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={Printer}
+                              onClick={() => openVoucher(bill.month, `Fee receipt · ${bill.month}`)}
+                            >
+                              Reprint
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                  </TableBody>
+                </DataTable>
+              ) : (
+                <EmptyState
+                  title="No bills generated"
+                  message="Bills generated for this student will appear here."
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Payment Transaction Receipts</CardTitle>
+              <CardDescription>Individual recorded fee collections for this student account.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {payments.length ? (
+                <DataTable>
+                  <TableHead>
+                    <TableRow>
+                      <TableHeaderCell>Date</TableHeaderCell>
+                      <TableHeaderCell>Month</TableHeaderCell>
+                      <TableHeaderCell className="text-right">Amount Received</TableHeaderCell>
+                      <TableHeaderCell>Receipt No.</TableHeaderCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {[...payments]
+                      .sort((a, b) => new Date(b.date) - new Date(a.date))
+                      .map((payment, i) => (
+                        <TableRow key={payment.id || i} isZebra={i % 2 === 1}>
+                          <TableCell className="font-bold text-slate-800">{toDisplayDate(payment.date)}</TableCell>
+                          <TableCell>{payment.month}</TableCell>
+                          <TableCell className="text-right font-black text-emerald-700">{formatMoney(payment.amount)}</TableCell>
+                          <TableCell className="font-mono text-xs font-bold text-slate-600">#{payment.receiptNo || '—'}</TableCell>
+                        </TableRow>
+                      ))}
+                  </TableBody>
+                </DataTable>
+              ) : (
+                <p className="text-xs text-slate-500 italic py-4">No recorded payments on file for this student.</p>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 4: Results */}
+      {activeTab === 'Results' && (
+        <div className="space-y-6">
+          {results.length ? (
+            results.map((result) => (
+              <Card key={`${result.session}-${result.term}-${result.className}`}>
+                <CardHeader className="border-b border-slate-100 pb-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <CardTitle>{result.term} Examination · Class {result.className}</CardTitle>
+                        <Badge variant="blue">Session {result.session}</Badge>
+                      </div>
+                      <CardDescription>Detailed subject marks and class ranking.</CardDescription>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={Printer}
+                      onClick={() => onPreview({
+                        type: 'results',
+                        students: [student],
+                        results: [result],
+                        term: result.term,
+                        session: result.session,
+                        title: 'Student result card',
+                        summary: `${student.name} · ${result.term} · ${result.session}`,
+                      })}
+                    >
+                      Print Result Card
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-2">
+                  <DataTable>
+                    <TableHead>
+                      <TableRow>
+                        <TableHeaderCell>Subject</TableHeaderCell>
+                        <TableHeaderCell className="text-right">Written Marks</TableHeaderCell>
+                        <TableHeaderCell className="text-right">Oral Marks</TableHeaderCell>
+                        <TableHeaderCell className="text-right">Subject Total</TableHeaderCell>
+                        <TableHeaderCell className="text-center">Status</TableHeaderCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {(result.marks || []).map((mark, i) => {
+                        const absent = Boolean(mark.absent || mark.wholeTermAbsent)
+                        const total = absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
+                        const maximum = Number(mark.maxWritten || 0) + Number(mark.maxOral || 0)
+                        return (
+                          <TableRow key={mark.subject} isZebra={i % 2 === 1}>
+                            <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
+                            <TableCell className="text-right font-medium">
+                              {absent ? 'ABS' : `${mark.written || 0} / ${mark.maxWritten}`}
+                            </TableCell>
+                            <TableCell className="text-right font-medium">
+                              {absent ? 'ABS' : `${mark.oral || 0} / ${mark.maxOral}`}
+                            </TableCell>
+                            <TableCell className="text-right font-extrabold text-slate-900">
+                              {absent ? 'ABS' : `${total} / ${maximum}`}
+                            </TableCell>
+                            <TableCell className="text-center">
+                              {absent ? (
+                                <Badge variant="danger">ABS</Badge>
+                              ) : (
+                                <Badge variant="green">Present</Badge>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </TableBody>
+                  </DataTable>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase block">Grand Total</span>
+                      <span className="text-base font-black text-slate-900">{result.total} / {result.maximum}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase block">Percentage</span>
+                      <span className="text-base font-black text-blue-700">{result.percentage.toFixed(2)}%</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase block">Grade</span>
+                      <span className="text-base font-black text-slate-900">{result.grade || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase block">Position</span>
+                      <span className="text-base font-black text-amber-600">#{result.position || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-slate-500 uppercase block">Class Average</span>
+                      <span className="text-base font-black text-slate-700">{result.classAverage ? `${result.classAverage.toFixed(2)}%` : '—'}</span>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            ))
+          ) : (
+            <EmptyState
+              title="No examination results"
+              message="No recorded examination results found for this student."
+            />
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: Family */}
+      {activeTab === 'Family' && (
+        <div className="space-y-6">
+          <Card className="p-5 md:p-6 bg-blue-50/40 border border-blue-200">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="text-lg font-black text-slate-900">Family Account: {student.fatherName || 'Family'}</h4>
+                  <Badge variant="blue" className="font-mono">#{student.familyId || '—'}</Badge>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">Combined monthly dues for all {allFamilyStudents.length} sibling(s) at AMS.</p>
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="p-3 bg-white rounded-xl border border-slate-200 shadow-xs">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Combined Dues ({month})</span>
+                  <span className="text-base font-black text-[#1e3a8a]">{formatMoney(familyTotalPayable)}</span>
+                </div>
+                <div className="p-3 bg-white rounded-xl border border-rose-200 shadow-xs">
+                  <span className="text-[10px] font-bold text-rose-600 uppercase block">Total Remaining</span>
+                  <span className="text-base font-black text-rose-700">{formatMoney(familyTotalRemaining)}</span>
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Family Siblings List</CardTitle>
+              <CardDescription>Click &ldquo;View Profile&rdquo; to jump directly to any sibling account.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {allFamilyStudents.map((sib) => {
+                  const isCurrent = sib.id === student.id
+                  return (
+                    <div
+                      key={sib.id}
+                      className={`p-4 rounded-2xl border transition-all ${
+                        isCurrent
+                          ? 'bg-blue-50/60 border-blue-300 ring-2 ring-blue-200'
+                          : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-xs'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={sib.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'}
+                            alt=""
+                            className="w-12 h-12 rounded-xl bg-slate-50 p-1 border border-slate-200 object-contain"
+                          />
+                          <div>
+                            <div className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                              {sib.name}
+                              {isCurrent && <Badge variant="blue" className="text-[10px]">Current</Badge>}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              Class {sib.className} · Roll #{sib.rollNo || '—'} · Reg. #{sib.regNo}
+                            </div>
+                          </div>
+                        </div>
+
+                        {!isCurrent && onSelectStudent && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => onSelectStudent(sib)}
+                          >
+                            View Profile
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 6: History */}
+      {activeTab === 'History' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Student Audit History</CardTitle>
+            <CardDescription>Recorded system events, status transitions, class promotions, and edits.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {studentHistory.length ? (
+              <div className="space-y-3">
+                {studentHistory.map((entry) => (
+                  <div key={entry.id} className="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span>{new Date(entry.time).toLocaleString()}</span>
+                      <span className="font-bold text-slate-700">By: {entry.user || 'System'}</span>
+                    </div>
+                    <div className="font-bold text-slate-800 text-sm">
+                      {entry.action} {entry.details ? `— ${entry.details}` : ''}
+                    </div>
+                    {entry.record && (
+                      <div className="text-xs font-mono text-slate-400">Record: {entry.record}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-center text-slate-500 text-sm italic">
+                No historical audit events logged for this student yet.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  )
 }
 
 function toDisplayDate(isoDate) {
@@ -1467,7 +2118,17 @@ function FeeRegister({
                     {summary.defaulters.map(({ student, payable, received, remaining }, i) => (
                       <TableRow key={student.id} isZebra={i % 2 === 1}>
                         <TableCell>
-                          <div className="font-bold text-slate-800">{student.name}</div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowDefaulters(false)
+                              if (onProfile) onProfile(student)
+                            }}
+                            className="font-bold text-slate-800 hover:text-blue-700 text-left cursor-pointer"
+                            title="Click to view student profile"
+                          >
+                            {student.name}
+                          </button>
                           <div className="text-xs text-slate-400">Reg. #{student.regNo}</div>
                         </TableCell>
                         <TableCell className="font-medium text-slate-700">{student.className}</TableCell>
@@ -1537,7 +2198,7 @@ function BillsPage({ students, month, setMonth, classFilter, classes, setClassFi
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange }) {
+function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
   const availableClasses = mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))
   const [selectedClass, setSelectedClass] = useState(availableClasses[0] || 'Nursery')
@@ -1813,7 +2474,18 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <CardTitle>{activeStudent.name}</CardTitle>
+                    {onProfile ? (
+                      <button
+                        type="button"
+                        onClick={() => onProfile(activeStudent)}
+                        className="text-left font-black tracking-tight text-xl text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
+                        title="Click to view student profile"
+                      >
+                        {activeStudent.name}
+                      </button>
+                    ) : (
+                      <CardTitle>{activeStudent.name}</CardTitle>
+                    )}
                     <Badge variant="neutral">Roll #{activeStudent.rollNo || '—'}</Badge>
                     <Badge variant="blue">Reg. {activeStudent.regNo}</Badge>
                   </div>

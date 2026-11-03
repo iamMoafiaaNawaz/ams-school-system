@@ -371,4 +371,113 @@ describe('student persistence', () => {
     expect(revertedStudent.classFee).toBe(1500)
     expect(adapter.canUndoPromotion()).toBe(false)
   })
+
+  it('aggregates student profile data including multi-term marks, invoices, payments, siblings and audit logs', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    // 1. Add older sibling
+    const sib1 = await adapter.saveStudent({
+      name: 'Ali Tariq',
+      regNo: '26010',
+      fatherName: 'Tariq Mehmood',
+      className: 'Nursery',
+      sex: 'Male',
+      admissionDate: '2026-03-01',
+    }, 'Owner', 'create')
+
+    // 2. Add younger sibling - should match family ID
+    const sib2 = await adapter.saveStudent({
+      name: 'Zara Tariq',
+      regNo: '26011',
+      fatherName: 'Tariq Mehmood',
+      className: 'KG',
+      sex: 'Female',
+      admissionDate: '2026-04-01',
+    }, 'Owner', 'create')
+
+    expect(sib1.familyId).toBeTruthy()
+    expect(sib2.familyId).toBe(sib1.familyId)
+
+    // 3. Save fee bill and recorded payment for Ali
+    await adapter.save('bills', {
+      id: `${sib1.id}-2026-10`,
+      studentId: sib1.id,
+      month: 'October 2026',
+      tuition: 1200,
+      arrears: 0,
+      totalPayable: 1200,
+      received: 1200,
+      remaining: 0,
+      paymentStatus: 'Paid',
+      paymentDate: '2026-10-10',
+      receiptNo: '1001',
+    })
+
+    await adapter.save('payments', {
+      id: 'pay-1',
+      studentId: sib1.id,
+      month: 'October 2026',
+      amount: 1200,
+      date: '2026-10-10',
+      receiptNo: '1001',
+    })
+
+    // 4. Save marks across terms (Midterm and Final)
+    await adapter.saveMarks([
+      {
+        id: `${sib1.id}-2026-27-Midterm-English`,
+        studentId: sib1.id,
+        className: 'Nursery',
+        session: '2026-27',
+        term: 'Midterm',
+        subject: 'English',
+        written: 90,
+        oral: 45,
+        maxWritten: 100,
+        maxOral: 50,
+        absent: false,
+      },
+      {
+        id: `${sib1.id}-2026-27-Final-English`,
+        studentId: sib1.id,
+        className: 'Nursery',
+        session: '2026-27',
+        term: 'Final',
+        subject: 'English',
+        written: 95,
+        oral: 48,
+        maxWritten: 100,
+        maxOral: 50,
+        absent: false,
+      },
+    ], 'Admin')
+
+    const state = await adapter.getState()
+
+    // Ali's bills and payments are correctly isolated
+    const aliBills = state.bills.filter((b) => String(b.studentId) === String(sib1.id))
+    expect(aliBills).toHaveLength(1)
+    expect(aliBills[0].paymentStatus).toBe('Paid')
+
+    const aliPayments = state.payments.filter((p) => String(p.studentId) === String(sib1.id))
+    expect(aliPayments).toHaveLength(1)
+    expect(aliPayments[0].amount).toBe(1200)
+
+    // Sibling queries find Zara
+    const siblings = state.students.filter((s) => s.familyId === sib1.familyId && s.id !== sib1.id)
+    expect(siblings).toHaveLength(1)
+    expect(siblings[0].name).toBe('Zara Tariq')
+
+    // Results span Midterm and Final
+    const aliMarks = state.marks.filter((m) => String(m.studentId) === String(sib1.id))
+    expect(aliMarks).toHaveLength(2)
+    const terms = aliMarks.map((m) => m.term)
+    expect(terms).toContain('Midterm')
+    expect(terms).toContain('Final')
+
+    // History contains student creation logs
+    const historyLogs = state.history.filter((h) => String(h.record || '').includes(sib1.id) || String(h.details || '').includes(sib1.regNo))
+    expect(historyLogs.length).toBeGreaterThan(0)
+  })
 })
