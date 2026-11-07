@@ -247,16 +247,17 @@ function App() {
     } catch (error) {
       flash(`Could not save: ${error.message}`, 'error')
     }
-    const saveMarks = async (marks) => {
-      try {
-        await dataAdapter.saveMarks(marks, username)
-        await refresh()
-        flash('Marks saved successfully.')
-        return true
-      } catch (error) {
-        flash(`Could not save marks: ${error.message}`, 'error')
-        return false
-      }
+  }
+
+  const saveMarks = async (marks) => {
+    try {
+      await dataAdapter.saveMarks(marks, username)
+      await refresh()
+      flash('Marks saved successfully.')
+      return true
+    } catch (error) {
+      flash(`Could not save marks: ${error.message}`, 'error')
+      return false
     }
   }
   const setReceived = async (bill, amount, date) => {
@@ -592,32 +593,73 @@ function XLSXBook(state) {
   return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
+function AuthBrandPanel({ settings }) {
+  return (
+    <div className="login-brand-panel">
+      <div className="brand-glow-circle circle-1" />
+      <div className="brand-glow-circle circle-2" />
+      <div className="login-brand-content">
+        <div className="login-logo-wrap">
+          <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
+        </div>
+        <h1>{settings.schoolName || 'AMS Model School'}</h1>
+        <p className="login-brand-tagline">Student management made simple, private, and calm.</p>
+        <div className="login-brand-points">
+          <div className="point-item">
+            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
+            <span>Your records stay private</span>
+          </div>
+          <div className="point-item">
+            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
+            <span>Works even without internet</span>
+          </div>
+          <div className="point-item">
+            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
+            <span>Easy for everyone</span>
+          </div>
+        </div>
+      </div>
+      <div className="text-[11px] text-white/70">
+        AMS Model School · Offline-ready school register
+      </div>
+    </div>
+  )
+}
+
 function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
+  const [step, setStep] = useState(1) // Step 1: Owner, Step 2: Admin
   const [ownerPassword, setOwnerPassword] = useState('')
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
+  const [showOwnerPassword, setShowOwnerPassword] = useState(false)
   const [adminPassword, setAdminPassword] = useState('')
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  const [showAdminPassword, setShowAdminPassword] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const handleSubmit = async (event) => {
-    event.preventDefault()
+  const handleNext = (e) => {
+    e.preventDefault()
     setError('')
-    if (ownerPassword.length < 4) {
-      setError('Owner password must be at least 4 characters long.')
+    if (ownerPassword.length < 6) {
+      setError('Owner password must be at least 6 characters long.')
       return
     }
     if (ownerPassword !== confirmOwnerPassword) {
-      setError('Owner passwords do not match.')
+      setError('Owner passwords do not match. Please verify.')
       return
     }
-    if (adminPassword.length < 4) {
-      setError('Admin password must be at least 4 characters long.')
+    setStep(2)
+  }
+
+  const handleFinish = async (e) => {
+    e.preventDefault()
+    setError('')
+    if (adminPassword.length < 6) {
+      setError('Admin password must be at least 6 characters long.')
       return
     }
     if (adminPassword !== confirmAdminPassword) {
-      setError('Admin passwords do not match.')
+      setError('Admin passwords do not match. Please verify.')
       return
     }
     setSaving(true)
@@ -633,103 +675,144 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   return (
     <div className="login-page">
       <div className="login-split-container">
-        <div className="login-brand-panel">
-          <div className="brand-glow-circle circle-1" />
-          <div className="brand-glow-circle circle-2" />
-          <div className="login-brand-content">
-            <div className="login-logo-wrap">
-              <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
-            </div>
-            <h1>{settings.schoolName || 'AMS Model School'}</h1>
-            <p className="login-brand-tagline">Student Management & School Office Engine</p>
-            <div className="login-brand-points">
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Web Crypto PBKDF2 Encrypted Security</span>
-              </div>
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Protected Student & Financial Records</span>
-              </div>
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Zero Server Hassle — Offline Ready</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AuthBrandPanel settings={settings} />
 
         <div className="login-form-panel">
           <div className="login-card-content">
-            <div className="login-form-header">
-              <span className="eyebrow">FIRST-TIME SECURITY SETUP</span>
-              <h2>Set school passwords</h2>
-              <p>Configure secure passwords for the Owner and Administrator accounts before entering.</p>
+            {/* Step Indicator */}
+            <div className="flex items-center gap-2 mb-1">
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
+                step === 1 ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
+              }`}>
+                Step {step} of 2: {step === 1 ? 'School Owner' : 'Administrator'}
+              </span>
+              <div className="flex-1 flex gap-1.5 h-1.5 ml-2">
+                <div className={`h-full flex-1 rounded-full transition-colors ${step >= 1 ? 'bg-blue-600' : 'bg-slate-200'}`} />
+                <div className={`h-full flex-1 rounded-full transition-colors ${step >= 2 ? 'bg-blue-600' : 'bg-slate-200'}`} />
+              </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="login-fields-form">
-              <div className="first-run-section">
-                <h4>School Owner (Full Access)</h4>
-                <label>Owner password
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={ownerPassword}
-                    onChange={(e) => { setOwnerPassword(e.target.value); setError('') }}
-                    placeholder="At least 4 characters"
-                    required
-                  />
-                </label>
-                <label>Confirm Owner password
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={confirmOwnerPassword}
-                    onChange={(e) => { setConfirmOwnerPassword(e.target.value); setError('') }}
-                    placeholder="Repeat Owner password"
-                    required
-                  />
-                </label>
-              </div>
+            <div className="login-form-header">
+              <h2>{step === 1 ? 'Create Owner Password' : 'Create Admin Password'}</h2>
+              <p>
+                {step === 1
+                  ? 'The Owner has full control over fees, settings, and staff accounts.'
+                  : 'The Administrator manages everyday tasks like students, fees, and results.'}
+              </p>
+            </div>
 
-              <div className="first-run-section">
-                <h4>School Administrator</h4>
-                <label>Admin password
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={adminPassword}
-                    onChange={(e) => { setAdminPassword(e.target.value); setError('') }}
-                    placeholder="At least 4 characters"
-                    required
-                  />
+            {step === 1 ? (
+              <form onSubmit={handleNext} className="login-fields-form">
+                <label>
+                  <span>Owner password</span>
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showOwnerPassword ? 'text' : 'password'}
+                      value={ownerPassword}
+                      onChange={(e) => { setOwnerPassword(e.target.value); setError('') }}
+                      placeholder="At least 6 characters"
+                      required
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      onClick={() => setShowOwnerPassword(!showOwnerPassword)}
+                      tabIndex={-1}
+                      aria-label={showOwnerPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showOwnerPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-slate-500 font-normal mt-0.5">
+                    Hint: Minimum 6 characters. Use letters and numbers.
+                  </span>
                 </label>
-                <label>Confirm Admin password
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={confirmAdminPassword}
-                    onChange={(e) => { setConfirmAdminPassword(e.target.value); setError('') }}
-                    placeholder="Repeat Admin password"
-                    required
-                  />
+
+                <label>
+                  <span>Confirm Owner password</span>
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showOwnerPassword ? 'text' : 'password'}
+                      value={confirmOwnerPassword}
+                      onChange={(e) => { setConfirmOwnerPassword(e.target.value); setError('') }}
+                      placeholder="Repeat Owner password"
+                      required
+                    />
+                  </div>
                 </label>
-              </div>
 
-              <div className="show-pw-toggle">
-                <button
-                  type="button"
-                  className="toggle-text-btn"
-                  onClick={() => setShowPassword(!showPassword)}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                  <span>{showPassword ? 'Hide passwords' : 'Show passwords'}</span>
-                </button>
-              </div>
+                {error && <div className="form-error" role="alert">{error}</div>}
 
-              {error && <div className="form-error" role="alert">{error}</div>}
+                <div className="pt-2">
+                  <button type="submit" className="primary-button login-submit">
+                    <span>Next: Set Admin Password</span>
+                    <ChevronRight size={18} />
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleFinish} className="login-fields-form">
+                <label>
+                  <span>Administrator password</span>
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showAdminPassword ? 'text' : 'password'}
+                      value={adminPassword}
+                      onChange={(e) => { setAdminPassword(e.target.value); setError('') }}
+                      placeholder="At least 6 characters"
+                      required
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      onClick={() => setShowAdminPassword(!showAdminPassword)}
+                      tabIndex={-1}
+                      aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-slate-500 font-normal mt-0.5">
+                    Hint: Minimum 6 characters. For daily staff login.
+                  </span>
+                </label>
 
-              <button type="submit" className="primary-button login-submit" disabled={saving}>
-                <Shield size={18} />
-                {saving ? 'Saving...' : 'Save passwords and open office'}
-              </button>
-            </form>
+                <label>
+                  <span>Confirm Administrator password</span>
+                  <div className="password-input-wrapper">
+                    <input
+                      type={showAdminPassword ? 'text' : 'password'}
+                      value={confirmAdminPassword}
+                      onChange={(e) => { setConfirmAdminPassword(e.target.value); setError('') }}
+                      placeholder="Repeat Administrator password"
+                      required
+                    />
+                  </div>
+                </label>
+
+                {error && <div className="form-error" role="alert">{error}</div>}
+
+                <div className="pt-2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="secondary-button min-h-[44px] px-4"
+                    onClick={() => { setStep(1); setError('') }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    className="primary-button login-submit flex-1"
+                    disabled={saving}
+                  >
+                    <CheckCircle2 size={18} />
+                    <span>{saving ? 'Saving...' : 'Finish & Open School'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       </div>
@@ -739,7 +822,6 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
 
 function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   const [role, setRole] = useState('Admin')
-  const [name, setName] = useState('School Administrator')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
@@ -756,12 +838,6 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     return () => clearInterval(timer)
   }, [lockout.isLocked])
 
-  const handleRoleChange = (newRole) => {
-    setRole(newRole)
-    setName(newRole === 'Owner' ? 'School Owner' : 'School Administrator')
-    setError('')
-  }
-
   const submit = async (event) => {
     event.preventDefault()
     if (lockout.isLocked) {
@@ -775,7 +851,8 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     setSubmitting(true)
     setError('')
     try {
-      await onLogin(role, name.trim() || role, password)
+      const name = role === 'Owner' ? 'School Owner' : 'School Administrator'
+      await onLogin(role, name, password)
     } catch (loginError) {
       setError(loginError.message)
       setLockout(getLockoutState())
@@ -787,38 +864,14 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   return (
     <div className="login-page">
       <div className="login-split-container">
-        <div className="login-brand-panel">
-          <div className="brand-glow-circle circle-1" />
-          <div className="brand-glow-circle circle-2" />
-          <div className="login-brand-content">
-            <div className="login-logo-wrap">
-              <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
-            </div>
-            <h1>{settings.schoolName || 'AMS Model School'}</h1>
-            <p className="login-brand-tagline">Student Management & School Office Engine</p>
-            <div className="login-brand-points">
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Instant Admissions & Family Ledger</span>
-              </div>
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Monthly Fee Register & Vouchers</span>
-              </div>
-              <div className="point-item">
-                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
-                <span>Examinations, Marks & Gazette Rankings</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AuthBrandPanel settings={settings} />
 
         <div className="login-form-panel">
           <div className="login-card-content">
             <div className="login-form-header">
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
-              <p>Sign in to your school workspace.</p>
+              <p>Choose your role and enter your password.</p>
             </div>
 
             {lockout.isLocked && (
@@ -832,36 +885,81 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
             )}
 
             <form onSubmit={submit} className="login-fields-form">
-              <label>Your role
-                <select
-                  value={role}
-                  onChange={(event) => handleRoleChange(event.target.value)}
-                  disabled={lockout.isLocked}
-                >
-                  <option value="Admin">Administrator</option>
-                  <option value="Owner">Owner</option>
-                </select>
-              </label>
+              {/* Two Big Selectable Role Cards */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-bold text-slate-700">Select your account</span>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => { setRole('Owner'); setError('') }}
+                    disabled={lockout.isLocked}
+                    className={`p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                      role === 'Owner'
+                        ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
+                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                        role === 'Owner' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        <Shield size={16} />
+                      </div>
+                      {role === 'Owner' && (
+                        <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <strong className="block text-sm font-extrabold text-slate-900">Owner</strong>
+                      <span className="text-[11px] text-slate-500 font-medium">Full settings & fees</span>
+                    </div>
+                  </button>
 
-              <label>Your name
-                <input
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  disabled={lockout.isLocked}
-                />
-              </label>
+                  <button
+                    type="button"
+                    onClick={() => { setRole('Admin'); setError('') }}
+                    disabled={lockout.isLocked}
+                    className={`p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                      role === 'Admin'
+                        ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
+                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                        role === 'Admin' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        <UserCheck size={16} />
+                      </div>
+                      {role === 'Admin' && (
+                        <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <strong className="block text-sm font-extrabold text-slate-900">Admin</strong>
+                      <span className="text-[11px] text-slate-500 font-medium">Daily school desk</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
 
-              <label>Password
+              <label>
+                <span>Password</span>
                 <div className="password-input-wrapper">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    placeholder="Enter your password"
+                    placeholder={`Enter ${role} password`}
                     disabled={lockout.isLocked}
                     onChange={(event) => {
                       setPassword(event.target.value)
                       setError('')
                     }}
+                    autoFocus
                   />
                   <button
                     type="button"
@@ -882,15 +980,10 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                 className="primary-button login-submit"
                 disabled={submitting || lockout.isLocked}
               >
-                {submitting ? 'Verifying...' : 'Open school office'}
+                <span>{submitting ? 'Verifying...' : 'Open school office'}</span>
                 <ChevronRight size={18} />
               </button>
             </form>
-
-            <div className="login-secure">
-              <Shield size={16} />
-              <span>Secure PBKDF2 authentication · Private local records</span>
-            </div>
           </div>
         </div>
       </div>
@@ -917,7 +1010,7 @@ export function Dashboard({ students, bills, expected, received, waived, setting
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
-    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row cursor-pointer" key={student.id} onClick={() => onProfile && onProfile(student)} title="Click to view student profile"><img src={student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button><span className="side-number">AMS</span></section></div>
+    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row cursor-pointer" key={student.id} onClick={() => onProfile && onProfile(student)} title="Click to view student profile"><img src={student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button><span className="side-number">AMS</span></section></div>
     <div className="waived-note"><span className="waived-dot" />{waived} students currently have No Fee status</div>
   </div>
 }
@@ -978,7 +1071,7 @@ export function StudentsPage({ students, classes, classFilter, setClassFilter, o
                   <tr key={student.id} onDoubleClick={() => onProfile(student)}>
                     <td>
                       <button className="student-name-link" onClick={() => onProfile(student)}>
-                        <img src={student.photoLink || (student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" />
+                        <img src={student.photoLink || (student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" />
                         <span>{student.name}<small>Reg. No. {student.regNo}</small></span>
                       </button>
                     </td>
@@ -3321,7 +3414,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [saving, setSaving] = useState(false)
   const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
   const classMarks = state.marks.filter((mark) =>
-    mark.className === className && mark.term === term && String(mark.session || session) === selectedSession,
+    mark.className === className && mark.term === term && String(mark.session || selectedSession) === selectedSession,
   )
   const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
   const selectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
@@ -4289,7 +4382,6 @@ export function HistoryPage({ history }) {
 
 function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = Object.keys(DEFAULT_FEE_RATES) }) {
   const [className, setClassName] = useState(classNames[0] || 'Nursery')
-  const [copyFrom, setCopyFrom] = useState('')
   const subjects = subjectsByClass[className] || []
 
   const update = (index, changes) => onChange({
@@ -4316,18 +4408,6 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
     onChange({ ...subjectsByClass, [className]: reordered.map((subject, row) => ({ ...subject, order: row + 1 })) })
   }
 
-  const copy = () => {
-    if (!copyFrom) {
-      flash('Choose a class to copy subjects from.', 'error')
-      return
-    }
-    onChange({
-      ...subjectsByClass,
-      [className]: (subjectsByClass[copyFrom] || []).map((subject, index) => ({ ...subject, order: index + 1 })),
-    })
-    flash(`Subjects copied from ${copyFrom} to ${className}.`)
-  }
-
   return (
     <Card className="mb-6">
       <CardHeader>
@@ -4337,25 +4417,14 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
             <CardDescription>Configure subject limits, oral & written components, and report card order.</CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-40">
+            <div className="w-48">
               <Select
                 aria-label="Class subject settings"
                 value={className}
-                onChange={(e) => { setClassName(e.target.value); if (copyFrom === e.target.value) setCopyFrom('') }}
+                onChange={(e) => setClassName(e.target.value)}
                 options={classNames}
               />
             </div>
-            <div className="w-44">
-              <Select
-                aria-label="Copy subjects from another class"
-                value={copyFrom}
-                onChange={(e) => setCopyFrom(e.target.value)}
-              >
-                <option value="">Copy from class...</option>
-                {classNames.filter((c) => c !== className).map((c) => <option key={c} value={c}>{c}</option>)}
-              </Select>
-            </div>
-            <Button variant="secondary" size="sm" icon={Copy} onClick={copy}>Copy</Button>
             <Button variant="primary" size="sm" icon={Plus} onClick={add}>Add Subject</Button>
           </div>
         </div>
@@ -4426,7 +4495,6 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const [draft, setDraft] = useState(fromState)
   const [section, setSection] = useState(initialSection || (role === 'Owner' ? 'School info' : 'Fees'))
   const [effectiveFromMonth, setEffectiveFromMonth] = useState(new Date().toISOString().slice(0, 7))
-  const [copyClass, setCopyClass] = useState('')
   const [sameTuition, setSameTuition] = useState('')
   const [sameFeeType, setSameFeeType] = useState('feeRates')
   const [restoreFile, setRestoreFile] = useState(null)
@@ -4806,8 +4874,8 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                     <div className="flex flex-col gap-1.5">
                       <label className="text-xs md:text-sm font-bold text-slate-700">Set same value for all classes</label>
-                      <div className="flex items-center gap-2">
-                        <div className="w-36 shrink-0">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="w-48 shrink-0">
                           <Select
                             value={sameFeeType}
                             onChange={(e) => setSameFeeType(e.target.value)}
@@ -4818,7 +4886,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             ]}
                           />
                         </div>
-                        <div className="flex-1">
+                        <div className="w-36">
                           <NumberField
                             placeholder="Amount (Rs.)"
                             value={sameTuition}
@@ -4827,6 +4895,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                         </div>
                         <Button
                           variant="secondary"
+                          className="whitespace-nowrap"
                           onClick={() => {
                             if (/^\d+$/.test(sameTuition)) {
                               update(sameFeeType, Object.fromEntries(classOrder.map((name) => [name, Number(sameTuition)])))
@@ -4834,7 +4903,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             }
                           }}
                         >
-                          Apply
+                          Apply to all
                         </Button>
                       </div>
                     </div>
@@ -4847,7 +4916,6 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                         <TableHeaderCell>Monthly Tuition</TableHeaderCell>
                         <TableHeaderCell>Paper Fund</TableHeaderCell>
                         <TableHeaderCell>Exam Fee</TableHeaderCell>
-                        <TableHeaderCell>Copy From</TableHeaderCell>
                       </TableRow>
                     </TableHead>
                     <TableBody>
@@ -4859,7 +4927,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             ['paperFundRates', 500],
                             ['examFeeRates', 0],
                           ].map(([key, fallback]) => (
-                            <TableCell key={key} className="w-36">
+                            <TableCell key={key} className="w-40">
                               <NumberField
                                 aria-label={`${name} ${key}`}
                                 value={draft[key]?.[name] ?? fallback}
@@ -4867,32 +4935,6 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                               />
                             </TableCell>
                           ))}
-                          <TableCell className="w-48">
-                            <div className="flex items-center gap-1.5">
-                              <Select
-                                value={copyClass}
-                                onChange={(e) => setCopyClass(e.target.value)}
-                              >
-                                <option value="">Select...</option>
-                                {classOrder.filter((c) => c !== name).map((c) => (
-                                  <option key={c} value={c}>{c}</option>
-                                ))}
-                              </Select>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => {
-                                  if (copyClass) {
-                                    for (const k of ['feeRates', 'paperFundRates', 'examFeeRates']) {
-                                      update(k, { ...draft[k], [name]: draft[k]?.[copyClass] ?? 0 })
-                                    }
-                                  }
-                                }}
-                              >
-                                Copy
-                              </Button>
-                            </div>
-                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -5286,6 +5328,31 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       )}
                     </div>
                   )}
+
+                  {isOwner && (
+                    <div className="p-5 bg-amber-50/60 border border-amber-300 rounded-2xl space-y-3">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle size={18} className="text-amber-700" />
+                        <h4 className="text-sm font-extrabold text-amber-900">Reset Local Data (Owner Only)</h4>
+                      </div>
+                      <p className="text-xs text-amber-800 leading-relaxed">
+                        <strong>Warning:</strong> This permanently clears all local modifications, custom students, and recorded payments, restoring the school register to clean initial demo data. This action cannot be undone.
+                      </p>
+                      <Button
+                        variant="danger"
+                        icon={RotateCcw}
+                        onClick={async () => {
+                          if (window.confirm('Are you sure you want to reset all local data? All added records will be removed and sample defaults will be reloaded.')) {
+                            await dataAdapter.resetLocalData()
+                            await refresh()
+                            flash('All local data has been reset to fresh defaults.')
+                          }
+                        }}
+                      >
+                        Reset Local Data
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </CardContent>
@@ -5585,7 +5652,7 @@ function FeeSlip({ student, bill, settings, month }) {
 }
 
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
-  const avatar = student.sex.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
+  const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const status = result ? (result.grade === 'F' ? 'Fail' : 'Pass') : 'Pending'
   return <article className="result-card-print"><div className="print-school-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><p>Student Result Card · {term} · Session {session || '—'}</p></div></div><div className="result-student"><img src={student.photoLink || avatar} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p></div></div><table><thead><tr><th>Subject</th><th>Written</th><th>Oral</th><th>Subject Total</th></tr></thead><tbody>{(result?.marks || []).map((mark) => {
     const absent = Boolean(mark.absent || mark.wholeTermAbsent)

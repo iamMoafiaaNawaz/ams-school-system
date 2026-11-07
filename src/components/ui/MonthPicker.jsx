@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
 
 const MONTH_NAMES = [
@@ -24,6 +25,8 @@ export default function MonthPicker({
 }) {
   const [isOpen, setIsOpen] = useState(false)
   const containerRef = useRef(null)
+  const popoverRef = useRef(null)
+  const [popoverPos, setPopoverPos] = useState({ top: 0, left: 0 })
 
   const today = useMemo(() => new Date(), [])
   const currentYear = today.getFullYear()
@@ -51,11 +54,46 @@ export default function MonthPicker({
     setViewYear(selectedDate.getFullYear())
   }, [selectedDate])
 
+  // Track position for fixed portal placement above all sticky bars
+  useEffect(() => {
+    if (!isOpen || !containerRef.current) return undefined
+    const updatePosition = () => {
+      if (!containerRef.current) return
+      const rect = containerRef.current.getBoundingClientRect()
+      const popoverWidth = 288
+      const popoverHeight = 240
+      let top = rect.bottom + 6
+      let left = rect.left
+
+      if (typeof window !== 'undefined') {
+        if (left + popoverWidth > window.innerWidth - 12) {
+          left = Math.max(12, window.innerWidth - popoverWidth - 12)
+        }
+        if (top + popoverHeight > window.innerHeight - 12 && rect.top > popoverHeight + 12) {
+          top = rect.top - popoverHeight - 6
+        }
+      }
+      setPopoverPos({ top, left })
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [isOpen])
+
   // Click outside listener
   useEffect(() => {
     if (!isOpen) return undefined
     const handleOutsideClick = (event) => {
-      if (containerRef.current && !containerRef.current.contains(event.target)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target) &&
+        popoverRef.current &&
+        !popoverRef.current.contains(event.target)
+      ) {
         setIsOpen(false)
       }
     }
@@ -136,11 +174,18 @@ export default function MonthPicker({
         </span>
       </button>
 
-      {isOpen && (
+      {isOpen && typeof document !== 'undefined' && createPortal(
         <div
+          ref={popoverRef}
           role="dialog"
           aria-label="Choose fee month"
-          className="absolute z-50 mt-1.5 w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-soft-lg transform opacity-100 scale-100 transition-all left-0 sm:left-auto"
+          style={{
+            position: 'fixed',
+            top: `${popoverPos.top}px`,
+            left: `${popoverPos.left}px`,
+            zIndex: 99999,
+          }}
+          className="w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-100"
         >
           {/* Popover Header: Prev Year | Year | Next Year */}
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
@@ -233,7 +278,8 @@ export default function MonthPicker({
               Close
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

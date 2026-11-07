@@ -3,10 +3,12 @@ import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, 
 import { authenticateLocalUser, updateLocalPassword } from '../lib/auth.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
+export const CURRENT_SCHEMA_VERSION = 4
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
 const environment = import.meta.env || {}
 
-const initialState = () => ({
+export const initialState = () => ({
+  _schemaVersion: CURRENT_SCHEMA_VERSION,
   students: [],
   families: [],
   bills: [],
@@ -17,6 +19,106 @@ const initialState = () => ({
   settings: structuredClone(DEFAULT_SETTINGS),
   initialized: false,
 })
+
+export function migrateAndValidateState(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return initialState()
+  }
+
+  const version = Number(raw._schemaVersion || raw.schemaVersion || 1)
+  let state = structuredClone(raw)
+
+  if (version < 2) {
+    state.students = Array.isArray(state.students) ? state.students : []
+    state.bills = Array.isArray(state.bills) ? state.bills : []
+    state.marks = Array.isArray(state.marks) ? state.marks : []
+    state.payments = Array.isArray(state.payments) ? state.payments : []
+    state.history = Array.isArray(state.history) ? state.history : []
+    state.families = Array.isArray(state.families) ? state.families : []
+    state.settings = { ...DEFAULT_SETTINGS, ...(state.settings || {}) }
+  }
+
+  if (version < 3) {
+    if (!state.settings) state.settings = structuredClone(DEFAULT_SETTINGS)
+    state.settings = {
+      ...DEFAULT_SETTINGS,
+      ...state.settings,
+      subjectsByClass: state.settings.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
+      classAcademicYears: state.settings.classAcademicYears || DEFAULT_SETTINGS.classAcademicYears || {},
+      grades: state.settings.grades || DEFAULT_SETTINGS.grades,
+      termNames: state.settings.termNames || DEFAULT_SETTINGS.termNames,
+      feeRates: { ...DEFAULT_FEE_RATES, ...(state.settings.feeRates || {}) },
+    }
+  }
+
+  if (version < 4) {
+    const defaultYear = state.settings?.sessionLabel || state.settings?.session || '2026-27'
+    state.marks = (state.marks || []).map((mark) => ({
+      ...mark,
+      session: String(mark.session || state.settings?.classAcademicYears?.[mark.className] || defaultYear),
+      className: String(mark.className || 'General'),
+      term: String(mark.term || 'Final'),
+      written: mark.written === undefined ? 0 : Number(mark.written || 0),
+      oral: mark.oral === undefined ? 0 : Number(mark.oral || 0),
+    }))
+
+    state.students = (state.students || []).map((student, idx) => ({
+      ...student,
+      id: String(student.id || student.regNo || idx + 1),
+      regNo: String(student.regNo || student.id || idx + 1),
+      name: String(student.name || `Student ${idx + 1}`),
+      sex: student.sex || 'Male',
+      className: String(student.className || 'General'),
+      status: student.status || 'Active',
+      rollNo: String(student.rollNo || idx + 1),
+      familyId: String(student.familyId || `F${String(idx + 1).padStart(4, '0')}`),
+      fatherName: String(student.fatherName || ''),
+    }))
+  }
+
+  state._schemaVersion = CURRENT_SCHEMA_VERSION
+
+  state.settings = {
+    ...DEFAULT_SETTINGS,
+    ...(state.settings || {}),
+    subjectsByClass: state.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
+    classAcademicYears: state.settings?.classAcademicYears || DEFAULT_SETTINGS.classAcademicYears || {},
+    grades: state.settings?.grades || DEFAULT_SETTINGS.grades,
+    termNames: state.settings?.termNames || DEFAULT_SETTINGS.termNames,
+    feeRates: { ...DEFAULT_FEE_RATES, ...(state.settings?.feeRates || {}) },
+  }
+
+  const defaultSession = state.settings.sessionLabel || state.settings.session || '2026-27'
+
+  state.students = (state.students || []).map((student, idx) => ({
+    id: String(student.id || student.regNo || idx + 1),
+    regNo: String(student.regNo || student.id || idx + 1),
+    name: String(student.name || `Student ${idx + 1}`),
+    sex: student.sex || 'Male',
+    fatherName: String(student.fatherName || ''),
+    familyId: String(student.familyId || ''),
+    className: String(student.className || 'Nursery'),
+    rollNo: String(student.rollNo || ''),
+    status: student.status || 'Active',
+    discountPercent: Number(student.discountPercent || 0),
+    classFee: Number(student.classFee || state.settings?.feeRates?.[student.className] || 0),
+    admissionDate: student.admissionDate || `${new Date().getFullYear()}-04-01`,
+  }))
+
+  state.marks = (state.marks || []).map((m) => ({
+    ...m,
+    session: String(m.session || state.settings.classAcademicYears?.[m.className] || defaultSession),
+    className: String(m.className || 'General'),
+    term: String(m.term || 'Final'),
+  }))
+
+  state.bills = Array.isArray(state.bills) ? state.bills : []
+  state.payments = Array.isArray(state.payments) ? state.payments : []
+  state.history = Array.isArray(state.history) ? state.history : []
+  state.families = Array.isArray(state.families) ? state.families : []
+
+  return state
+}
 
 const numeric = (value) => {
   const parsed = Number(String(value ?? '').replace(/[,%\s]/g, ''))
@@ -273,39 +375,55 @@ export class LocalAdapter {
   async initialize() {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (stored) {
-      const parsed = JSON.parse(stored)
-      this.memory = {
-        ...initialState(),
-        ...parsed,
-        settings: {
-          ...DEFAULT_SETTINGS,
-          ...parsed.settings,
-          subjectsByClass: parsed.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
-        },
+      try {
+        const parsed = JSON.parse(stored)
+        this.memory = migrateAndValidateState(parsed)
+        return this.memory
+      } catch (err) {
+        console.warn('Could not parse stored data, reloading from sample...', err)
       }
-      return this.memory
     }
+
+    // Check older keys for migration if primary key is not found
+    const legacyKeys = ['ams-school-data-v2', 'ams-school-data']
+    for (const legacyKey of legacyKeys) {
+      const legacyStored = localStorage.getItem(legacyKey)
+      if (legacyStored) {
+        try {
+          const parsed = JSON.parse(legacyStored)
+          this.memory = migrateAndValidateState(parsed)
+          await this.persist()
+          return this.memory
+        } catch {
+          // ignore corrupted legacy key
+        }
+      }
+    }
+
     this.memory = initialState()
     try {
       const response = await fetch(SAMPLE_PATH)
       if (response.ok) {
         const imported = parseWorkbook(await response.arrayBuffer())
-        this.memory = {
+        this.memory = migrateAndValidateState({
           ...this.memory,
           ...imported,
-          settings: {
-            ...DEFAULT_SETTINGS,
-            ...imported.settings,
-            subjectsByClass: imported.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
-          },
           initialized: true,
-        }
+        })
       }
     } catch (error) {
       console.warn('Sample workbook could not be loaded. You can import it from Excel Import.', error)
     }
     await this.persist()
     return this.memory
+  }
+
+  async resetLocalData() {
+    localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem('ams-school-data-v2')
+    localStorage.removeItem('ams-school-data')
+    this.memory = null
+    return this.initialize()
   }
 
   async persist() {

@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:pages": "node scripts/check-pages.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",
@@ -21,6 +22,7 @@
     "@testing-library/react": "^16.3.3",
     "autoprefixer": "^10.4.20",
     "jsdom": "^31.0.0",
+    "playwright": "^1.65.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "vitest": "^2.1.8"
