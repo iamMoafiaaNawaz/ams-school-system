@@ -38,9 +38,16 @@ export default class ErrorBoundary extends Component {
             <p className="text-sm text-slate-600 mb-6">
               An unexpected error occurred while displaying this section. Your school records remain safely saved.
             </p>
-            {this.state.error?.message && (
-              <div className="mb-6 p-3 bg-red-50 text-red-700 text-xs font-mono rounded-lg text-left overflow-x-auto max-h-28 border border-red-100">
-                {this.state.error.message}
+            {(this.state.error || import.meta.env?.DEV) && (
+              <div className="mb-6 p-4 bg-red-50 text-red-800 text-xs font-mono rounded-lg text-left overflow-x-auto max-h-56 border border-red-200">
+                <div className="font-bold text-red-900 mb-1">
+                  {this.state.error?.name || 'Error'}: {this.state.error?.message || String(this.state.error)}
+                </div>
+                {this.state.error?.stack && (
+                  <pre className="text-[11px] text-red-600 mt-2 whitespace-pre-wrap leading-tight">
+                    {this.state.error.stack}
+                  </pre>
+                )}
               </div>
             )}
             <div className="flex items-center justify-center gap-3">

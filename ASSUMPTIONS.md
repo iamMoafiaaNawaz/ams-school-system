@@ -75,3 +75,24 @@
 - **Point I (Settings Ergonomics):** The settings sidebar is widened to 288px (`w-72`) with text wrapping to prevent label clipping. Configuration fields are arranged in a 2-column grid. The footer containing "Save Settings", "Reset to Defaults", and the unsaved indicator is sticky at the bottom of the viewport.
 - **Point J (Profile Information Architecture):** Missing profile details display "Not set" in muted text with an immediate "Edit" shortcut. The hero card is complemented by 4 prominent KPI summary cards (This Month Payable, Total Arrears, Last Result %, Siblings) and 5 concise tab destinations (`Overview`, `Fees`, `Results`, `Family`, `History`).
 - **Point K (Operational Simplicity):** The primary sidebar is streamlined to 7 high-frequency school tasks (`Dashboard`, `Students`, `Fee Register`, `Bills & Print`, `Results`, `Promotion`, `Settings`). Infrequently used administration tools (`Reports`, `History`, `Excel Import`) are grouped under "More Tools". Interactive cards feature subtle elevation shadows (`shadow-sm`, `shadow-md`) and smooth 150-200ms transitions.
+
+## Four Core Repairs Architectural Decisions (Problems 1 - 4)
+
+- **Problem 1 (Results Tab Stability & Smoke Testing):**
+  - Page components in `src/App.jsx` are exported directly (`Dashboard`, `StudentsPage`, `ProfilePage`, `FeeRegister`, `BillsPage`, `ResultsPage`, `PromotionPage`, `SettingsPage`, `ReportsPage`, `HistoryPage`, `ImportPage`) so that automated smoke testing can mount each view with demo data under `MemoryRouter`.
+  - `ErrorBoundary` exposes explicit error names, error messages, and formatted stack traces when running in development mode (`import.meta.env?.DEV`), preventing silent blank views while preserving a friendly user recovery card for end users.
+- **Problem 2 (Screen Spacing & Dedicated Print Root):**
+  - `#print-root` is strictly hidden on screen via `#print-root { display: none !important; }` in `src/styles.css` and only becomes active under `@media print { #print-root { display: block !important; } }`.
+  - `.page-content` spacing is normalized to `margin: 0 auto; padding: 24px 38px 48px;` and dynamic toast expansion that added blank space (`calc(29px + 70px * var(--toast-count))`) has been removed.
+  - The on-screen print preview modal dialog is rendered inside the application root `#root` (marked `.no-print`), portaling only the printable slips/cards into `#print-root`.
+- **Problem 3 (MonthPicker & Per-Class Academic Year):**
+  - Month selection across Fee Register, Bills & Print, and Reports uses a unified `MonthPicker` popover with year stepping (‹ / ›), a 12-month calendar grid, "Current" badge for the present month, activity dots for months with billing/payments, and a 1-month lookahead guard (disabling selection past next month).
+  - All hard-coded year constants (`2025`, `2026`, `2027`) have been eradicated from application logic; initial seed dates are computed dynamically relative to `new Date()`.
+  - Academic year is tracked independently per class (`classAcademicYears` dictionary, e.g. `'Class Eight': '2026-27'`) rather than as a global school-wide session. Examination marks are keyed by `(session, className, term)` so old marks are preserved when classes advance.
+  - Promotion proceeds per class or batch (sequenced strictly from highest class downward to avoid overwriting). If a target class already has unpromoted students, the system warns the administrator (`Class Nine still has N students; promote Class Nine first`), with an explicit bypass override available only to the Owner. The terminal class promotes to `Passed Out`.
+- **Problem 4 (Session-Only Login & Inactivity Timeout):**
+  - User authentication sessions are stored in `sessionStorage` by default so they naturally terminate whenever the browser tab or window is closed.
+  - Passwords are encrypted exclusively as salted PBKDF2 hashes (100,000 iterations with SHA-256) and never stored in plain text.
+  - A "Remember me on this computer" switch is provided in Settings → Users and security (Owner only), which opts in to storing credentials in `localStorage`.
+  - An inactivity watchdog tracks keyboard, mouse, pointer, touch, and scroll events, signing out the user when idle duration exceeds the configured timeout in Settings (default 60 minutes). Sign out clears tokens from both `sessionStorage` and `localStorage`.
+

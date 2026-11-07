@@ -1,0 +1,240 @@
+import React, { useState, useRef, useEffect, useMemo } from 'react'
+import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+const SHORT_MONTH_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+]
+
+export default function MonthPicker({
+  value,
+  onChange,
+  bills = [],
+  payments = [],
+  allowNextMonth = true,
+  label,
+  className = '',
+  disabled = false,
+  id,
+}) {
+  const [isOpen, setIsOpen] = useState(false)
+  const containerRef = useRef(null)
+
+  const today = useMemo(() => new Date(), [])
+  const currentYear = today.getFullYear()
+  const currentMonthIndex = today.getMonth()
+  const currentMonthString = `${MONTH_NAMES[currentMonthIndex]} ${currentYear}`
+
+  // Parse current value or fallback to today
+  const selectedDate = useMemo(() => {
+    if (!value) return today
+    const parts = String(value).trim().split(/\s+/)
+    if (parts.length >= 2) {
+      const mIdx = MONTH_NAMES.findIndex((m) => m.toLowerCase().startsWith(parts[0].toLowerCase()))
+      const y = parseInt(parts[1], 10)
+      if (mIdx !== -1 && !Number.isNaN(y)) {
+        return new Date(y, mIdx, 1)
+      }
+    }
+    return today
+  }, [value, today])
+
+  const [viewYear, setViewYear] = useState(() => selectedDate.getFullYear())
+
+  // Keep viewYear in sync when value changes from outside
+  useEffect(() => {
+    setViewYear(selectedDate.getFullYear())
+  }, [selectedDate])
+
+  // Click outside listener
+  useEffect(() => {
+    if (!isOpen) return undefined
+    const handleOutsideClick = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setIsOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [isOpen])
+
+  // Set of months that contain activity (bills or payments)
+  const activeMonthsSet = useMemo(() => {
+    const set = new Set()
+    if (Array.isArray(bills)) {
+      bills.forEach((b) => {
+        if (b?.month) set.add(String(b.month).trim().toLowerCase())
+      })
+    } else if (bills instanceof Map) {
+      bills.forEach((b) => {
+        if (b?.month) set.add(String(b.month).trim().toLowerCase())
+      })
+    }
+    if (Array.isArray(payments)) {
+      payments.forEach((p) => {
+        if (p?.month) set.add(String(p.month).trim().toLowerCase())
+      })
+    }
+    return set
+  }, [bills, payments])
+
+  // Max allowed date: next month limit
+  const maxAllowedDate = useMemo(() => {
+    if (allowNextMonth) {
+      return new Date(currentYear, currentMonthIndex + 1, 1)
+    }
+    return new Date(currentYear, currentMonthIndex, 1)
+  }, [currentYear, currentMonthIndex, allowNextMonth])
+
+  const isMonthDisabled = (year, monthIndex) => {
+    const monthDate = new Date(year, monthIndex, 1)
+    return monthDate > maxAllowedDate
+  }
+
+  const handleSelect = (monthName) => {
+    const nextVal = `${monthName} ${viewYear}`
+    if (onChange) {
+      onChange(nextVal)
+    }
+    setIsOpen(false)
+  }
+
+  const selectedMonthName = MONTH_NAMES[selectedDate.getMonth()]
+  const selectedYearVal = selectedDate.getFullYear()
+  const displayLabel = value || currentMonthString
+
+  return (
+    <div className={`relative inline-block text-left ${className}`} ref={containerRef}>
+      {label && (
+        <label htmlFor={id} className="block text-xs font-bold text-slate-600 mb-1">
+          {label}
+        </label>
+      )}
+
+      <button
+        id={id}
+        type="button"
+        disabled={disabled}
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2 min-h-[42px] bg-white border border-slate-200/90 rounded-xl text-sm font-semibold text-slate-800 shadow-soft hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-colors"
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+      >
+        <span className="flex items-center gap-2 truncate">
+          <Calendar size={16} className="text-blue-600 flex-shrink-0" />
+          <span>{displayLabel}</span>
+          {displayLabel === currentMonthString && (
+            <span className="text-[10px] uppercase tracking-wider font-extrabold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+              Current
+            </span>
+          )}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-label="Choose fee month"
+          className="absolute z-50 mt-1.5 w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-soft-lg transform opacity-100 scale-100 transition-all left-0 sm:left-auto"
+        >
+          {/* Popover Header: Prev Year | Year | Next Year */}
+          <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
+            <button
+              type="button"
+              onClick={() => setViewYear((y) => y - 1)}
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              aria-label="Previous year"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <span className="text-sm font-extrabold text-slate-900 tracking-tight">
+              {viewYear}
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewYear((y) => y + 1)}
+              disabled={viewYear > currentYear + 1}
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"
+              aria-label="Next year"
+            >
+              <ChevronRight size={18} />
+            </button>
+          </div>
+
+          {/* 12 Months Grid */}
+          <div className="grid grid-cols-3 gap-1.5">
+            {MONTH_NAMES.map((name, idx) => {
+              const isDisabled = isMonthDisabled(viewYear, idx)
+              const isSelected = viewYear === selectedYearVal && name === selectedMonthName
+              const isCurrent = viewYear === currentYear && idx === currentMonthIndex
+              const monthKey = `${name} ${viewYear}`.toLowerCase()
+              const hasActivity = activeMonthsSet.has(monthKey)
+
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  disabled={isDisabled}
+                  onClick={() => handleSelect(name)}
+                  className={`relative flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold transition-colors ${
+                    isSelected
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : isCurrent
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                      : isDisabled
+                      ? 'text-slate-300 cursor-not-allowed bg-slate-50/50'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{SHORT_MONTH_NAMES[idx]}</span>
+
+                  <div className="flex items-center gap-1 mt-0.5 min-h-[6px]">
+                    {isCurrent && !isSelected && (
+                      <span className="text-[9px] leading-none font-semibold text-blue-600 scale-90">
+                        Now
+                      </span>
+                    )}
+                    {hasActivity && (
+                      <span
+                        title="Has bills or payments recorded"
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isSelected ? 'bg-white' : 'bg-emerald-500'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Popover Footer: Jump to Current Month */}
+          <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                setViewYear(currentYear)
+                handleSelect(MONTH_NAMES[currentMonthIndex])
+              }}
+              className="text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline"
+            >
+              Jump to Current ({SHORT_MONTH_NAMES[currentMonthIndex]} {currentYear})
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOpen(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

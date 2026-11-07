@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus } from '../lib/fees.js'
+import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, nextAcademicYear } from '../lib/fees.js'
 import { authenticateLocalUser, updateLocalPassword } from '../lib/auth.js'
 
 const STORAGE_KEY = 'ams-school-data-v3'
@@ -78,8 +78,9 @@ export function parseWorkbook(buffer) {
         student.rollNo = String(classCounters[cls])
       }
       if (!student.admissionDate) {
+        const currentYear = new Date().getFullYear()
         const prefix = String(student.regNo || '').slice(0, 2)
-        const year = /^\d{2}$/.test(prefix) ? 2000 + Number(prefix) : 2026
+        const year = /^\d{2}$/.test(prefix) ? 2000 + Number(prefix) : currentYear
         student.admissionDate = `${year}-04-01`
       }
     })
@@ -145,17 +146,22 @@ export function parseWorkbook(buffer) {
       if (remainingPayment <= 0) break
     }
   }
+  const defaultDate = new Date()
+  const defaultYear = defaultDate.getFullYear()
+  const defaultMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(defaultDate)
+  const defaultMonthKey = defaultMonth.replace(/\s+/g, '-')
+
   output.payments = output.students.flatMap((student) => {
     const payment = registerByRegNo.get(student.regNo)
     if (!payment?.received) return []
     const date = /^\d{1,2}\s+[a-z]{3,}/i.test(String(payment.date))
-      ? new Date(`${payment.date} 2026`).toISOString().slice(0, 10)
+      ? new Date(`${payment.date} ${defaultYear}`).toISOString().slice(0, 10)
       : payment.date
     return [{
-      id: `${student.id}-October-2026-imported-payment`,
+      id: `${student.id}-${defaultMonthKey}-imported-payment`,
       studentId: student.id,
       familyId: student.familyId,
-      month: 'October 2026',
+      month: defaultMonth,
       amount: payment.received,
       date,
     }]
@@ -208,9 +214,9 @@ export function parseWorkbook(buffer) {
     const totalPayable = previous.total || feeTotal
     const received = Math.min(totalPayable, previous.received || 0)
     return {
-      id: `${student.id}-October-2026`,
+      id: `${student.id}-${defaultMonthKey}`,
       studentId: student.id,
-      month: 'October 2026',
+      month: defaultMonth,
       tuition,
       siblingDiscount,
       siblingDiscountApplied,
@@ -507,19 +513,38 @@ export class LocalAdapter {
     return student
   }
 
-  async promoteClass({ fromClass, targetClass, heldIds = [], user = 'Admin' }) {
+  async promoteClass({ fromClass, targetClass, heldIds = [], user = 'Admin', overrideDestination = false }) {
     if (!this.memory) await this.initialize()
     const studentsInClass = this.memory.students.filter(
       (s) => s.className === fromClass && (s.status || 'Active') === 'Active'
     )
     if (!studentsInClass.length) throw new Error(`No active students found in ${fromClass}.`)
 
+    const isGraduating = !targetClass || targetClass === 'Passed Out'
+    const settings = this.memory.settings || DEFAULT_SETTINGS
+    const currentClassYear = settings.classAcademicYears?.[fromClass] || settings.sessionLabel || '2026-27'
+    const nextYear = nextAcademicYear(currentClassYear)
+
+    if (!isGraduating) {
+      const destinationStudents = this.memory.students.filter(
+        (s) => s.className === targetClass && (s.status || 'Active') === 'Active'
+      )
+      const destinationClassYear = settings.classAcademicYears?.[targetClass] || settings.sessionLabel || '2026-27'
+      const destPromoted = Boolean(settings.classPromotions?.[targetClass])
+
+      // If destination class still has active students from the same academic year and has not been promoted
+      if (destinationStudents.length > 0 && destinationClassYear === currentClassYear && !destPromoted) {
+        if (user !== 'Owner' && !overrideDestination) {
+          throw new Error(`${targetClass} still has ${destinationStudents.length} students; promote ${targetClass} first.`)
+        }
+      }
+    }
+
     this.memory.lastPromotionBackup = structuredClone(this.memory.students)
     try {
       localStorage.setItem('ams-last-promotion-backup', JSON.stringify(this.memory.lastPromotionBackup))
     } catch {}
 
-    const isGraduating = !targetClass || targetClass === 'Passed Out'
     const targetClassStudents = isGraduating
       ? []
       : this.memory.students.filter((s) => s.className === targetClass && (s.status || 'Active') === 'Active')
@@ -529,8 +554,9 @@ export class LocalAdapter {
     let nextRollNo = existingTargetRolls.length ? Math.max(...existingTargetRolls) + 1 : 1
 
     const promoted = []
-    const settings = this.memory.settings || DEFAULT_SETTINGS
     const today = new Date().toISOString().slice(0, 10)
+    const todayParts = today.split('-')
+    const displayDate = todayParts.length === 3 ? `${todayParts[2]}/${todayParts[1]}/${todayParts[0]}` : today
 
     for (const student of studentsInClass) {
       if (heldIds.includes(String(student.id)) || heldIds.includes(String(student.regNo))) {
@@ -541,6 +567,7 @@ export class LocalAdapter {
           ...student,
           status: 'Passed Out',
           statusDate: today,
+          academicYear: currentClassYear,
         }
         await this.save('students', updated, user)
         promoted.push(updated)
@@ -548,6 +575,7 @@ export class LocalAdapter {
         const updated = {
           ...student,
           className: targetClass,
+          academicYear: nextYear,
           rollNo: String(nextRollNo++),
           classFee: settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? student.classFee,
           paperFund: settings.paperFundRates?.[targetClass] ?? settings.paperFundRate ?? 500,
@@ -558,15 +586,36 @@ export class LocalAdapter {
       }
     }
 
+    // Update settings with new per-class academic year and promotion timestamp
+    this.memory.settings = {
+      ...settings,
+      classAcademicYears: {
+        ...(settings.classAcademicYears || {}),
+        [fromClass]: nextYear,
+      },
+      classPromotions: {
+        ...(settings.classPromotions || {}),
+        [fromClass]: {
+          promotedOn: displayDate,
+          promotedAt: today,
+          fromYear: currentClassYear,
+          toYear: nextYear,
+          count: promoted.length,
+          heldCount: heldIds.length,
+          user,
+        },
+      },
+    }
+
     this.recordHistory({
       user,
       action: 'Promoted class',
       record: 'Promotion',
-      oldValue: { fromClass, count: promoted.length },
-      newValue: { targetClass: targetClass || 'Passed Out', count: promoted.length, heldCount: heldIds.length },
+      oldValue: { fromClass, count: promoted.length, academicYear: currentClassYear },
+      newValue: { targetClass: targetClass || 'Passed Out', count: promoted.length, heldCount: heldIds.length, nextYear },
     })
     await this.persist()
-    return { promotedCount: promoted.length, targetClass: targetClass || 'Passed Out' }
+    return { promotedCount: promoted.length, targetClass: targetClass || 'Passed Out', nextYear }
   }
 
   async undoLastPromotion(user = 'Admin') {

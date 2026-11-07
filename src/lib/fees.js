@@ -42,8 +42,25 @@ export function nextRegistrationNumber(students, year = new Date().getFullYear()
   return `${yearPrefix}${String(Math.max(0, ...serials) + 1).padStart(3, '0')}`
 }
 
+export function nextAcademicYear(yearLabel) {
+  const match = String(yearLabel || '').match(/^(\d{4})-(\d{2,4})$/)
+  if (match) {
+    const start = parseInt(match[1], 10) + 1
+    const end = parseInt(match[2], 10) + 1
+    return `${start}-${String(end).slice(-2)}`
+  }
+  const single = parseInt(yearLabel, 10)
+  if (!Number.isNaN(single)) return `${single + 1}`
+  const now = new Date().getFullYear()
+  return `${now + 1}-${String(now + 2).slice(-2)}`
+}
+
 export const DEFAULT_SETTINGS = {
   classOrder: DEFAULT_CLASS_ORDER,
+  classAcademicYears: Object.fromEntries(
+    DEFAULT_CLASS_ORDER.map((name) => [name, `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`])
+  ),
+  classPromotions: {},
   subjectsByClass: createDefaultSubjectsByClass(),
   paperFundMonths: ['October', 'January', 'April'],
   paperFundRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 500])),
@@ -66,6 +83,8 @@ export const DEFAULT_SETTINGS = {
   slipsPerPage: 4,
   resultCardsPerPage: 1,
   dueDateDay: 10,
+  sessionTimeoutMinutes: 60,
+  rememberMe: false,
   showUrduSlipNote: true,
   schoolName: 'AMS Model School',
   schoolAddress: '',

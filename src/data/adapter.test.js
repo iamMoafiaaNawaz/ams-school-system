@@ -553,4 +553,100 @@ describe('student persistence', () => {
     expect(clearedBill.remaining).toBe(0)
     expect(clearedBill.paymentStatus).toBe('Paid')
   })
+
+  it('promotes classes per-class, advancing per-class academic year and graduating final class to Passed Out', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    // Add student in Class Nine and Class Ten
+    await adapter.saveStudent({ id: 's9-1', name: 'Nine Student', regNo: '26091', className: 'Nine', sex: 'Male', fatherName: 'Parent Nine', familyId: 'F901', status: 'Active' }, 'Admin', 'create')
+    await adapter.saveStudent({ id: 's10-1', name: 'Ten Student', regNo: '26101', className: 'Ten', sex: 'Male', fatherName: 'Parent Ten', familyId: 'F902', status: 'Active' }, 'Admin', 'create')
+
+    // 1. Promote Class Ten (last class) -> Passed Out
+    const res10 = await adapter.promoteClass({ fromClass: 'Ten', targetClass: 'Passed Out', user: 'Admin' })
+    expect(res10.promotedCount).toBe(1)
+    expect(res10.targetClass).toBe('Passed Out')
+
+    let state = await adapter.getState()
+    const student10 = state.students.find((s) => s.regNo === '26101')
+    expect(student10.status).toBe('Passed Out')
+
+    // Class Ten status recorded
+    expect(state.settings.classPromotions?.Ten).toBeDefined()
+    expect(state.settings.classPromotions?.Ten.count).toBe(1)
+
+    // 2. Now Class Ten is empty of active unpromoted students, promote Class Nine to Class Ten
+    const res9 = await adapter.promoteClass({ fromClass: 'Nine', targetClass: 'Ten', user: 'Admin' })
+    expect(res9.promotedCount).toBe(1)
+    expect(res9.targetClass).toBe('Ten')
+
+    state = await adapter.getState()
+    const student9 = state.students.find((s) => s.regNo === '26091')
+    expect(student9.className).toBe('Ten')
+    expect(student9.status).toBe('Active')
+    expect(state.settings.classPromotions?.Nine).toBeDefined()
+  })
+
+  it('warns admin when destination class still has unpromoted students, but allows Owner override', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    // Ensure Class Eight and Class Nine both have active students in current academic year
+    await adapter.saveStudent({ id: 's8-1', name: 'Eight Student', regNo: '26081', className: 'Eight', sex: 'Male', fatherName: 'Parent Eight', familyId: 'F903', status: 'Active' }, 'Admin', 'create')
+    await adapter.saveStudent({ id: 's9-1', name: 'Nine Student', regNo: '26091', className: 'Nine', sex: 'Male', fatherName: 'Parent Nine', familyId: 'F904', status: 'Active' }, 'Admin', 'create')
+
+    // Admin tries to promote Class Eight to Class Nine while Class Nine still has unpromoted students
+    await expect(
+      adapter.promoteClass({ fromClass: 'Eight', targetClass: 'Nine', user: 'Admin', overrideDestination: false })
+    ).rejects.toThrow(/Nine still has 1 students; promote Nine first/)
+
+    // Owner can override and proceed
+    const resOwner = await adapter.promoteClass({
+      fromClass: 'Eight',
+      targetClass: 'Nine',
+      user: 'Owner',
+      overrideDestination: true,
+    })
+    expect(resOwner.promotedCount).toBe(1)
+    expect(resOwner.targetClass).toBe('Nine')
+
+    const state = await adapter.getState()
+    const s8 = state.students.find((s) => s.regNo === '26081')
+    expect(s8.className).toBe('Nine')
+  })
+
+  it('maintains historical results under (academic year, class, term) when students promote', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    const student = { id: 's-hist-1', name: 'History Student', regNo: '26001', className: 'Nursery', sex: 'Female', fatherName: 'Parent History', familyId: 'F905', status: 'Active' }
+    await adapter.saveStudent(student, 'Admin', 'create')
+
+    // Save marks for Nursery under 2026-27 Final term
+    const nurseryMark = {
+      id: `${student.id}-2026-27-Final-English`,
+      studentId: student.id,
+      className: 'Nursery',
+      session: '2026-27',
+      term: 'Final',
+      subject: 'English',
+      written: 45,
+      oral: 40,
+      maxWritten: 50,
+      maxOral: 50,
+    }
+    await adapter.save('marks', nurseryMark, 'Admin')
+
+    // Promote student to KG
+    await adapter.promoteClass({ fromClass: 'Nursery', targetClass: 'KG', user: 'Admin' })
+
+    // Verify marks record still exists with original session, class, and term
+    const state = await adapter.getState()
+    const saved = state.marks.find((m) => m.id === nurseryMark.id)
+    expect(saved).toBeDefined()
+    expect(saved.className).toBe('Nursery')
+    expect(saved.session).toBe('2026-27')
+    expect(saved.term).toBe('Final')
+    expect(saved.written).toBe(45)
+  })
 })

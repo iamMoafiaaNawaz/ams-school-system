@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   authenticateLocalUser,
+  clearActiveSession,
   clearLockoutState,
+  getActiveSession,
   getLockoutState,
   hashPassword,
   initializeFirstRunPasswords,
+  isRememberMeEnabled,
   recordFailedAttempt,
+  setActiveSession,
+  setRememberMeEnabled,
   updateLocalPassword,
   verifyPassword,
+  SESSION_STORAGE_KEY,
 } from './auth.js'
 
 function createStorage() {
@@ -132,5 +138,87 @@ describe('authentication and PBKDF2 password hashing', () => {
 
     const loginAfterOwnerReset = await authenticateLocalUser('Admin', 'resetByOwner2026')
     expect(loginAfterOwnerReset.role).toBe('Admin')
+  })
+
+  it('stores sessions in sessionStorage by default and requires new login when browser reopens', () => {
+    const sessionStore = createStorage()
+    const localStore = createStorage()
+    vi.stubGlobal('sessionStorage', sessionStore)
+    vi.stubGlobal('localStorage', localStore)
+
+    // Initially no remember me
+    expect(isRememberMeEnabled()).toBe(false)
+
+    // Save active session
+    setActiveSession({ role: 'Admin', username: 'School Administrator' })
+
+    // Session is in sessionStorage, NOT in localStorage
+    expect(sessionStore.getItem(SESSION_STORAGE_KEY)).toBeTruthy()
+    expect(localStore.getItem(SESSION_STORAGE_KEY)).toBeNull()
+
+    const active = getActiveSession(60)
+    expect(active?.role).toBe('Admin')
+
+    // Simulate browser reopen (sessionStorage wiped, new tab)
+    sessionStore.clear()
+    expect(getActiveSession(60)).toBeNull() // Login prompted!
+  })
+
+  it('expires session after inactivity timeout', () => {
+    const sessionStore = createStorage()
+    const localStore = createStorage()
+    vi.stubGlobal('sessionStorage', sessionStore)
+    vi.stubGlobal('localStorage', localStore)
+
+    const pastTime = Date.now() - 65 * 60 * 1000 // 65 minutes ago
+    sessionStore.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ role: 'Owner', username: 'School Owner', lastActive: pastTime })
+    )
+
+    // Checking with 60-minute timeout
+    const session = getActiveSession(60)
+    expect(session).toBeNull() // Expired!
+    expect(sessionStore.getItem(SESSION_STORAGE_KEY)).toBeNull() // Cleaned up
+  })
+
+  it('clears all session storage on sign out', () => {
+    const sessionStore = createStorage()
+    const localStore = createStorage()
+    vi.stubGlobal('sessionStorage', sessionStore)
+    vi.stubGlobal('localStorage', localStore)
+
+    setRememberMeEnabled(true)
+    setActiveSession({ role: 'Owner', username: 'School Owner' })
+    expect(sessionStore.getItem(SESSION_STORAGE_KEY)).toBeTruthy()
+    expect(localStore.getItem(SESSION_STORAGE_KEY)).toBeTruthy()
+
+    // Sign out
+    clearActiveSession()
+    expect(sessionStore.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    expect(localStore.getItem(SESSION_STORAGE_KEY)).toBeNull()
+  })
+
+  it('allows Owner to enable Remember me to persist in localStorage', () => {
+    const sessionStore = createStorage()
+    const localStore = createStorage()
+    vi.stubGlobal('sessionStorage', sessionStore)
+    vi.stubGlobal('localStorage', localStore)
+
+    setRememberMeEnabled(true)
+    expect(isRememberMeEnabled()).toBe(true)
+
+    setActiveSession({ role: 'Owner', username: 'School Owner' })
+    expect(localStore.getItem(SESSION_STORAGE_KEY)).toBeTruthy()
+
+    // When browser closes (sessionStorage cleared), remember me restores session
+    sessionStore.clear()
+    const restored = getActiveSession(60)
+    expect(restored?.role).toBe('Owner')
+
+    // Disabling remember me removes localStorage session
+    setRememberMeEnabled(false)
+    expect(isRememberMeEnabled()).toBe(false)
+    expect(localStore.getItem(SESSION_STORAGE_KEY)).toBeNull()
   })
 })

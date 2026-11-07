@@ -12,13 +12,13 @@ import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapt
 import { calculateClassResults, calculateFamilyBills, calculateStudentBill, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, mergeClassOrder, nextRegistrationNumber } from './lib/fees.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
-import { getActiveSession, setActiveSession, getLocalAuth, initializeFirstRunPasswords, getLockoutState } from './lib/auth.js'
+import { getActiveSession, setActiveSession, getLocalAuth, initializeFirstRunPasswords, getLockoutState, setRememberMeEnabled } from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 import {
   Button, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter,
   PageHeader, SectionTitle, Input, Select, Switch, Checkbox, StatusChip, Badge, StatCard, Tabs,
   DataTable, TableHead, TableBody, TableRow, TableHeaderCell, TableCell,
-  Modal, Drawer, EmptyState, Skeleton, InlineMessage, ErrorBoundary,
+  Modal, Drawer, EmptyState, Skeleton, InlineMessage, MonthPicker, ErrorBoundary,
 } from './components/ui/index.js'
 
 const NAVIGATION_MAIN = [
@@ -51,7 +51,6 @@ const PAGE_DESCRIPTIONS = {
 const formatMoney = (value) => `Rs. ${Number(value || 0).toLocaleString('en-PK')}`
 const monthForDate = (date) => new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(date)
 const thisMonth = monthForDate(new Date())
-const MONTH_OPTIONS = Array.from({ length: 36 }, (_, i) => new Date(new Date().getFullYear() - 1, i, 1).toLocaleString('en', { month: 'long', year: 'numeric' }))
 const MONTH_NAMES = Array.from({ length: 12 }, (_, i) => new Date(2020, i, 1).toLocaleString('en', { month: 'long' }))
 const getQueuedWriteCount = () => {
   try { return JSON.parse(localStorage.getItem('ams-pending-writes') || '[]').length }
@@ -899,7 +898,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
+export function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
   const pending = Math.max(0, expected - received)
   const cardData = [
     { title: 'Active students', value: students.length.toLocaleString(), foot: 'Currently enrolled', icon: Users, accent: 'blue' },
@@ -923,7 +922,7 @@ function Dashboard({ students, bills, expected, received, waived, settings, onNa
   </div>
 }
 
-function StudentsPage({ students, classes, classFilter, setClassFilter, onProfile, onNavigate, onAdd }) {
+export function StudentsPage({ students, classes, classFilter, setClassFilter, onProfile, onNavigate, onAdd }) {
   const [sort, setSort] = useState('name')
   const [statusFilter, setStatusFilter] = useState('Active')
   const filteredStudents = students.filter((student) => {
@@ -1440,7 +1439,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
   )
 }
 
-function ProfilePage({
+export function ProfilePage({
   student,
   state,
   month,
@@ -2384,9 +2383,10 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
   )
 }
 
-function FeeRegister({
+export function FeeRegister({
   students,
   allStudents = students,
+  state,
   month,
   setMonth,
   classFilter,
@@ -2727,15 +2727,16 @@ function FeeRegister({
       <Card className="p-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="w-48">
-              <Select
+            <div className="w-52">
+              <MonthPicker
                 label="Billing Month"
                 value={month}
-                onChange={(e) => {
+                onChange={(nextMonth) => {
                   if (isDirty && !window.confirm('You have unsaved payments. Change month without saving?')) return
-                  setMonth(e.target.value)
+                  setMonth(nextMonth)
                 }}
-                options={[...new Set([thisMonth, ...MONTH_OPTIONS])]}
+                bills={state?.bills || bills}
+                payments={state?.payments || []}
               />
             </div>
             <div className="w-40">
@@ -3221,14 +3222,13 @@ function FeeRegister({
 
 function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, count }) {
   return (
-    <div className="grid-toolbar">
+    <div className="grid-toolbar items-end">
       <div className="filter-group">
-        <label>Month</label>
-        <select value={month} onChange={(event) => setMonth(event.target.value)}>
-          {[...new Set([thisMonth, ...MONTH_OPTIONS])].map((item) => (
-            <option key={item}>{item}</option>
-          ))}
-        </select>
+        <MonthPicker
+          label="Billing Month"
+          value={month}
+          onChange={(nextMonth) => setMonth(nextMonth)}
+        />
       </div>
       <div className="filter-group">
         <label>Class</label>
@@ -3243,7 +3243,7 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
   )
 }
 
-function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview }) {
+export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview }) {
   const eligible = students.filter((student) => !bills.get(String(student.id))?.noFee && bills.get(String(student.id))?.totalPayable > 0)
   const skipped = students.length - eligible.length
   const [selected, setSelected] = useState([])
@@ -3301,7 +3301,7 @@ function BillsPage({ students, month, setMonth, classFilter, classes, setClassFi
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
+export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
   const availableClasses = mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))
   const [selectedClass, setSelectedClass] = useState(availableClasses[0] || 'Nursery')
@@ -3310,9 +3310,12 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
     .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
   const terms = settings.termNames?.length ? settings.termNames : DEFAULT_SETTINGS.termNames
   const [term, setTerm] = useState(terms.at(-1) || 'Final')
-  const session = String(settings.sessionLabel || settings.session || settings.Session || new Date().getFullYear())
-  const sessions = [...new Set([session, ...state.marks.map((mark) => String(mark.session || '')).filter(Boolean)])]
-  const [selectedSession, setSelectedSession] = useState(session)
+  const classYear = String(settings.classAcademicYears?.[className] || settings.sessionLabel || settings.session || new Date().getFullYear())
+  const sessions = [...new Set([classYear, ...state.marks.map((mark) => String(mark.session || '')).filter(Boolean)])]
+  const [selectedSession, setSelectedSession] = useState(classYear)
+  useEffect(() => {
+    setSelectedSession(classYear)
+  }, [className, classYear])
   const [selectedStudentId, setSelectedStudentId] = useState('')
   const [studentSearch, setStudentSearch] = useState('')
   const [saving, setSaving] = useState(false)
@@ -3469,8 +3472,8 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
             <div className="w-32">
               <Select label="Term" value={term} onChange={(e) => changeTerm(e.target.value)} options={terms} />
             </div>
-            <div className="w-36">
-              <Select label="Session" value={selectedSession} onChange={(e) => changeSession(e.target.value)} options={sessions} />
+            <div className="w-40">
+              <Select label="Academic Year" value={selectedSession} onChange={(e) => changeSession(e.target.value)} options={sessions} />
             </div>
             <div className="pt-6">
               <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold">
@@ -3761,10 +3764,13 @@ function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, cla
   )
 }
 
-function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin' }) {
+export function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin' }) {
   const [fromClass, setFromClass] = useState('')
   const [held, setHeld] = useState([])
   const [isPromoting, setIsPromoting] = useState(false)
+  const [ownerOverride, setOwnerOverride] = useState(false)
+  const [selectedClasses, setSelectedClasses] = useState([])
+
   const configuredClasses = state.settings.classOrder || DEFAULT_SETTINGS.classOrder
   const classList = mergeClassOrder(configuredClasses, students.map((student) => student.className))
   const fromIndex = fromClass ? classList.indexOf(fromClass) : -1
@@ -3777,6 +3783,26 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
     ? (state.settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? '—')
     : 'None'
 
+  const fromYear = state.settings.classAcademicYears?.[fromClass] || state.settings.sessionLabel || '2026-27'
+  const destinationStudents = targetClass && !isGraduating
+    ? students.filter((s) => s.className === targetClass && (s.status || 'Active') === 'Active')
+    : []
+  const destPromoted = Boolean(state.settings.classPromotions?.[targetClass])
+  const destYear = state.settings.classAcademicYears?.[targetClass] || state.settings.sessionLabel || '2026-27'
+  const destHasUnpromoted = !isGraduating && destinationStudents.length > 0 && !destPromoted && destYear === fromYear
+
+  const promoteSingle = async (cls) => {
+    const clsIndex = classList.indexOf(cls)
+    const clsTarget = clsIndex < classList.length - 1 ? classList[clsIndex + 1] : 'Passed Out'
+    return dataAdapter.promoteClass({
+      fromClass: cls,
+      targetClass: clsTarget,
+      heldIds: cls === fromClass ? held : [],
+      user: role,
+      overrideDestination: ownerOverride,
+    })
+  }
+
   const promote = async () => {
     if (!fromClass) return
     const promoteCount = choices.length - held.length
@@ -3784,6 +3810,16 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
       flash('All students are marked as held back. Uncheck at least one student to promote.', 'error')
       return
     }
+
+    if (destHasUnpromoted && role !== 'Owner') {
+      flash(`Class ${targetClass} still has ${destinationStudents.length} students; promote Class ${targetClass} first.`, 'error')
+      return
+    }
+    if (destHasUnpromoted && role === 'Owner' && !ownerOverride) {
+      flash(`Class ${targetClass} still has unpromoted students. Check the Owner override box to proceed.`, 'error')
+      return
+    }
+
     const message = isGraduating
       ? `Promote ${promoteCount} students from ${fromClass} to Passed Out? An automatic backup is created before saving, and you can undo if needed.`
       : `Promote ${promoteCount} students from ${fromClass} to ${targetClass}? New roll numbers and tuition rates (${formatMoney(targetTuition)}) will be assigned. An automatic backup is created before saving, and you can undo if needed.`
@@ -3798,12 +3834,7 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
       link.click()
       URL.revokeObjectURL(link.href)
 
-      await dataAdapter.promoteClass({
-        fromClass,
-        targetClass,
-        heldIds: held,
-        user: role,
-      })
+      await promoteSingle(fromClass)
       await refresh()
       flash(
         isGraduating
@@ -3811,8 +3842,33 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
           : `${promoteCount} students successfully promoted to ${targetClass}.`
       )
       setHeld([])
+      setOwnerOverride(false)
     } catch (error) {
       flash(`Promotion failed: ${error.message}`, 'error')
+    } finally {
+      setIsPromoting(false)
+    }
+  }
+
+  const promoteBatch = async () => {
+    if (!selectedClasses.length) return
+    // Promote in descending order from highest class downward
+    const sorted = [...selectedClasses].sort((a, b) => classList.indexOf(b) - classList.indexOf(a))
+    if (!window.confirm(`Promote ${sorted.length} classes (${sorted.join(', ')}) from highest class downward?`)) return
+
+    try {
+      setIsPromoting(true)
+      let totalPromoted = 0
+      for (const cls of sorted) {
+        const res = await promoteSingle(cls)
+        totalPromoted += res.promotedCount || 0
+      }
+      await refresh()
+      flash(`Successfully promoted ${sorted.length} classes (${totalPromoted} students).`)
+      setSelectedClasses([])
+      setOwnerOverride(false)
+    } catch (error) {
+      flash(`Batch promotion interrupted: ${error.message}`, 'error')
     } finally {
       setIsPromoting(false)
     }
@@ -3838,8 +3894,121 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
         title="Annual Promotion"
         subtitle="Advance students to their next academic class, calculate new fee schedules, and maintain full academic history."
         breadcrumbs={[{ label: 'Dashboard' }, { label: 'Promotion' }]}
+        actions={
+          dataAdapter.canUndoPromotion() && (
+            <Button
+              variant="secondary"
+              icon={RotateCcw}
+              disabled={isPromoting}
+              onClick={handleUndo}
+            >
+              Undo Last Promotion
+            </Button>
+          )
+        }
       />
 
+      {/* Class Academic Year & Promotion Status Card */}
+      <Card>
+        <CardHeader className="border-b border-slate-100 pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle>Class Academic Status & History</CardTitle>
+              <CardDescription>
+                Academic years are tracked independently per class. Select classes to promote from highest class downward.
+              </CardDescription>
+            </div>
+            {selectedClasses.length > 0 && (
+              <Button
+                variant="danger"
+                icon={ArrowDownToLine}
+                loading={isPromoting}
+                onClick={promoteBatch}
+              >
+                Promote {selectedClasses.length} Selected Classes
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="pt-3">
+          <DataTable>
+            <TableHead>
+              <TableRow>
+                <TableHeaderCell className="w-12 text-center">
+                  <Checkbox
+                    checked={selectedClasses.length === classList.length && classList.length > 0}
+                    onChange={(checked) => setSelectedClasses(checked ? [...classList] : [])}
+                    aria-label="Select all classes"
+                  />
+                </TableHeaderCell>
+                <TableHeaderCell>Academic Class</TableHeaderCell>
+                <TableHeaderCell className="w-40">Academic Year</TableHeaderCell>
+                <TableHeaderCell className="w-64">Promotion Status</TableHeaderCell>
+                <TableHeaderCell className="w-32 text-center">Students</TableHeaderCell>
+                <TableHeaderCell className="w-32 text-right">Action</TableHeaderCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {classList.map((clsName, index) => {
+                const classYear = state.settings.classAcademicYears?.[clsName] || state.settings.sessionLabel || '2026-27'
+                const promoRecord = state.settings.classPromotions?.[clsName]
+                const count = students.filter((s) => s.className === clsName && (s.status || 'Active') === 'Active').length
+                const isSelected = selectedClasses.includes(clsName)
+                const isCurrentPreview = fromClass === clsName
+
+                return (
+                  <TableRow key={clsName} isZebra={index % 2 === 1} isSelected={isCurrentPreview}>
+                    <TableCell className="text-center">
+                      <Checkbox
+                        checked={isSelected}
+                        onChange={(checked) =>
+                          setSelectedClasses(checked ? [...selectedClasses, clsName] : selectedClasses.filter((c) => c !== clsName))
+                        }
+                        aria-label={`Select ${clsName}`}
+                      />
+                    </TableCell>
+                    <TableCell className="font-bold text-slate-800">
+                      Class {clsName}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs font-bold text-slate-700">
+                      {classYear}
+                    </TableCell>
+                    <TableCell>
+                      {promoRecord?.promotedOn ? (
+                        <Badge variant="success">
+                          Promoted on {promoRecord.promotedOn}
+                        </Badge>
+                      ) : (
+                        <span className="text-xs font-semibold text-slate-500">
+                          Academic year {classYear}, not yet promoted
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-center font-bold text-slate-700">
+                      {count}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant={isCurrentPreview ? 'primary' : 'secondary'}
+                        size="sm"
+                        onClick={() => {
+                          setFromClass(clsName)
+                          setHeld([])
+                          setOwnerOverride(false)
+                        }}
+                      >
+                        {isCurrentPreview ? 'Previewing' : 'Preview'}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </DataTable>
+        </CardContent>
+      </Card>
+
+      {/* Promotion Action & Safeguard Card */}
       <Card className="p-4 md:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4">
@@ -3850,6 +4019,7 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
                 onChange={(e) => {
                   setFromClass(e.target.value)
                   setHeld([])
+                  setOwnerOverride(false)
                 }}
               >
                 <option value="">Choose class...</option>
@@ -3875,27 +4045,49 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
           </div>
 
           <div className="flex items-center gap-2 pt-2 lg:pt-0">
-            {dataAdapter.canUndoPromotion() && (
-              <Button
-                variant="secondary"
-                icon={RotateCcw}
-                disabled={isPromoting}
-                onClick={handleUndo}
-              >
-                Undo Last Promotion
-              </Button>
-            )}
             <Button
               variant="danger"
               icon={ArrowDownToLine}
               loading={isPromoting}
-              disabled={!fromClass || !choices.length || choices.length === held.length}
+              disabled={!fromClass || !choices.length || choices.length === held.length || (destHasUnpromoted && (role !== 'Owner' || !ownerOverride))}
               onClick={promote}
             >
               Confirm Promotion
             </Button>
           </div>
         </div>
+
+        {/* Warning Safeguard: Destination Class Unpromoted */}
+        {destHasUnpromoted && (
+          <div className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-sm">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="text-amber-600 flex-shrink-0 mt-0.5" size={20} />
+              <div className="space-y-1.5 flex-1">
+                <strong className="block text-amber-950 font-bold">
+                  Class {targetClass} still has {destinationStudents.length} students; promote Class {targetClass} first.
+                </strong>
+                <p className="text-xs text-amber-800">
+                  To prevent merging new students into an unpromoted class, promote the higher class ({targetClass}) first.
+                </p>
+                {role === 'Owner' ? (
+                  <label className="flex items-center gap-2 pt-1 font-bold text-xs text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ownerOverride}
+                      onChange={(e) => setOwnerOverride(e.target.checked)}
+                      className="rounded border-amber-400 text-blue-600 focus:ring-amber-500"
+                    />
+                    I understand, override and promote anyway as School Owner
+                  </label>
+                ) : (
+                  <p className="text-xs font-bold text-amber-700">
+                    Administrator cannot bypass this safeguard. Only the School Owner can override.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {fromClass && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-4 border-t border-slate-100">
@@ -4003,7 +4195,7 @@ function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin'
   )
 }
 
-function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) {
+export function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) {
   const defaulters = students.filter((student) => (bills.get(String(student.id))?.remaining || 0) > 0)
   const collected = students.reduce((sum, student) => sum + Number(bills.get(String(student.id))?.received || 0), 0)
   const monthPayments = payments.filter((payment) => payment.month === month)
@@ -4036,7 +4228,7 @@ function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) 
           <article className="stat-card"><span className="stat-label">Payments received</span><strong>{formatMoney(collected)}</strong><small>{month}</small></article>
         </div>
         <section className="panel grid-panel">
-          <div className="panel-heading"><div><h3>Daily collection · {month}</h3><p>Recorded payments grouped by payment date.</p></div><label className="report-month">Report month<select aria-label="Report month" value={month} onChange={(event) => setMonth(event.target.value)}>{[...new Set([thisMonth, ...MONTH_OPTIONS])].map((item) => <option key={item}>{item}</option>)}</select></label></div>
+          <div className="panel-heading"><div><h3>Daily collection · {month}</h3><p>Recorded payments grouped by payment date.</p></div><MonthPicker label="Report month" value={month} onChange={(nextMonth) => setMonth(nextMonth)} payments={payments} /></div>
           {dailyCollections.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Transactions</th><th>Collected</th></tr></thead><tbody>{dailyCollections.map(([date, amount]) => <tr key={date}><td>{date === 'Date not recorded' ? date : new Date(`${date}T00:00:00`).toLocaleDateString()}</td><td>{monthPayments.filter((payment) => String(payment.date || '').slice(0, 10) === date).length}</td><td>{formatMoney(amount)}</td></tr>)}</tbody></table></div> : <p className="muted">No payments have been recorded for {month}.</p>}
         </section>
         <section className="panel grid-panel">
@@ -4052,7 +4244,7 @@ function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) 
   )
 }
 
-function HistoryPage({ history }) {
+export function HistoryPage({ history }) {
   const [userFilter, setUserFilter] = useState('')
   const [actionFilter, setActionFilter] = useState('')
   const [fromDate, setFromDate] = useState('')
@@ -4228,7 +4420,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
   )
 }
 
-function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSection }) {
+export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSection }) {
   const fromState = () => ({ ...structuredClone(DEFAULT_SETTINGS), ...state.settings })
   const [saved, setSaved] = useState(fromState)
   const [draft, setDraft] = useState(fromState)
@@ -5014,6 +5206,42 @@ function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSecti
                       </div>
                     ))}
                   </div>
+
+                  {role === 'Owner' && (
+                    <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div className="space-y-0.5">
+                          <span className="text-sm font-bold text-slate-800 block">Remember me on this computer</span>
+                          <span className="text-xs text-slate-500 block">
+                            Keep sign-in session in browser localStorage. OFF by default (asks for login whenever browser is reopened).
+                          </span>
+                        </div>
+                        <Switch
+                          checked={Boolean(draft.rememberMe)}
+                          onChange={(checked) => {
+                            update('rememberMe', checked)
+                            setRememberMeEnabled(checked)
+                          }}
+                        />
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-200/60 max-w-xs">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Inactivity Timeout (minutes)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          className="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800"
+                          value={draft.sessionTimeoutMinutes ?? 60}
+                          onChange={(e) => update('sessionTimeoutMinutes', Math.max(5, Number(e.target.value.replace(/\D/g, '')) || 60))}
+                        />
+                        <span className="text-[11px] text-slate-400 mt-1 block">
+                          Signs out automatically after this many minutes of user inactivity (default: 60).
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -5096,7 +5324,7 @@ function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSecti
   )
 }
 
-function ImportPage({ imported, errors, onFile, onImport, onFixFamilies }) {
+export function ImportPage({ imported, errors, onFile, onImport, onFixFamilies }) {
   return <section className="panel import-panel"><div className="import-illustration"><div><Upload size={28} /></div></div><h2>Bring your Excel register along</h2><p>Choose the school workbook. We’ll check it first so you can fix any mistakes before the import.</p><label className="upload-zone"><Upload size={20} /><span><strong>Choose an Excel workbook</strong><small>.xlsx or .xls format · Your original file stays unchanged</small></span><input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} /></label>{imported && <div className="import-preview"><div className="preview-toolbar"><strong>Preview: {imported.students.length} students found</strong><span className={errors.length ? 'error-indicator' : 'success-indicator'}>{errors.length ? `${errors.length} item${errors.length === 1 ? '' : 's'} need attention` : 'Ready to import'}</span></div>{errors.length > 0 && <div className="import-errors">{errors.map((error, index) => <p key={index}><strong>Row {error.row}:</strong> {error.message}</p>)}</div>}{errors.some((error) => error.message === 'Family ID is missing.') && <button className="secondary-button" onClick={onFixFamilies}>Assign missing family IDs from father names</button>}<div className="table-wrap"><table className="data-table"><thead><tr><th>Name</th><th>Father name</th><th>Family ID</th><th>Class</th><th>Reg. No.</th><th>Status</th></tr></thead><tbody>{imported.students.slice(0, 10).map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.fatherName}</td><td>{student.familyId || <span className="amount-red">Missing</span>}</td><td>{student.className}</td><td>{student.regNo}</td><td>{student.status}</td></tr>)}</tbody></table></div><button className="primary-button import-submit" disabled={errors.length > 0 || !imported.students.length} onClick={onImport}><CheckCircle2 size={17} />Import {imported.students.length} students</button></div>}<a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>Try the sample workbook first <ChevronRight size={14} /></a></section>
 }
 
@@ -5281,8 +5509,74 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
     </div>
   )
 
-  const printRoot = typeof document !== 'undefined' ? (document.getElementById('print-root') || document.body) : null
-  return printRoot ? createPortal(content, printRoot) : content
+  const printRoot = typeof document !== 'undefined' ? document.getElementById('print-root') : null
+  return (
+    <>
+      <div className="no-print">
+        {content}
+      </div>
+      {printRoot && createPortal(
+        <div
+          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`}
+          data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}
+        >
+          {preview.type === 'vouchers' ? (
+            slips.map(({ student, bill }) => (
+              <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} />
+            ))
+          ) : preview.type === 'results' ? (
+            students.map((student) => (
+              <ResultCard
+                key={student.id}
+                student={student}
+                result={preview.results?.find((item) => item.id === student.id)}
+                term={preview.term || preview.title}
+                session={preview.session}
+                settings={state.settings}
+              />
+            ))
+          ) : preview.type === 'gazette' ? (
+            <ResultGazette
+              results={preview.results || []}
+              term={preview.term || preview.title}
+              session={preview.session}
+              settings={state.settings}
+            />
+          ) : preview.type === 'fee-register' ? (
+            <FeeRegisterPrint preview={preview} state={state} />
+          ) : (
+            <div className="print-report">
+              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
+              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
+              <h2>{preview.title}</h2>
+              <p>{preview.summary}</p>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Class</th>
+                    <th>Reg. No.</th>
+                    <th>Amount due</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {students.map((student) => (
+                    <tr key={student.id}>
+                      <td>{student.name}</td>
+                      <td>{student.className}</td>
+                      <td>{student.regNo}</td>
+                      <td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>,
+        printRoot
+      )}
+    </>
+  )
 }
 
 function FeeSlip({ student, bill, settings, month }) {

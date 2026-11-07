@@ -248,24 +248,100 @@ export async function updateLocalPassword({ actorRole, targetRole, currentPasswo
   return true
 }
 
-export function getActiveSession() {
-  const storage = getStorage()
-  if (!storage) return null
+export const REMEMBER_ME_KEY = 'ams-remember-me'
+export const DEFAULT_TIMEOUT_MINUTES = 60
+
+function getSessionStorage() {
+  if (typeof globalThis !== 'undefined' && globalThis.sessionStorage) {
+    return globalThis.sessionStorage
+  }
+  return null
+}
+
+function getLocalStorage() {
+  if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+    return globalThis.localStorage
+  }
+  return null
+}
+
+export function isRememberMeEnabled() {
+  const local = getLocalStorage()
+  return local ? local.getItem(REMEMBER_ME_KEY) === 'true' : false
+}
+
+export function setRememberMeEnabled(enabled) {
+  const local = getLocalStorage()
+  if (!local) return
+  if (enabled) {
+    local.setItem(REMEMBER_ME_KEY, 'true')
+  } else {
+    local.removeItem(REMEMBER_ME_KEY)
+    local.removeItem(SESSION_STORAGE_KEY)
+  }
+}
+
+export function getActiveSession(timeoutMinutes = DEFAULT_TIMEOUT_MINUTES) {
+  const sessionStore = getSessionStorage()
+  const localStore = getLocalStorage()
+  const rememberMe = isRememberMeEnabled()
+
+  let raw = sessionStore?.getItem(SESSION_STORAGE_KEY)
+  if (!raw && rememberMe && localStore) {
+    raw = localStore.getItem(SESSION_STORAGE_KEY)
+  }
+  if (!raw) return null
+
   try {
-    const raw = storage.getItem(SESSION_STORAGE_KEY)
-    if (!raw) return null
-    return JSON.parse(raw)
+    const session = JSON.parse(raw)
+    const now = Date.now()
+    const lastActive = Number(session.lastActive || session.loginTime || 0)
+    const timeoutMs = (timeoutMinutes || DEFAULT_TIMEOUT_MINUTES) * 60 * 1000
+
+    if (lastActive && now - lastActive > timeoutMs) {
+      clearActiveSession()
+      return null
+    }
+
+    session.lastActive = now
+    sessionStore?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+    if (rememberMe && localStore) {
+      localStore.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+    }
+    return session
   } catch {
+    clearActiveSession()
     return null
   }
 }
 
 export function setActiveSession(session) {
-  const storage = getStorage()
-  if (!storage) return
+  const sessionStore = getSessionStorage()
+  const localStore = getLocalStorage()
+  const rememberMe = isRememberMeEnabled()
+
   if (!session) {
-    storage.removeItem(SESSION_STORAGE_KEY)
-  } else {
-    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+    clearActiveSession()
+    return
   }
+
+  const enriched = {
+    ...session,
+    loginTime: session.loginTime || Date.now(),
+    lastActive: Date.now(),
+  }
+
+  sessionStore?.setItem(SESSION_STORAGE_KEY, JSON.stringify(enriched))
+  if (rememberMe && localStore) {
+    localStore.setItem(SESSION_STORAGE_KEY, JSON.stringify(enriched))
+  } else {
+    localStore?.removeItem(SESSION_STORAGE_KEY)
+  }
+}
+
+export function clearActiveSession() {
+  const sessionStore = getSessionStorage()
+  const localStore = getLocalStorage()
+  sessionStore?.removeItem(SESSION_STORAGE_KEY)
+  localStore?.removeItem(SESSION_STORAGE_KEY)
 }
