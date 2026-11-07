@@ -16,12 +16,12 @@ export default function PageHeader({
           </span>
         )}
         {title && (
-          <h1 className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight m-0">
+          <h1 className="text-[30px] font-extrabold text-slate-900 tracking-tight leading-tight m-0">
             {title}
           </h1>
         )}
         {subtitle && (
-          <p className="text-xs md:text-sm text-slate-600 m-0 leading-relaxed max-w-2xl">
+          <p className="text-[16px] text-slate-600 m-0 leading-relaxed max-w-2xl">
             {subtitle}
           </p>
         )}

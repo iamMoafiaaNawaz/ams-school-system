@@ -21,9 +21,11 @@ function Toast({ toast, onClose }) {
 }
 
 export default function ToastViewport({ toasts, onClose }) {
+  // Requirement E: Global top-right error toasts removed entirely. Errors appear inline where the user is working.
+  const filteredToasts = toasts.filter((toast) => toast.type !== 'error')
   return (
     <div className="toast-viewport" aria-live="polite" aria-relevant="additions">
-      {toasts.map((toast) => <Toast key={toast.id} toast={toast} onClose={onClose} />)}
+      {filteredToasts.map((toast) => <Toast key={toast.id} toast={toast} onClose={onClose} />)}
     </div>
   )
 }

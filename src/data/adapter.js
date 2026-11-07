@@ -68,6 +68,21 @@ export function parseWorkbook(buffer) {
     output.students = rows
       .filter((row) => row.Name || row['Reg. No.'])
       .map(normalizeStudent)
+
+    // Fill sensible defaults for seed records lacking roll numbers or admission dates
+    const classCounters = {}
+    output.students.forEach((student) => {
+      const cls = student.className || 'General'
+      classCounters[cls] = (classCounters[cls] || 0) + 1
+      if (!student.rollNo) {
+        student.rollNo = String(classCounters[cls])
+      }
+      if (!student.admissionDate) {
+        const prefix = String(student.regNo || '').slice(0, 2)
+        const year = /^\d{2}$/.test(prefix) ? 2000 + Number(prefix) : 2026
+        student.admissionDate = `${year}-04-01`
+      }
+    })
     const regIds = new Set()
     const duplicateIds = new Set()
     output.students.forEach((student) => {
@@ -259,7 +274,7 @@ export class LocalAdapter {
         settings: {
           ...DEFAULT_SETTINGS,
           ...parsed.settings,
-          subjectsByClass: parsed.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass,
+          subjectsByClass: parsed.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
         },
       }
       return this.memory
@@ -272,7 +287,11 @@ export class LocalAdapter {
         this.memory = {
           ...this.memory,
           ...imported,
-          settings: { ...DEFAULT_SETTINGS, ...imported.settings },
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...imported.settings,
+            subjectsByClass: imported.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
+          },
           initialized: true,
         }
       }
@@ -589,6 +608,56 @@ export class LocalAdapter {
     }
   }
 
+  async readmitStudent({ studentId, readmissionDate, className, clearArrears = false, user = 'Admin', role = 'Admin' }) {
+    if (!this.memory) await this.initialize()
+    const student = this.memory.students.find((s) => String(s.id) === String(studentId))
+    if (!student) throw new Error('Student not found.')
+
+    const previousStatus = student.status || 'Active'
+    const previousClass = student.className
+    const targetClass = className || previousClass
+
+    // Assign next sequential roll number in the target class
+    const nextRoll = this.memory.students
+      .filter((s) => s.className === targetClass && String(s.id) !== String(studentId) && (s.status || 'Active') === 'Active')
+      .reduce((max, s) => Math.max(max, Number(s.rollNo) || 0), 0) + 1
+
+    const classFee = Number(this.memory.settings.feeRates?.[targetClass] ?? DEFAULT_FEE_RATES[targetClass] ?? student.classFee ?? 0)
+
+    const updatedStudent = {
+      ...student,
+      status: 'Active',
+      className: targetClass,
+      rollNo: String(nextRoll),
+      classFee,
+      lastReadmissionDate: readmissionDate || new Date().toISOString().slice(0, 10),
+    }
+
+    if (clearArrears && role === 'Owner') {
+      for (const bill of this.memory.bills) {
+        if (String(bill.studentId) === String(studentId) && Number(bill.remaining || 0) > 0) {
+          bill.remaining = 0
+          bill.paymentStatus = 'Paid'
+          bill.clearedByOwner = true
+        }
+      }
+    }
+
+    await this.save('students', updatedStudent, user)
+
+    this.recordHistory({
+      user,
+      action: 'Student Re-admitted',
+      record: `students/${student.id}`,
+      details: `Re-admitted to Class ${targetClass} on ${readmissionDate}. Old arrears: ${clearArrears ? 'Cleared' : 'Kept'}. Previous status: ${previousStatus}.`,
+      oldValue: { status: previousStatus, className: previousClass, rollNo: student.rollNo },
+      newValue: { status: 'Active', className: targetClass, rollNo: String(nextRoll) },
+    })
+
+    await this.persist()
+    return updatedStudent
+  }
+
   recordHistory(entry) {
     this.memory.history.push({ id: crypto.randomUUID(), time: new Date().toISOString(), ...entry })
   }
@@ -761,6 +830,15 @@ export class SheetsAdapter extends LocalAdapter {
       return super.setStudentStatus(id, status, reason, user, role)
     }
     return this.request('setStatus', { studentId: id, status, reason }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async readmitStudent(payload) {
+    if (!navigator.onLine) {
+      const updated = await super.readmitStudent(payload)
+      this.enqueue('readmitStudent', payload)
+      return updated
+    }
+    return this.request('readmitStudent', payload, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async removeStudent(id, user = 'Owner', role = 'Owner') {

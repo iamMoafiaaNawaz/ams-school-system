@@ -27,7 +27,7 @@ export default function StatusChip({ status = 'neutral', label, className = '' }
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${variantClasses} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[13px] font-medium border ${variantClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
       {displayLabel}
@@ -46,7 +46,7 @@ export function Badge({ children, variant = 'neutral', className = '' }) {
 
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${
         variants[variant] || variants.neutral
       } ${className}`}
     >

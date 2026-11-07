@@ -480,4 +480,77 @@ describe('student persistence', () => {
     const historyLogs = state.history.filter((h) => String(h.record || '').includes(sib1.id) || String(h.details || '').includes(sib1.regNo))
     expect(historyLogs.length).toBeGreaterThan(0)
   })
+
+  it('re-admits a left student preserving Reg. No. and Family ID while assigning a new roll number and logging history', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+
+    // 1. Create student and mark as Left School
+    const student = await adapter.saveStudent({
+      name: 'Usman Ghani',
+      regNo: '26090',
+      fatherName: 'Ghani Ur Rehman',
+      className: 'KG',
+      sex: 'Male',
+      rollNo: '5',
+      admissionDate: '2026-01-10',
+    }, 'Owner', 'create')
+
+    // Add bill with remaining balance
+    await adapter.save('bills', {
+      id: `${student.id}-2026-02`,
+      studentId: student.id,
+      month: 'February 2026',
+      totalPayable: 1200,
+      received: 0,
+      remaining: 1200,
+      paymentStatus: 'Unpaid',
+    })
+
+    await adapter.setStudentStatus(student.id, 'Left School', 'Family relocated', 'Admin', 'Admin')
+    let state = await adapter.getState()
+    const leftStudent = state.students.find((s) => s.id === student.id)
+    expect(leftStudent.status).toBe('Left School')
+
+    // 2. Re-admit student into Class One, keeping old arrears
+    const readmitted = await adapter.readmitStudent({
+      studentId: student.id,
+      readmissionDate: '2026-09-01',
+      className: 'One',
+      clearArrears: false,
+      user: 'Admin',
+      role: 'Admin',
+    })
+
+    expect(readmitted.status).toBe('Active')
+    expect(readmitted.regNo).toBe('26090')
+    expect(readmitted.familyId).toBe(student.familyId)
+    expect(readmitted.className).toBe('One')
+    expect(readmitted.rollNo).toBe('1') // Next in Class One
+
+    state = await adapter.getState()
+    const bill = state.bills.find((b) => b.studentId === student.id)
+    expect(bill.remaining).toBe(1200) // Arrears kept
+
+    const readmitHistory = state.history.find((h) => h.action === 'Student Re-admitted' && h.record.includes(student.id))
+    expect(readmitHistory).toBeTruthy()
+    expect(readmitHistory.details).toContain('Re-admitted to Class One')
+    expect(readmitHistory.details).toContain('Kept')
+
+    // 3. Mark Left and Re-admit with Owner clearing old arrears
+    await adapter.setStudentStatus(student.id, 'Left School', 'Temporary leave', 'Admin', 'Admin')
+    await adapter.readmitStudent({
+      studentId: student.id,
+      readmissionDate: '2026-11-01',
+      className: 'One',
+      clearArrears: true,
+      user: 'Owner',
+      role: 'Owner',
+    })
+
+    state = await adapter.getState()
+    const clearedBill = state.bills.find((b) => b.studentId === student.id)
+    expect(clearedBill.remaining).toBe(0)
+    expect(clearedBill.paymentStatus).toBe('Paid')
+  })
 })

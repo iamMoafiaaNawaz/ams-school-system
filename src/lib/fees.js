@@ -44,6 +44,7 @@ export function nextRegistrationNumber(students, year = new Date().getFullYear()
 
 export const DEFAULT_SETTINGS = {
   classOrder: DEFAULT_CLASS_ORDER,
+  subjectsByClass: createDefaultSubjectsByClass(),
   paperFundMonths: ['October', 'January', 'April'],
   paperFundRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 500])),
   paperFundRate: 500,

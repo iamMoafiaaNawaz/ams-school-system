@@ -16,7 +16,7 @@ export default function DataTable({
 
 export function TableHead({ children, className = '', ...props }) {
   return (
-    <thead className={`bg-slate-50 border-b border-slate-200 text-slate-700 text-xs uppercase tracking-wider font-extrabold sticky top-0 z-10 ${className}`} {...props}>
+    <thead className={`bg-slate-50 border-b border-slate-200 text-slate-700 text-[14px] uppercase tracking-wider font-semibold sticky top-0 z-10 ${className}`} {...props}>
       {children}
     </thead>
   )
@@ -45,7 +45,7 @@ export function TableRow({ children, isZebra = false, isSelected = false, classN
 
 export function TableHeaderCell({ children, className = '', ...props }) {
   return (
-    <th className={`h-11 px-3 md:px-4 py-2 text-xs font-extrabold text-slate-600 whitespace-nowrap select-none ${className}`} {...props}>
+    <th className={`h-11 px-3 md:px-4 py-2 text-[14px] font-semibold text-slate-600 whitespace-nowrap select-none ${className}`} {...props}>
       {children}
     </th>
   )
@@ -53,7 +53,7 @@ export function TableHeaderCell({ children, className = '', ...props }) {
 
 export function TableCell({ children, className = '', ...props }) {
   return (
-    <td className={`min-h-[50px] px-3 md:px-4 py-3 text-slate-700 whitespace-nowrap text-xs md:text-sm ${className}`} {...props}>
+    <td className={`min-h-[50px] px-3 md:px-4 py-3 text-slate-800 whitespace-nowrap text-[16px] leading-normal ${className}`} {...props}>
       {children}
     </td>
   )
