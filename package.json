@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:e2e": "node scripts/test-e2e.mjs",
     "check:pages": "node scripts/check-pages.mjs"
   },
   "dependencies": {

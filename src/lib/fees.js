@@ -156,7 +156,7 @@ export function calculateStudentBill(student, options = {}) {
     ? money(ratesForMonth.examFeeRates?.[className] ?? settings.examFeeRates?.[className] ?? student.examFee ?? settings.examFeeRate)
     : 0
   const other = money(student.other)
-  const arrears = money(previousRemaining)
+  const arrears = money(previousRemaining ?? student.previousRemaining)
   const net = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other + arrears
 
   return {
@@ -201,11 +201,15 @@ export function calculateFamilyBills(students, options = {}) {
       .localeCompare(String(b.regNo || b.reg_no || b.id || ''), undefined, { numeric: true }))
     siblings.forEach((student, index) => {
       const id = String(student.regNo || student.reg_no || student.id || student.studentId || '')
-      bills.set(id, calculateStudentBill(student, {
+      const bill = calculateStudentBill(student, {
         ...options,
-        previousRemaining: previousRemainingByStudent[id] ?? student.previousRemaining ?? options.previousRemaining ?? 0,
+        previousRemaining: previousRemainingByStudent[student.id] ?? previousRemainingByStudent[student.regNo] ?? previousRemainingByStudent[id] ?? student.previousRemaining ?? options.previousRemaining ?? 0,
         siblingIndex: index,
-      }))
+      })
+      if (student.id) bills.set(String(student.id), bill)
+      if (student.regNo) bills.set(String(student.regNo), bill)
+      if (student.reg_no) bills.set(String(student.reg_no), bill)
+      bills.set(id, bill)
     })
   }
   return bills

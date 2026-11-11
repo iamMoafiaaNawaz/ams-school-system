@@ -479,7 +479,7 @@ export class LocalAdapter {
     const matchingStudent = this.memory.students.find((item) =>
       String(item.fatherName || '').trim().toLocaleLowerCase() === normalizedFather,
     )
-    let familyId = matchingFamily?.familyId || matchingStudent?.familyId
+    let familyId = student.familyId || matchingFamily?.familyId || matchingStudent?.familyId
     if (!familyId) {
       const nextNumber = [...this.memory.students, ...this.memory.families].reduce((largest, item) =>
         Math.max(largest, Number(String(item.familyId || item.id || '').replace(/\D/g, '')) || 0), 0,
@@ -775,9 +775,13 @@ export class LocalAdapter {
     }
   }
 
-  async readmitStudent({ studentId, readmissionDate, className, clearArrears = false, user = 'Admin', role = 'Admin' }) {
+  async readmitStudent(studentIdOrPayload, options = {}) {
     if (!this.memory) await this.initialize()
-    const student = this.memory.students.find((s) => String(s.id) === String(studentId))
+    const payload = typeof studentIdOrPayload === 'object' && studentIdOrPayload !== null
+      ? studentIdOrPayload
+      : { studentId: studentIdOrPayload, ...options }
+    const { studentId, readmissionDate, className, clearArrears = false, user = 'Admin', role = 'Admin' } = payload
+    const student = this.memory.students.find((s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId))
     if (!student) throw new Error('Student not found.')
 
     const previousStatus = student.status || 'Active'

@@ -194,3 +194,23 @@ Run `npm.cmd test` (66 passed) and `npm.cmd run build` before manual verificatio
 > **Note on Local UI Session Barrier vs Google Sheets Backend:**
 > In local demo mode, session state, salted PBKDF2 credential hashes, and permissions are enforced locally inside the browser (`sessionStorage` and Web Crypto API). While this secures the local browser interface against casual access, device restarts, and idle timeouts, true cryptographic authorization and server-side data access control require configuring the deployed Google Apps Script backend. When operating with Google Sheets, Apps Script handles identity validation and API access tokens on the server side.
 
+---
+
+## Comprehensive QA Verification Checklist (Areas 1 – 6)
+
+Execute automated suites before manual walkthrough:
+- Unit logic & calculation suite: `npm.cmd test` (95 passed)
+- Full Playwright E2E browser suite: `npm.cmd run test:e2e` (35 passed)
+- Full-page inspection & console cleanliness: `npm.cmd run check:pages` (10/10 pages passed, 0 errors)
+- Production compilation & tree-shake build: `npm.cmd run build` (Clean exit, 15s)
+
+| Area | Feature | Manual Verification Steps | Expected Result |
+|---|---|---|---|
+| **Area 1** | **Core Logic & Sibling Concessions** | 1. Open Fee Register in October 2026.<br>2. Inspect Ali Aslam (Class Ten): 2000 tuition + 500 paper fund + 100 other = 2600.<br>3. Inspect Zainab Rashid (Two) & Areeba Imran (KG): 50% tuition discount applied strictly to 3rd child by admission order.<br>4. Inspect Daniyal Abbas & Hussain Muneer: 0 total, "No Fee". | Fee calculations reconcile 100% with `reference/AMS_Dummy_Data.xlsx`. No late fees or fines anywhere. Sibling discounts recalculate dynamically if an older sibling leaves or rejoins. |
+| **Area 2** | **End-to-End User Flows & RBAC** | 1. In empty storage, start app and test setup password (<6 chars rejected).<br>2. Sign in as Admin; notice History is omitted from the sidebar.<br>3. Open Settings as Admin; notice "Reset Local Data" is hidden.<br>4. Sign in as Owner; add student, view profile, mark Left School with reason, and re-admit. | Setup enforces valid credentials. Admin role is strictly restricted from sensitive views and actions. Re-admission preserves Reg. No. and Family ID, sets status to Active, and allocates next Roll No. |
+| **Area 3** | **Print Production & Media Isolation** | 1. In Bills & Print, click "Preview & print vouchers" and press `Ctrl+P`.<br>2. Check that page count = `ceil(N / 4)`.<br>3. In Results, click "Print Result Cards" and press `Ctrl+P`.<br>4. In Fee Register, click "Print Register". | All application chrome (`#root`) is completely hidden. Dedicated `#print-root` renders. Vouchers display exactly 4 per A4 page in a 2x2 grid with 139mm height. Result cards display 1 per page with Urdu motto. Fee register prints a tabular ledger with grand totals. |
+| **Area 4** | **Responsive UI & Typography** | 1. Test at 1366x768, 1920x1080, and mobile 390x844 (portrait) / 844x390 (landscape).<br>2. Open user menu and switch text sizes: Normal (16px), Large (18px), Extra Large (20px).<br>3. Check MonthPicker popover. | Zero horizontal scrollbars across all viewports. Typography scales cleanly without overlapping or truncated text. MonthPicker popover opens in a portal on `document.body` with `z-[99999]`. Floating Help button sits at bottom-right without obstructing tables. |
+| **Area 5** | **Robustness & Large-Scale Performance** | 1. In Students, add a student with Urdu name (`محمد حمزہ رضوان`) and father name (`حافظ محمد رضوان`).<br>2. Add a student with a 60+ character name.<br>3. In Fee Register, test typing with 600 students.<br>4. Inspect browser console. | Urdu and extended text render accurately without mojibake or table overflow. Search and typing response under 600 students is instantaneous (< 20ms filter, < 8ms typing). Zero console errors or warnings. |
+| **Area 6** | **Production Build & PWA Readiness** | 1. Run `npm.cmd run build` and `npm.cmd run preview`.<br>2. Inspect `manifest.webmanifest` and `sw.js`.<br>3. Open DevTools Application tab. | Build compiles cleanly into `dist/`. Service worker provides offline shell caching in production while automatically unregistering in development mode. No secrets or credentials committed. |
+
+

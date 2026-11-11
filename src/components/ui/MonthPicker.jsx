@@ -185,7 +185,7 @@ export default function MonthPicker({
             left: `${popoverPos.left}px`,
             zIndex: 99999,
           }}
-          className="w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-100"
+          className="month-popover-portal w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-100"
         >
           {/* Popover Header: Prev Year | Year | Next Year */}
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
