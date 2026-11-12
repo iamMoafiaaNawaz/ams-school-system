@@ -180,8 +180,8 @@ function App() {
     setState(next)
     return next
   }
-  const allStudents = state?.students || []
-  const activeStudents = allStudents.filter((student) => (student.status || 'Active') === 'Active')
+  const allStudents = useMemo(() => state?.students || [], [state?.students])
+  const activeStudents = useMemo(() => allStudents.filter((student) => (student.status || 'Active') === 'Active'), [allStudents])
   const classes = useMemo(() => {
     const configured = state?.settings?.classOrder || Object.keys(state?.settings?.feeRates || DEFAULT_FEE_RATES)
     const used = allStudents.map((student) => student.className).filter(Boolean)
@@ -200,22 +200,96 @@ function App() {
     const lastMonth = new Date(`${month} 1`)
     lastMonth.setMonth(lastMonth.getMonth() - 1)
     const lastMonthKey = monthForDate(lastMonth)
+
+    // Calculate arrears strictly using payments list as single source of truth
+    const previousRemainingByStudent = Object.fromEntries(
+      activeStudents.map((student) => {
+        const sid = String(student.id)
+        const sreg = String(student.regNo || '')
+        const lastMonthBill = (state.bills || []).find((b) =>
+          (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === lastMonthKey
+        )
+        const lastMonthPayments = (state.payments || []).filter((p) =>
+          (String(p.studentId) === sid || String(p.regNo) === sid || String(p.studentId) === sreg || String(p.regNo) === sreg) &&
+          p.month === lastMonthKey
+        )
+        let rem = 0
+        if (lastMonthBill) {
+          if (lastMonthBill.noFee) {
+            rem = 0
+          } else if (lastMonthPayments.length > 0) {
+            const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid)
+          } else if (lastMonthBill.remaining !== undefined) {
+            rem = Number(lastMonthBill.remaining || 0)
+          } else if (lastMonthBill.received !== undefined) {
+            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - Number(lastMonthBill.received || 0))
+          } else {
+            rem = Number(lastMonthBill.totalPayable || 0)
+          }
+        }
+        return [sid, rem]
+      })
+    )
+
     const calculated = calculateFamilyBills(activeStudents, {
       month,
       feeRates: state.settings?.feeRates || DEFAULT_FEE_RATES,
       settings: { ...DEFAULT_SETTINGS, ...state.settings },
-      previousRemainingByStudent: Object.fromEntries(
-        state.bills.filter((bill) => bill.month === lastMonthKey).map((bill) => [String(bill.studentId), bill.remaining]),
-      ),
+      previousRemainingByStudent,
     })
-    const existing = new Map(state.bills
-      .filter((bill) => bill.month === month)
-      .map((bill) => [String(bill.studentId), bill]))
-    return new Map(activeStudents.map((student) => {
+
+    const existingBills = new Map(
+      (state.bills || [])
+        .filter((bill) => bill.month === month)
+        .map((bill) => [String(bill.studentId), bill])
+    )
+
+    const result = new Map()
+    activeStudents.forEach((student) => {
       const key = String(student.id)
-      const bill = calculated.get(key)
-      return [key, existing.has(key) ? { ...bill, ...existing.get(key) } : { ...bill, studentId: student.id, month }]
-    }))
+      const regKey = String(student.regNo || student.id)
+      const calcBill = calculated.get(key) || calculated.get(regKey) || {}
+      const existing = existingBills.get(key) || existingBills.get(regKey) || {}
+
+      // Payments list is the SINGLE SOURCE OF TRUTH for received:
+      const studentPayments = (state.payments || []).filter((p) =>
+        (String(p.studentId) === key || String(p.regNo) === key || String(p.studentId) === regKey || String(p.regNo) === regKey) &&
+        p.month === month
+      )
+      const received = studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+      const totalPayable = Number(existing.totalPayable ?? calcBill.totalPayable ?? student.classFee ?? 0)
+      const noFee = Boolean(existing.noFee || calcBill.noFee)
+      const remaining = noFee ? 0 : Math.max(0, totalPayable - received)
+      const paymentStatus = noFee
+        ? 'No Fee'
+        : remaining === 0 && (totalPayable > 0 || received > 0)
+        ? 'Paid'
+        : received > 0
+        ? 'Partial'
+        : 'Unpaid'
+      const paymentDate = studentPayments.length
+        ? studentPayments[studentPayments.length - 1].date
+        : (existing.paymentDate || '')
+
+      const combinedBill = {
+        ...calcBill,
+        ...existing,
+        studentId: student.id,
+        regNo: student.regNo,
+        month,
+        totalPayable,
+        received,
+        remaining,
+        paymentStatus,
+        paymentDate,
+        noFee,
+      }
+
+      result.set(key, combinedBill)
+      result.set(regKey, combinedBill)
+    })
+    return result
   }, [state, month, activeStudents])
   const billFor = (student) => currentBills.get(String(student.id)) || currentBills.get(String(student.regNo)) || calculateStudentBill(student, {
     month,
@@ -260,13 +334,18 @@ function App() {
       return false
     }
   }
-  const setReceived = async (bill, amount, date) => {
+  const setReceived = async (target, amount, date) => {
     try {
-      await dataAdapter.setReceived(bill, amount, date, username)
+      const payload = {
+        ...(typeof target === 'object' ? target : { studentId: target }),
+        month: target?.month || month,
+      }
+      await dataAdapter.setReceived(payload, amount, date, username)
       await refresh()
       flash('Payment saved and remaining balance updated.')
     } catch (error) {
       flash(`Could not save payment: ${error.message}`, 'error')
+      throw error
     }
   }
   const addStudent = async (form) => {
@@ -552,7 +631,7 @@ function App() {
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
-            {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} />}
+            {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
             {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
@@ -1536,6 +1615,7 @@ export function ProfilePage({
   student,
   state,
   month,
+  billsMap = null,
   onPreview,
   onBack,
   onSelectStudent,
@@ -1545,13 +1625,39 @@ export function ProfilePage({
   username,
   onChangeStatus,
   onDeleteStudent,
+  refresh,
+  flash,
 }) {
   const [activeTab, setActiveTab] = useState('Overview')
   const [moreActionsOpen, setMoreActionsOpen] = useState(false)
   const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const family = state.students.filter((item) => item.familyId === student.familyId && item.id !== student.id)
-  const bills = state.bills.filter((bill) => String(bill.studentId) === String(student.id))
-  const payments = (state.payments || []).filter((p) => String(p.studentId) === String(student.id))
+  const studentPayments = (state.payments || []).filter((p) =>
+    String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo) || String(p.studentId) === String(student.regNo)
+  )
+  const payments = studentPayments
+  const bills = (state.bills || [])
+    .filter((bill) => String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
+    .map((bill) => {
+      const monthPayments = studentPayments.filter((p) => p.month === bill.month)
+      const received = monthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+      const total = Number(bill.totalPayable || 0)
+      const remaining = bill.noFee ? 0 : Math.max(0, total - received)
+      const paymentStatus = bill.noFee
+        ? 'No Fee'
+        : remaining === 0 && (total > 0 || received > 0)
+        ? 'Paid'
+        : received > 0
+        ? 'Partial'
+        : 'Unpaid'
+      return {
+        ...bill,
+        received,
+        remaining,
+        paymentStatus,
+        paymentDate: monthPayments.length ? monthPayments[monthPayments.length - 1].date : bill.paymentDate,
+      }
+    })
   const studentMarks = state.marks.filter((mark) => String(mark.studentId) === String(student.id))
 
   const periods = [...new Map(studentMarks.map((mark) => {
@@ -1588,7 +1694,9 @@ export function ProfilePage({
 
   const latestBill = [...bills].sort((a, b) => new Date(`${a.month} 1`) - new Date(`${b.month} 1`)).at(-1)
   const latestResult = [...results].sort((a, b) => String(a.session).localeCompare(String(b.session)) || String(a.term).localeCompare(String(b.term))).at(-1)
-  const currentMonthBill = bills.find((b) => b.month === month) || latestBill
+  const currentMonthBill = (billsMap && (billsMap.get(String(student.id)) || billsMap.get(String(student.regNo))))
+    || bills.find((b) => b.month === month)
+    || latestBill
 
   // Sibling discount calculation
   const allFamilyStudents = state.students.filter((item) => item.familyId === student.familyId)
@@ -1602,7 +1710,10 @@ export function ProfilePage({
   const examFee = state.settings.examFeeRates?.[student.className] ?? state.settings.examFeeRate ?? 0
 
   // Combined family dues
-  const familyBills = allFamilyStudents.map((s) => bills.find((b) => String(b.studentId) === String(s.id) && b.month === month))
+  const familyBills = allFamilyStudents.map((s) =>
+    (billsMap && (billsMap.get(String(s.id)) || billsMap.get(String(s.regNo))))
+    || bills.find((b) => (String(b.studentId) === String(s.id) || String(b.studentId) === String(s.regNo)) && b.month === month)
+  )
   const familyTotalPayable = familyBills.reduce((sum, b) => sum + Number(b?.totalPayable || 0), 0)
   const familyTotalRemaining = familyBills.reduce((sum, b) => sum + Number(b?.remaining || 0), 0)
 
@@ -2078,6 +2189,7 @@ export function ProfilePage({
                       <TableHeaderCell>Month</TableHeaderCell>
                       <TableHeaderCell className="text-right">Amount Received</TableHeaderCell>
                       <TableHeaderCell>Receipt No.</TableHeaderCell>
+                      {role === 'Owner' && <TableHeaderCell className="text-right">Action</TableHeaderCell>}
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -2089,6 +2201,24 @@ export function ProfilePage({
                           <TableCell>{payment.month}</TableCell>
                           <TableCell className="text-right font-black text-emerald-700">{formatMoney(payment.amount)}</TableCell>
                           <TableCell className="font-mono text-xs font-bold text-slate-600">#{payment.receiptNo || '—'}</TableCell>
+                          {role === 'Owner' && (
+                            <TableCell className="text-right">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-rose-600 hover:text-rose-800 hover:bg-rose-50"
+                                onClick={async () => {
+                                  if (window.confirm(`Delete payment of ${formatMoney(payment.amount)} for ${payment.month}? Remaining balance will update immediately.`)) {
+                                    await dataAdapter.deletePayment(payment.id, username || 'Owner')
+                                    if (refresh) await refresh()
+                                    if (flash) flash('Payment deleted and student balance updated.')
+                                  }
+                                }}
+                              >
+                                Delete
+                              </Button>
+                            </TableCell>
+                          )}
                         </TableRow>
                       ))}
                   </TableBody>
@@ -2505,17 +2635,34 @@ export function FeeRegister({
 
   // Initialize or re-sync draft values when month or bills change
   useEffect(() => {
-    const nextDrafts = {}
-    for (const student of allStudents) {
-      const bill = bills.get(String(student.id)) || {}
-      nextDrafts[student.id] = {
-        received: bill.received ? String(bill.received) : '',
-        date: toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10)),
-        receivedError: '',
-        dateError: '',
+    setDrafts((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const student of allStudents) {
+        const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
+        const billRec = bill.received !== undefined && bill.received !== null && bill.received !== '' ? String(bill.received) : ''
+        const billDate = toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10))
+        const existing = prev[student.id]
+
+        if (!existing) {
+          next[student.id] = {
+            received: billRec,
+            date: billDate,
+            receivedError: '',
+            dateError: '',
+          }
+          changed = true
+        } else if (existing.received !== billRec && !existing.receivedError) {
+          next[student.id] = {
+            ...existing,
+            received: billRec,
+            date: existing.date || billDate,
+          }
+          changed = true
+        }
       }
-    }
-    setDrafts(nextDrafts)
+      return changed ? next : prev
+    })
   }, [month, bills, allStudents])
 
   const familyGroups = useMemo(() => {
@@ -2643,17 +2790,17 @@ export function FeeRegister({
       setSaving(true)
       let count = 0
       for (const student of allStudents) {
-        const bill = bills.get(String(student.id)) || {}
+        const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
         const draft = drafts[student.id]
         if (!draft) continue
-        const origPaid = bill.received ? String(bill.received) : ''
+        const origPaid = bill.received !== undefined && bill.received !== null ? String(bill.received) : ''
         const origDate = toDisplayDate(bill.paymentDate || '')
         const changed = (draft.received !== origPaid && !(draft.received === '' && !origPaid))
           || (draft.received && draft.date !== origDate)
         if (changed) {
           const num = Number(draft.received || 0)
           const isoDate = toIsoDate(draft.date) || new Date().toISOString().slice(0, 10)
-          await onSetReceived(student, num, isoDate)
+          await onSetReceived({ ...bill, studentId: student.id, student, month }, num, isoDate)
           count++
         }
       }
@@ -3863,6 +4010,7 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
   const [isPromoting, setIsPromoting] = useState(false)
   const [ownerOverride, setOwnerOverride] = useState(false)
   const [selectedClasses, setSelectedClasses] = useState([])
+  const [previewClasses, setPreviewClasses] = useState(null)
 
   const configuredClasses = state.settings.classOrder || DEFAULT_SETTINGS.classOrder
   const classList = mergeClassOrder(configuredClasses, students.map((student) => student.className))
@@ -4012,14 +4160,23 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
               </CardDescription>
             </div>
             {selectedClasses.length > 0 && (
-              <Button
-                variant="danger"
-                icon={ArrowDownToLine}
-                loading={isPromoting}
-                onClick={promoteBatch}
-              >
-                Promote {selectedClasses.length} Selected Classes
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  icon={Eye}
+                  onClick={() => setPreviewClasses([...selectedClasses])}
+                >
+                  Preview selected
+                </Button>
+                <Button
+                  variant="danger"
+                  icon={ArrowDownToLine}
+                  loading={isPromoting}
+                  onClick={promoteBatch}
+                >
+                  Promote {selectedClasses.length} Selected Classes
+                </Button>
+              </div>
             )}
           </div>
         </CardHeader>
@@ -4082,15 +4239,17 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
                     </TableCell>
                     <TableCell className="text-right">
                       <Button
-                        variant={isCurrentPreview ? 'primary' : 'secondary'}
+                        variant="secondary"
                         size="sm"
+                        icon={Eye}
                         onClick={() => {
                           setFromClass(clsName)
+                          setPreviewClasses([clsName])
                           setHeld([])
                           setOwnerOverride(false)
                         }}
                       >
-                        {isCurrentPreview ? 'Previewing' : 'Preview'}
+                        Preview
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -4283,6 +4442,177 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
           title="Choose a class to promote"
           message="Select a class from the dropdown above to preview students, hold back any repeating students, and advance the class."
         />
+      )}
+
+      {/* Top-Level Scroll-Free Promotion Preview Modal (Problem 2) */}
+      {previewClasses && (
+        <Modal
+          isOpen={true}
+          onClose={() => setPreviewClasses(null)}
+          maxWidth="max-w-4xl"
+          title={previewClasses.length === 1 ? `Promotion Preview — Class ${previewClasses[0]}` : `Promotion Preview — ${previewClasses.length} Selected Classes`}
+          eyebrow="Annual Academic Promotion"
+          description="Review students below. Check 'Hold back' for students repeating the class. New roll numbers and fee schedules will be calculated automatically."
+        >
+          <div className="space-y-6">
+            {previewClasses.map((cls) => {
+              const clsIndex = classList.indexOf(cls)
+              const clsTarget = clsIndex < classList.length - 1 ? classList[clsIndex + 1] : 'Passed Out'
+              const clsGraduating = clsTarget === 'Passed Out'
+              const clsTuition = clsTarget && !clsGraduating
+                ? (state.settings.feeRates?.[clsTarget] ?? DEFAULT_FEE_RATES[clsTarget] ?? '—')
+                : 'None'
+              const clsStudents = students.filter((s) => s.className === cls && (s.status || 'Active') === 'Active')
+              const clsDestStudents = clsTarget && !clsGraduating
+                ? students.filter((s) => s.className === clsTarget && (s.status || 'Active') === 'Active')
+                : []
+              const clsDestPromoted = Boolean(state.settings.classPromotions?.[clsTarget])
+              const clsFromYear = state.settings.classAcademicYears?.[cls] || state.settings.sessionLabel || '2026-27'
+              const clsDestYear = state.settings.classAcademicYears?.[clsTarget] || state.settings.sessionLabel || '2026-27'
+              const clsDestHasUnpromoted = !clsGraduating && clsDestStudents.length > 0 && !clsDestPromoted && clsDestYear === clsFromYear
+
+              return (
+                <div key={cls} className="space-y-3 p-4 bg-slate-50 border border-slate-200 rounded-2xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-extrabold text-slate-900 text-base">Class {cls}</h3>
+                      <span className="text-slate-400">➔</span>
+                      <Badge variant={clsGraduating ? 'warning' : 'blue'} className="font-bold">
+                        {clsTarget}
+                      </Badge>
+                      {!clsGraduating && (
+                        <span className="text-xs text-slate-500 font-medium">
+                          (Future Tuition: {formatMoney(clsTuition)})
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-bold text-slate-500">
+                      {clsStudents.length} student{clsStudents.length === 1 ? '' : 's'} enrolled
+                    </span>
+                  </div>
+
+                  {clsDestHasUnpromoted && (
+                    <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-xs space-y-1">
+                      <strong>Class {clsTarget} still has {clsDestStudents.length} students; promote Class {clsTarget} first.</strong>
+                      <p className="text-amber-800">
+                        To prevent merging new students into an unpromoted class, promote higher classes first.
+                      </p>
+                      {role === 'Owner' && (
+                        <label className="flex items-center gap-2 pt-1 font-bold text-amber-950 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={ownerOverride}
+                            onChange={(e) => setOwnerOverride(e.target.checked)}
+                            className="rounded border-amber-400 text-blue-600 focus:ring-amber-500"
+                          />
+                          I understand, override and promote anyway as School Owner
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {clsStudents.length ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 font-bold text-slate-700">
+                            <th className="p-2 w-24 text-center">Hold back</th>
+                            <th className="p-2">Student Name & Father</th>
+                            <th className="p-2 w-28">Reg. No.</th>
+                            <th className="p-2 w-28">Current Class</th>
+                            <th className="p-2 w-32">New Class</th>
+                            <th className="p-2 w-32 text-right">Future Tuition</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {clsStudents.map((st) => {
+                            const isHeld = held.includes(st.id)
+                            return (
+                              <tr key={st.id} className="hover:bg-blue-50/40">
+                                <td className="p-2 text-center">
+                                  <div className="flex justify-center">
+                                    <Checkbox
+                                      aria-label={`Hold back ${st.name}`}
+                                      checked={isHeld}
+                                      onChange={(checked) =>
+                                        setHeld(checked ? [...held, st.id] : held.filter((id) => id !== st.id))
+                                      }
+                                    />
+                                  </div>
+                                </td>
+                                <td className="p-2">
+                                  <div className="font-bold text-slate-900">{st.name}</div>
+                                  <div className="text-[11px] text-slate-400">Father: {st.fatherName || '—'}</div>
+                                </td>
+                                <td className="p-2 font-mono text-xs font-bold text-slate-600">{st.regNo}</td>
+                                <td className="p-2 font-medium text-slate-700">{st.className}</td>
+                                <td className="p-2">
+                                  {isHeld ? (
+                                    <Badge variant="warning">Hold in {st.className}</Badge>
+                                  ) : (
+                                    <Badge variant={clsGraduating ? 'neutral' : 'blue'}>
+                                      {clsTarget}
+                                    </Badge>
+                                  )}
+                                </td>
+                                <td className="p-2 text-right font-bold text-slate-800">
+                                  {isHeld
+                                    ? formatMoney(state.settings.feeRates?.[st.className] ?? DEFAULT_FEE_RATES[st.className] ?? 0)
+                                    : clsGraduating
+                                    ? '—'
+                                    : formatMoney(clsTuition)}
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 italic py-2">No active students in this class.</p>
+                  )}
+                </div>
+              )
+            })}
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-200">
+              <Button
+                variant="secondary"
+                onClick={() => setPreviewClasses(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                icon={ArrowDownToLine}
+                loading={isPromoting}
+                onClick={async () => {
+                  try {
+                    setIsPromoting(true)
+                    const sorted = [...previewClasses].sort((a, b) => classList.indexOf(b) - classList.indexOf(a))
+                    let totalPromoted = 0
+                    for (const cls of sorted) {
+                      const res = await promoteSingle(cls)
+                      totalPromoted += res?.promotedCount || 0
+                    }
+                    await refresh()
+                    flash(`Successfully promoted ${previewClasses.length} class${previewClasses.length === 1 ? '' : 'es'} (${totalPromoted} students).`)
+                    setPreviewClasses(null)
+                    setSelectedClasses([])
+                    setHeld([])
+                    setOwnerOverride(false)
+                  } catch (err) {
+                    flash(`Promotion failed: ${err.message}`, 'error')
+                  } finally {
+                    setIsPromoting(false)
+                  }
+                }}
+              >
+                Confirm promotion
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   )
@@ -5333,23 +5663,23 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     <div className="p-5 bg-amber-50/60 border border-amber-300 rounded-2xl space-y-3">
                       <div className="flex items-center gap-2">
                         <AlertTriangle size={18} className="text-amber-700" />
-                        <h4 className="text-sm font-extrabold text-amber-900">Reset Local Data (Owner Only)</h4>
+                        <h4 className="text-sm font-extrabold text-amber-900">Reset to demo data (Owner Only)</h4>
                       </div>
                       <p className="text-xs text-amber-800 leading-relaxed">
-                        <strong>Warning:</strong> This permanently clears all local modifications, custom students, and recorded payments, restoring the school register to clean initial demo data. This action cannot be undone.
+                        <strong>Warning:</strong> This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.
                       </p>
                       <Button
                         variant="danger"
                         icon={RotateCcw}
                         onClick={async () => {
-                          if (window.confirm('Are you sure you want to reset all local data? All added records will be removed and sample defaults will be reloaded.')) {
-                            await dataAdapter.resetLocalData()
+                          if (window.confirm('This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.')) {
+                            await dataAdapter.resetToDemoData(role || 'Owner')
                             await refresh()
-                            flash('All local data has been reset to fresh defaults.')
+                            flash('All school data has been reset to the original demo dataset.')
                           }
                         }}
                       >
-                        Reset Local Data
+                        Reset to demo data
                       </Button>
                     </div>
                   )}

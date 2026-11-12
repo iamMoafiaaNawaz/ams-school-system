@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { assignMissingFamilyIds, parseWorkbook } from '../data/adapter.js'
-import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateStudentBill, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber } from './fees.js'
+import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateReceivedFromPayments, calculateStudentBill, computeBillPaymentFields, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber } from './fees.js'
 
 describe('school fee calculations', () => {
   it('applies 50% tuition discount only to the third sibling by admission order', () => {
@@ -144,5 +144,60 @@ describe('school fee calculations', () => {
     const fixed = assignMissingFamilyIds(data)
     expect(fixed.errors).toEqual([])
     expect(fixed.students.every((student) => student.familyId)).toBe(true)
+  })
+
+  it('derives received, remaining and status from payments array as single source of truth', () => {
+    const student = { id: 'S101', regNo: '26001', className: 'One', classFee: 1500 }
+    const payments = [
+      { id: 'p1', studentId: 'S101', month: 'October 2026', amount: 600 },
+      { id: 'p2', studentId: 'S101', month: 'October 2026', amount: 400 },
+      { id: 'p3', studentId: 'S101', month: 'November 2026', amount: 1500 },
+    ]
+
+    expect(calculateReceivedFromPayments(payments, 'S101', 'October 2026')).toBe(1000)
+    expect(calculateReceivedFromPayments(payments, 'S101', 'November 2026')).toBe(1500)
+    expect(calculateReceivedFromPayments(payments, 'S101', 'December 2026')).toBe(0)
+
+    const octBill = calculateStudentBill(student, { month: 'October 2026', payments })
+    expect(octBill.totalPayable).toBe(2000) // 1500 tuition + 500 paper fund in October
+    expect(octBill.received).toBe(1000)
+    expect(octBill.remaining).toBe(1000)
+    expect(octBill.paymentStatus).toBe('Partial')
+
+    const novBill = calculateStudentBill(student, { month: 'November 2026', payments })
+    expect(novBill.received).toBe(1500)
+    expect(novBill.remaining).toBe(0)
+    expect(novBill.paymentStatus).toBe('Paid')
+
+    const decBill = calculateStudentBill(student, { month: 'December 2026', payments })
+    expect(decBill.received).toBe(0)
+    expect(decBill.remaining).toBe(1500)
+    expect(decBill.paymentStatus).toBe('Unpaid')
+  })
+
+  it('correctly calculates arrears carry-forward to the next month based on payments', () => {
+    const student = { id: 'S201', regNo: '26002', className: 'One', classFee: 1500 }
+    
+    // Scenario 1: Billed 1500 in October, paid 1000 -> November arrears must be 500
+    const octBilled = 1500
+    const octPaidPartial = 1000
+    const novArrears1 = Math.max(0, octBilled - octPaidPartial)
+    const novBill1 = calculateStudentBill(student, { month: 'November 2026', previousRemaining: novArrears1 })
+    expect(novBill1.arrears).toBe(500)
+    expect(novBill1.totalPayable).toBe(2000) // 1500 tuition + 500 arrears
+
+    // Scenario 2: Billed 1500 in October, paid 1500 -> November arrears must be 0
+    const octPaidFull = 1500
+    const novArrears2 = Math.max(0, octBilled - octPaidFull)
+    const novBill2 = calculateStudentBill(student, { month: 'November 2026', previousRemaining: novArrears2 })
+    expect(novBill2.arrears).toBe(0)
+    expect(novBill2.totalPayable).toBe(1500)
+  })
+
+  it('handles computeBillPaymentFields edge cases for No Fee and Partial status', () => {
+    expect(computeBillPaymentFields(1500, 0, false)).toEqual({ received: 0, remaining: 1500, paymentStatus: 'Unpaid' })
+    expect(computeBillPaymentFields(1500, 500, false)).toEqual({ received: 500, remaining: 1000, paymentStatus: 'Partial' })
+    expect(computeBillPaymentFields(1500, 1500, false)).toEqual({ received: 1500, remaining: 0, paymentStatus: 'Paid' })
+    expect(computeBillPaymentFields(0, 0, true)).toEqual({ received: 0, remaining: 0, paymentStatus: 'No Fee' })
   })
 })

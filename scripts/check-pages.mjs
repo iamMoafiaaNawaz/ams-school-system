@@ -67,8 +67,8 @@ async function run() {
     });
   });
 
-  console.log('Navigating to http://localhost:5173...');
-  await page.goto('http://localhost:5173', { waitUntil: 'networkidle' });
+  console.log('Navigating to http://localhost:5173/?testMode=true...');
+  await page.goto('http://localhost:5173/?testMode=true', { waitUntil: 'networkidle' });
   await page.waitForTimeout(1000);
 
   // Check if first-time password setup is visible

@@ -131,8 +131,36 @@ function normalizeMonth(value) {
   return Number.isNaN(parsed.getTime()) ? text : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`
 }
 
+export function getPaymentsForStudentMonth(payments, studentIdOrRegNo, month) {
+  if (!Array.isArray(payments) || !month) return []
+  const idStr = String(studentIdOrRegNo || '')
+  return payments.filter((p) => {
+    const matchId = String(p.studentId || '') === idStr || String(p.regNo || '') === idStr
+    return matchId && p.month === month
+  })
+}
+
+export function calculateReceivedFromPayments(payments, studentIdOrRegNo, month) {
+  const matching = getPaymentsForStudentMonth(payments, studentIdOrRegNo, month)
+  return matching.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+}
+
+export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = false) {
+  const total = money(totalPayable)
+  const received = money(receivedAmount)
+  const remaining = noFee ? 0 : Math.max(0, total - received)
+  const paymentStatus = noFee
+    ? 'No Fee'
+    : remaining === 0 && (total > 0 || received > 0)
+    ? 'Paid'
+    : received > 0
+    ? 'Partial'
+    : 'Unpaid'
+  return { received, remaining, paymentStatus }
+}
+
 export function calculateStudentBill(student, options = {}) {
-  const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex } = options
+  const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [] } = options
   const status = student.exemptionStatus || student.exemption_status || student.statusType || ''
   const noFeeStatuses = settings.noFeeStatuses || ['Orphan', 'Staff Child']
   const noFee = /^no fee$/i.test(status) || noFeeStatuses.some((item) => new RegExp(item, 'i').test(status))
@@ -159,6 +187,11 @@ export function calculateStudentBill(student, options = {}) {
   const arrears = money(previousRemaining ?? student.previousRemaining)
   const net = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other + arrears
 
+  const computedReceived = options.received !== undefined
+    ? money(options.received)
+    : calculateReceivedFromPayments(payments, student.id || student.regNo, month)
+  const { received, remaining, paymentStatus } = computeBillPaymentFields(net, computedReceived, noFee)
+
   return {
     tuition: noFee ? 0 : tuition,
     siblingDiscount: noFee ? 0 : Math.round(tuition * discountRate / 100),
@@ -168,9 +201,9 @@ export function calculateStudentBill(student, options = {}) {
     other: noFee ? 0 : other,
     arrears: noFee ? 0 : arrears,
     totalPayable: net,
-    received: 0,
-    remaining: net,
-    paymentStatus: net === 0 ? (noFee ? 'No Fee' : 'Paid') : 'Unpaid',
+    received,
+    remaining,
+    paymentStatus,
     noFee,
     siblingDiscountApplied: isThirdSibling && siblingDiscountEnabled && !noFee,
   }

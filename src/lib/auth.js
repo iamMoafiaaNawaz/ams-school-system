@@ -1,10 +1,16 @@
 // AMS Model School — Authentication & Web Crypto PBKDF2 Password Hashing (Item 4)
+import { getNamespacedKey } from './storage.js'
 
 export const AUTH_STORAGE_KEY = 'ams-local-auth'
 export const LOCKOUT_STORAGE_KEY = 'ams-auth-lockout'
 export const SESSION_STORAGE_KEY = 'ams-auth-session'
 export const MAX_FAILED_ATTEMPTS = 5
 export const LOCKOUT_DURATION_MS = 60 * 1000 // 1 minute
+
+export const getEffectiveAuthKey = () => getNamespacedKey(AUTH_STORAGE_KEY)
+export const getEffectiveLockoutKey = () => getNamespacedKey(LOCKOUT_STORAGE_KEY)
+export const getEffectiveSessionKey = () => getNamespacedKey(SESSION_STORAGE_KEY)
+export const getEffectiveRememberKey = () => getNamespacedKey(REMEMBER_ME_KEY)
 
 function getStorage() {
   if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
@@ -74,7 +80,7 @@ export function getLocalAuth() {
   const storage = getStorage()
   if (!storage) return { initialized: false, users: {} }
   try {
-    const raw = storage.getItem(AUTH_STORAGE_KEY)
+    const raw = storage.getItem(getEffectiveAuthKey())
     if (!raw) return { initialized: false, users: {} }
     const parsed = JSON.parse(raw)
     return {
@@ -89,7 +95,7 @@ export function getLocalAuth() {
 export function saveLocalAuth(authData) {
   const storage = getStorage()
   if (storage) {
-    storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authData))
+    storage.setItem(getEffectiveAuthKey(), JSON.stringify(authData))
   }
   return authData
 }
@@ -98,7 +104,7 @@ export function getLockoutState() {
   const storage = getStorage()
   if (!storage) return { failedAttempts: 0, lockUntil: 0, isLocked: false, remainingSeconds: 0 }
   try {
-    const raw = storage.getItem(LOCKOUT_STORAGE_KEY)
+    const raw = storage.getItem(getEffectiveLockoutKey())
     if (!raw) return { failedAttempts: 0, lockUntil: 0, isLocked: false, remainingSeconds: 0 }
     const parsed = JSON.parse(raw)
     const now = Date.now()
@@ -126,7 +132,7 @@ export function recordFailedAttempt() {
   }
   const updated = { failedAttempts: nextAttempts, lockUntil }
   if (storage) {
-    storage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify(updated))
+    storage.setItem(getEffectiveLockoutKey(), JSON.stringify(updated))
   }
   return {
     ...updated,
@@ -138,7 +144,7 @@ export function recordFailedAttempt() {
 export function clearLockoutState() {
   const storage = getStorage()
   if (storage) {
-    storage.removeItem(LOCKOUT_STORAGE_KEY)
+    storage.removeItem(getEffectiveLockoutKey())
   }
 }
 
@@ -267,17 +273,17 @@ function getLocalStorage() {
 
 export function isRememberMeEnabled() {
   const local = getLocalStorage()
-  return local ? local.getItem(REMEMBER_ME_KEY) === 'true' : false
+  return local ? local.getItem(getEffectiveRememberKey()) === 'true' : false
 }
 
 export function setRememberMeEnabled(enabled) {
   const local = getLocalStorage()
   if (!local) return
   if (enabled) {
-    local.setItem(REMEMBER_ME_KEY, 'true')
+    local.setItem(getEffectiveRememberKey(), 'true')
   } else {
-    local.removeItem(REMEMBER_ME_KEY)
-    local.removeItem(SESSION_STORAGE_KEY)
+    local.removeItem(getEffectiveRememberKey())
+    local.removeItem(getEffectiveSessionKey())
   }
 }
 
@@ -286,9 +292,9 @@ export function getActiveSession(timeoutMinutes = DEFAULT_TIMEOUT_MINUTES) {
   const localStore = getLocalStorage()
   const rememberMe = isRememberMeEnabled()
 
-  let raw = sessionStore?.getItem(SESSION_STORAGE_KEY)
+  let raw = sessionStore?.getItem(getEffectiveSessionKey())
   if (!raw && rememberMe && localStore) {
-    raw = localStore.getItem(SESSION_STORAGE_KEY)
+    raw = localStore.getItem(getEffectiveSessionKey())
   }
   if (!raw) return null
 
@@ -304,9 +310,9 @@ export function getActiveSession(timeoutMinutes = DEFAULT_TIMEOUT_MINUTES) {
     }
 
     session.lastActive = now
-    sessionStore?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+    sessionStore?.setItem(getEffectiveSessionKey(), JSON.stringify(session))
     if (rememberMe && localStore) {
-      localStore.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+      localStore.setItem(getEffectiveSessionKey(), JSON.stringify(session))
     }
     return session
   } catch {
@@ -331,17 +337,17 @@ export function setActiveSession(session) {
     lastActive: Date.now(),
   }
 
-  sessionStore?.setItem(SESSION_STORAGE_KEY, JSON.stringify(enriched))
+  sessionStore?.setItem(getEffectiveSessionKey(), JSON.stringify(enriched))
   if (rememberMe && localStore) {
-    localStore.setItem(SESSION_STORAGE_KEY, JSON.stringify(enriched))
+    localStore.setItem(getEffectiveSessionKey(), JSON.stringify(enriched))
   } else {
-    localStore?.removeItem(SESSION_STORAGE_KEY)
+    localStore?.removeItem(getEffectiveSessionKey())
   }
 }
 
 export function clearActiveSession() {
   const sessionStore = getSessionStorage()
   const localStore = getLocalStorage()
-  sessionStore?.removeItem(SESSION_STORAGE_KEY)
-  localStore?.removeItem(SESSION_STORAGE_KEY)
+  sessionStore?.removeItem(getEffectiveSessionKey())
+  localStore?.removeItem(getEffectiveSessionKey())
 }

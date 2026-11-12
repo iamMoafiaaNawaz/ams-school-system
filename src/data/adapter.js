@@ -1,8 +1,10 @@
 import * as XLSX from 'xlsx'
-import { calculateFamilyBills, createDefaultSubjectsByClass, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, nextAcademicYear } from '../lib/fees.js'
+import { calculateFamilyBills, calculateStudentBill, createDefaultSubjectsByClass, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, nextAcademicYear } from '../lib/fees.js'
 import { authenticateLocalUser, updateLocalPassword } from '../lib/auth.js'
+import { getNamespacedKey } from '../lib/storage.js'
 
-const STORAGE_KEY = 'ams-school-data-v3'
+export const STORAGE_KEY = 'ams-school-data-v3'
+export const getStorageKey = () => getNamespacedKey(STORAGE_KEY)
 export const CURRENT_SCHEMA_VERSION = 4
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
 const environment = import.meta.env || {}
@@ -372,8 +374,13 @@ export class LocalAdapter {
     this.memory = null
   }
 
+  getStorageKey() {
+    return getStorageKey()
+  }
+
   async initialize() {
-    const stored = localStorage.getItem(STORAGE_KEY)
+    const key = this.getStorageKey()
+    const stored = localStorage.getItem(key)
     if (stored) {
       try {
         const parsed = JSON.parse(stored)
@@ -384,18 +391,20 @@ export class LocalAdapter {
       }
     }
 
-    // Check older keys for migration if primary key is not found
-    const legacyKeys = ['ams-school-data-v2', 'ams-school-data']
-    for (const legacyKey of legacyKeys) {
-      const legacyStored = localStorage.getItem(legacyKey)
-      if (legacyStored) {
-        try {
-          const parsed = JSON.parse(legacyStored)
-          this.memory = migrateAndValidateState(parsed)
-          await this.persist()
-          return this.memory
-        } catch {
-          // ignore corrupted legacy key
+    // Check older keys for migration if primary key is not found (only in non-test mode)
+    if (key === STORAGE_KEY) {
+      const legacyKeys = ['ams-school-data-v2', 'ams-school-data']
+      for (const legacyKey of legacyKeys) {
+        const legacyStored = localStorage.getItem(legacyKey)
+        if (legacyStored) {
+          try {
+            const parsed = JSON.parse(legacyStored)
+            this.memory = migrateAndValidateState(parsed)
+            await this.persist()
+            return this.memory
+          } catch {
+            // ignore corrupted legacy key
+          }
         }
       }
     }
@@ -412,22 +421,53 @@ export class LocalAdapter {
         })
       }
     } catch (error) {
-      console.warn('Sample workbook could not be loaded. You can import it from Excel Import.', error)
+      // Sample workbook could not be loaded via fetch
     }
     await this.persist()
     return this.memory
   }
 
   async resetLocalData() {
-    localStorage.removeItem(STORAGE_KEY)
-    localStorage.removeItem('ams-school-data-v2')
-    localStorage.removeItem('ams-school-data')
+    const key = this.getStorageKey()
+    localStorage.removeItem(key)
+    if (key === STORAGE_KEY) {
+      localStorage.removeItem('ams-school-data-v2')
+      localStorage.removeItem('ams-school-data')
+    }
     this.memory = null
     return this.initialize()
   }
 
+  async resetToDemoData(user = 'Owner') {
+    const key = this.getStorageKey()
+    localStorage.removeItem(key)
+    this.memory = null
+    await this.initialize()
+    if (this.memory && this.memory.settings) {
+      this.memory.settings.classAcademicYears = Object.fromEntries(
+        DEFAULT_CLASS_ORDER.map((name) => [name, '2026-27'])
+      )
+      this.memory.settings.classPromotions = {}
+      this.memory.settings.sessionLabel = '2026-27'
+      this.memory.students = (this.memory.students || []).map((s) => ({
+        ...s,
+        status: /left/i.test(s.status) ? s.status : 'Active',
+      }))
+    }
+    this.recordHistory({
+      user,
+      action: 'Reset to demo data',
+      record: 'All collections',
+      oldValue: null,
+      newValue: { message: 'Reset all students, fee rates, bills and results back to original demo dataset (2026-27).' },
+    })
+    await this.persist()
+    return this.getState()
+  }
+
   async persist() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(this.memory))
+    const key = this.getStorageKey()
+    localStorage.setItem(key, JSON.stringify(this.memory))
     return this.memory
   }
 
@@ -510,11 +550,35 @@ export class LocalAdapter {
     previousDate.setMonth(previousDate.getMonth() - 1)
     const previousMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(previousDate)
     const activeStudents = this.memory.students.filter((student) => (student.status || 'Active') === 'Active')
+    
+    // Arrears single-source: compute previous month remaining based on payments
     const previousRemainingByStudent = Object.fromEntries(
-      this.memory.bills
-        .filter((bill) => bill.month === previousMonth)
-        .map((bill) => [String(bill.studentId), bill.remaining]),
+      activeStudents.map((student) => {
+        const lastMonthBill = this.memory.bills.find((b) =>
+          (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === previousMonth
+        )
+        const lastMonthPayments = this.memory.payments.filter((p) =>
+          (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo)) && p.month === previousMonth
+        )
+        let rem = 0
+        if (lastMonthBill) {
+          if (lastMonthBill.noFee) {
+            rem = 0
+          } else if (lastMonthPayments.length > 0) {
+            const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid)
+          } else if (lastMonthBill.remaining !== undefined) {
+            rem = Number(lastMonthBill.remaining || 0)
+          } else if (lastMonthBill.received !== undefined) {
+            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - Number(lastMonthBill.received || 0))
+          } else {
+            rem = Number(lastMonthBill.totalPayable || 0)
+          }
+        }
+        return [String(student.id), rem]
+      })
     )
+
     const calculated = calculateFamilyBills(activeStudents, {
       month,
       feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
@@ -528,53 +592,285 @@ export class LocalAdapter {
     let receiptCounter = Math.max(Number(this.memory.settings.receiptCounter) || 1, highestReceipt + 1)
     for (const student of activeStudents) {
       if (className && student.className !== className) continue
-      const exists = this.memory.bills.some((bill) =>
-        bill.month === month && String(bill.studentId) === String(student.id),
+      const calcBill = calculated.get(String(student.id)) || calculated.get(String(student.regNo)) || {}
+
+      // Preserve existing payments: single source of truth
+      const currentMonthPayments = this.memory.payments.filter((p) =>
+        (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo)) && p.month === month
       )
-      if (exists) continue
-      const receiptNo = receiptCounter++
-      this.memory.settings.receiptCounter = receiptCounter
-      await this.save('bills', {
-        ...calculated.get(String(student.id)),
-        id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
-        studentId: student.id,
-        familyId: student.familyId,
-        month,
-        receiptNo,
-      }, user)
-      generated += 1
+      const currentMonthPaid = currentMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+      const totalPayable = Number(calcBill.totalPayable || 0)
+      const noFee = Boolean(calcBill.noFee)
+      const remaining = noFee ? 0 : Math.max(0, totalPayable - currentMonthPaid)
+      const paymentStatus = noFee
+        ? 'No Fee'
+        : remaining === 0 && (totalPayable > 0 || currentMonthPaid > 0)
+        ? 'Paid'
+        : currentMonthPaid > 0
+        ? 'Partial'
+        : 'Unpaid'
+
+      const existingBill = this.memory.bills.find((bill) =>
+        bill.month === month && (String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
+      )
+
+      if (existingBill) {
+        Object.assign(existingBill, {
+          ...calcBill,
+          received: currentMonthPaid,
+          remaining,
+          paymentStatus,
+          paymentDate: currentMonthPayments.length ? currentMonthPayments[currentMonthPayments.length - 1].date : existingBill.paymentDate,
+        })
+      } else {
+        const receiptNo = receiptCounter++
+        this.memory.settings.receiptCounter = receiptCounter
+        await this.save('bills', {
+          ...calcBill,
+          id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
+          studentId: student.id,
+          familyId: student.familyId,
+          month,
+          receiptNo,
+          received: currentMonthPaid,
+          remaining,
+          paymentStatus,
+          paymentDate: currentMonthPayments.length ? currentMonthPayments[currentMonthPayments.length - 1].date : '',
+        }, user)
+        generated += 1
+      }
     }
     return { generated, month }
   }
 
-  async setReceived(bill, amount, date, user = 'Admin') {
-    const currentBill = this.memory?.bills?.find((entry) => String(entry.id) === String(bill.id)) || bill
-    const received = Number(amount)
-    if (!Number.isFinite(received) || received < 0) throw new Error('Enter an amount of zero or more.')
-    if (received > Number(currentBill.totalPayable || 0)) throw new Error('Received cannot be greater than the bill total.')
-    if (received < Number(currentBill.received || 0)) throw new Error('Received amounts cannot be reduced here. Contact the Owner to correct a payment.')
-    const next = { ...currentBill, ...getPaymentStatus(currentBill.totalPayable, received), paymentDate: date || currentBill.paymentDate || '' }
-    await this.save('bills', next, user)
-    const difference = received - Number(currentBill.received || 0)
-    if (difference > 0) {
-      await this.save('payments', {
-        id: crypto.randomUUID(),
-        studentId: currentBill.studentId,
-        month: currentBill.month,
-        amount: difference,
-        date: date || new Date().toISOString().slice(0, 10),
-        receiptNo: currentBill.receiptNo || '',
-      }, user)
-    } else if (date && date !== currentBill.paymentDate) {
-      const payments = this.memory.payments.filter((payment) =>
-        String(payment.studentId) === String(currentBill.studentId) && payment.month === currentBill.month,
+  async setReceived(target, amount, date, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const studentId = String(target?.studentId || target?.regNo || target?.id || '')
+    const student = this.memory.students.find((s) => String(s.id) === studentId || String(s.regNo) === studentId)
+    const actualStudentId = student ? String(student.id) : studentId
+    const actualRegNo = student ? String(student.regNo) : studentId
+
+    const todayIso = new Date().toISOString().slice(0, 10)
+    const paymentDate = date || todayIso
+    const currentMonthLabel = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(new Date())
+    const month = target?.month || currentMonthLabel
+
+    // Find or compute current bill
+    let currentBill = this.memory.bills.find((b) =>
+      (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === month
+    )
+
+    if (!currentBill && student) {
+      const lastMonthDate = new Date(`${month} 1`)
+      lastMonthDate.setMonth(lastMonthDate.getMonth() - 1)
+      const lastMonthName = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(lastMonthDate)
+      const lastMonthBill = this.memory.bills.find((b) =>
+        (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === lastMonthName
       )
-      if (payments.length) {
-        const payment = payments[payments.length - 1]
-        await this.save('payments', { ...payment, date }, user)
+      const lastMonthPayments = this.memory.payments.filter((p) =>
+        (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === lastMonthName
+      )
+      const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+      const previousRemaining = lastMonthBill
+        ? (lastMonthBill.noFee ? 0 : Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid))
+        : 0
+
+      const calculated = calculateStudentBill(student, {
+        month,
+        feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
+        settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+        previousRemaining,
+      })
+
+      const highestReceipt = this.memory.bills.reduce((h, b) => Math.max(h, Number(b.receiptNo) || 0), 0)
+      const receiptNo = Math.max(Number(this.memory.settings.receiptCounter) || 1, highestReceipt + 1)
+      this.memory.settings.receiptCounter = receiptNo + 1
+
+      currentBill = {
+        ...calculated,
+        id: `${actualStudentId}-${String(month).replace(/\s+/g, '-')}`,
+        studentId: actualStudentId,
+        familyId: student.familyId || '',
+        month,
+        receiptNo,
+      }
+      this.memory.bills.push(currentBill)
+    }
+
+    const totalPayable = Number(currentBill?.totalPayable ?? target?.totalPayable ?? student?.classFee ?? 0)
+    const received = Math.max(0, Number(amount) || 0)
+    if (!Number.isFinite(received)) throw new Error('Enter an amount of zero or more.')
+    if (totalPayable > 0 && received > totalPayable) {
+      throw new Error('Received cannot be greater than the bill total.')
+    }
+
+    // Existing payments for this student and month
+    const existingPayments = this.memory.payments.filter((p) =>
+      (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month
+    )
+    const existingReceived = existingPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+
+    if (received > existingReceived) {
+      const difference = received - existingReceived
+      const newPayment = {
+        id: crypto.randomUUID(),
+        studentId: actualStudentId,
+        regNo: actualRegNo,
+        familyId: student?.familyId || currentBill?.familyId || '',
+        month,
+        amount: difference,
+        date: paymentDate,
+        receiptNo: currentBill?.receiptNo || '',
+      }
+      this.memory.payments.push(newPayment)
+      this.recordHistory({ user, action: 'Payment received', record: `payments/${newPayment.id}`, oldValue: null, newValue: newPayment })
+    } else if (received < existingReceived) {
+      if (received === 0) {
+        this.memory.payments = this.memory.payments.filter((p) =>
+          !((String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month)
+        )
+      } else {
+        let remainingToKeep = received
+        const nonMatching = this.memory.payments.filter((p) =>
+          !((String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month)
+        )
+        const adjusted = []
+        for (const p of existingPayments) {
+          if (remainingToKeep <= 0) break
+          const pAmt = Number(p.amount || 0)
+          if (pAmt <= remainingToKeep) {
+            adjusted.push(p)
+            remainingToKeep -= pAmt
+          } else {
+            adjusted.push({ ...p, amount: remainingToKeep })
+            remainingToKeep = 0
+          }
+        }
+        this.memory.payments = [...nonMatching, ...adjusted]
+      }
+      this.recordHistory({
+        user,
+        action: 'Payment adjusted downward',
+        record: `bills/${currentBill?.id || actualStudentId}`,
+        oldValue: { received: existingReceived },
+        newValue: { received },
+      })
+    } else if (paymentDate && existingPayments.length) {
+      const lastPayment = existingPayments[existingPayments.length - 1]
+      if (lastPayment.date !== paymentDate) {
+        lastPayment.date = paymentDate
       }
     }
-    return next
+
+    // Recompute single source of truth
+    const finalReceived = this.memory.payments
+      .filter((p) => (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month)
+      .reduce((s, p) => s + Number(p.amount || 0), 0)
+    const noFee = Boolean(currentBill?.noFee || /no fee|orphan|staff child/i.test(student?.exemptionStatus || ''))
+    const remaining = noFee ? 0 : Math.max(0, totalPayable - finalReceived)
+    const paymentStatus = noFee
+      ? 'No Fee'
+      : remaining === 0 && (totalPayable > 0 || finalReceived > 0)
+      ? 'Paid'
+      : finalReceived > 0
+      ? 'Partial'
+      : 'Unpaid'
+
+    if (currentBill) {
+      currentBill.received = finalReceived
+      currentBill.remaining = remaining
+      currentBill.paymentStatus = paymentStatus
+      currentBill.paymentDate = paymentDate
+    }
+
+    await this.persist()
+    return currentBill || {
+      id: `${actualStudentId}-${String(month).replace(/\s+/g, '-')}`,
+      studentId: actualStudentId,
+      month,
+      totalPayable,
+      received: finalReceived,
+      remaining,
+      paymentStatus,
+      paymentDate,
+    }
+  }
+
+  async deletePayment(paymentId, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const index = this.memory.payments.findIndex((p) => String(p.id) === String(paymentId))
+    if (index < 0) return null
+    const deleted = this.memory.payments.splice(index, 1)[0]
+    const studentId = String(deleted.studentId || deleted.regNo || '')
+    const month = deleted.month
+
+    const bill = this.memory.bills.find((b) =>
+      (String(b.studentId) === studentId || String(b.regNo) === studentId) && b.month === month
+    )
+    if (bill) {
+      const remainingReceived = this.memory.payments
+        .filter((p) => (String(p.studentId) === studentId || String(p.regNo) === studentId) && p.month === month)
+        .reduce((s, p) => s + Number(p.amount || 0), 0)
+      bill.received = remainingReceived
+      bill.remaining = bill.noFee ? 0 : Math.max(0, Number(bill.totalPayable || 0) - remainingReceived)
+      bill.paymentStatus = bill.noFee
+        ? 'No Fee'
+        : bill.remaining === 0 && (Number(bill.totalPayable || 0) > 0 || remainingReceived > 0)
+        ? 'Paid'
+        : remainingReceived > 0
+        ? 'Partial'
+        : 'Unpaid'
+    }
+
+    this.recordHistory({
+      user,
+      action: 'Deleted payment',
+      record: `payments/${paymentId}`,
+      oldValue: deleted,
+      newValue: null,
+    })
+    await this.persist()
+    return deleted
+  }
+
+  async editPayment(paymentId, newAmount, newDate, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const payment = this.memory.payments.find((p) => String(p.id) === String(paymentId))
+    if (!payment) return null
+    const oldVal = { ...payment }
+    payment.amount = Number(newAmount || 0)
+    if (newDate) payment.date = newDate
+    const studentId = String(payment.studentId || payment.regNo || '')
+    const month = payment.month
+
+    const bill = this.memory.bills.find((b) =>
+      (String(b.studentId) === studentId || String(b.regNo) === studentId) && b.month === month
+    )
+    if (bill) {
+      const newReceived = this.memory.payments
+        .filter((p) => (String(p.studentId) === studentId || String(p.regNo) === studentId) && p.month === month)
+        .reduce((s, p) => s + Number(p.amount || 0), 0)
+      bill.received = newReceived
+      bill.remaining = bill.noFee ? 0 : Math.max(0, Number(bill.totalPayable || 0) - newReceived)
+      bill.paymentStatus = bill.noFee
+        ? 'No Fee'
+        : bill.remaining === 0 && (Number(bill.totalPayable || 0) > 0 || newReceived > 0)
+        ? 'Paid'
+        : newReceived > 0
+        ? 'Partial'
+        : 'Unpaid'
+      if (newDate) bill.paymentDate = newDate
+    }
+
+    this.recordHistory({
+      user,
+      action: 'Edited payment',
+      record: `payments/${paymentId}`,
+      oldValue: oldVal,
+      newValue: payment,
+    })
+    await this.persist()
+    return payment
   }
 
   async saveMarks(marks, user = 'Admin') {

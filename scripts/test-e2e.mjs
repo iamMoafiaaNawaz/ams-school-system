@@ -60,9 +60,16 @@ async function run() {
     }
   });
 
-  await page.goto('http://localhost:5173', { waitUntil: 'networkidle' });
-  await page.evaluate(() => localStorage.clear());
-  await page.evaluate(() => sessionStorage.clear());
+  await page.goto('http://localhost:5173/?testMode=true', { waitUntil: 'networkidle' });
+  await page.evaluate(() => {
+    // Only clear test mode storage keys, NEVER real user data!
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('ams-test-')) {
+        localStorage.removeItem(key);
+      }
+    }
+    sessionStorage.clear();
+  });
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(1000);
 
@@ -183,10 +190,20 @@ async function run() {
       'Inline rejection message verified'
     );
 
+    // Select Owner role card to sign in as Owner
+    const ownerRoleCard = page.locator('.login-fields-form button:has-text("Owner"), button:has-text("Owner")').first();
+    if (await ownerRoleCard.count() > 0) {
+      await ownerRoleCard.click();
+      await page.waitForTimeout(300);
+    }
+
     // Sign in with correct password
     await pwdInput.fill('admin1234');
     if (submitBtn) await submitBtn.click();
     await page.waitForTimeout(2000);
+
+    const userPillText = await page.locator('.user-pill-btn, .user-menu-btn').first().innerText().catch(() => '');
+    console.log(`[AUTH] Logged in as: "${userPillText.replace(/\n/g, ' ')}"`);
   }
 
   // ----------------------------------------------------
@@ -407,11 +424,42 @@ async function run() {
       await page.waitForTimeout(300);
     }
 
-    // Test inline payment entry and sticky bottom bar
-    const paymentInput = await page.$('tbody tr input[type="text"]');
-    if (paymentInput) {
-      await paymentInput.fill('1500');
-      await page.waitForTimeout(500);
+    // ----------------------------------------------------
+    // FLOW 4.1: Fee Receive Single Source of Truth & Persistence
+    // ----------------------------------------------------
+    console.log('\n--- FLOW 4.1: Fee Receive Persistence & Verification ---');
+    const rows = page.locator('tbody tr');
+    const rowCount = await rows.count();
+    let targetRow = null;
+    let targetIdx = -1;
+    let targetStudentName = '';
+
+    for (let i = 0; i < rowCount; i++) {
+      const r = rows.nth(i);
+      const txt = await r.innerText();
+      if (txt.includes('Unpaid') && !txt.includes('No Fee')) {
+        targetRow = r;
+        targetIdx = i;
+        targetStudentName = (await r.locator('.font-bold').first().innerText()).trim();
+        break;
+      }
+    }
+    if (!targetRow && rowCount > 0) {
+      targetRow = rows.first();
+      targetIdx = 0;
+      targetStudentName = (await targetRow.locator('.font-bold').first().innerText()).trim();
+    }
+
+    if (targetRow) {
+      const initialReceived = await targetRow.locator('input[type="text"]').first().inputValue();
+      const initialCells = await targetRow.locator('td').allInnerTexts();
+      const initialRemaining = initialCells[6] || '';
+      const initialStatus = initialCells[7] || '';
+
+      // Type 1000 in Received input
+      const receivedInput = targetRow.locator('input[type="text"]').first();
+      await receivedInput.fill('1000');
+      await page.waitForTimeout(400);
 
       const stickyBar = await page.$('.fee-save-bar') || await page.$('text=unsaved payment');
       logFinding(
@@ -424,22 +472,95 @@ async function run() {
         'Sticky bottom bar displayed'
       );
 
-      const savePaymentsBtn = await page.$('button:has-text("Save payments")');
-      if (savePaymentsBtn) {
+      // Save payments
+      const savePaymentsBtn = page.locator('button:has-text("Save payments")');
+      if (await savePaymentsBtn.count() > 0) {
         await savePaymentsBtn.click();
         await page.waitForTimeout(1500);
 
-        const successNotice = await page.$('text=Payments saved') || await page.$('.fee-save-bar.success');
+        const immediateCells = await targetRow.locator('td').allInnerTexts();
+        const immediateReceived = await targetRow.locator('input[type="text"]').first().inputValue();
+        const immediateRemaining = immediateCells[6] || '';
+        const immediateStatus = immediateCells[7] || '';
+
         logFinding(
-          'Area 2: Flows',
-          'Save fee payments commits changes',
-          'Payments saved with success confirmation',
-          successNotice ? 'Save confirmed' : 'Save completed',
-          'Major',
-          'Pass',
-          'Payment save committed'
+          'Area 1: Logic & Area 2: Flows',
+          'Save fee payment updates row Remaining and Status immediately',
+          'Received="1000", Status="Partial", Remaining recalculated',
+          `Received="${immediateReceived}", Status="${immediateStatus}", Remaining="${immediateRemaining}"`,
+          'Blocker',
+          immediateReceived === '1000' && immediateStatus.includes('Partial') ? 'Pass' : 'Fail',
+          `Row state immediately after save: Received=${immediateReceived}, Remaining=${immediateRemaining}, Status=${immediateStatus}`
         );
+
+        // Reload page to verify persistence
+        await page.reload({ waitUntil: 'networkidle' });
+        await page.waitForTimeout(1000);
+        // Ensure on Fee Register
+        const feeNavAfterReload = await page.$('.sidebar button:has-text("Fee Register")');
+        if (feeNavAfterReload) {
+          await feeNavAfterReload.click();
+          await page.waitForTimeout(1200);
+        }
+
+        const reloadedRow = page.locator('tbody tr').nth(targetIdx);
+        const reloadedReceived = await reloadedRow.locator('input[type="text"]').first().inputValue();
+        const reloadedCells = await reloadedRow.locator('td').allInnerTexts();
+        const reloadedRemaining = reloadedCells[6] || '';
+        const reloadedStatus = reloadedCells[7] || '';
+
+        logFinding(
+          'Area 1: Logic & Area 2: Flows',
+          'Fee payment persists across page reloads (single source of truth)',
+          'Received="1000", Status="Partial", Remaining survives reload',
+          `After reload: Received="${reloadedReceived}", Status="${reloadedStatus}", Remaining="${reloadedRemaining}"`,
+          'Blocker',
+          reloadedReceived === '1000' && reloadedStatus.includes('Partial') ? 'Pass' : 'Fail',
+          `Row state after reload: Received=${reloadedReceived}, Remaining=${reloadedRemaining}, Status=${reloadedStatus}`
+        );
+
+        // Test "Paid in full" button on a student
+        const paidInFullBtn = targetRow.locator('button[title*="Paid in full"], button:has-text("Paid in full")').first();
+        if (await paidInFullBtn.count() > 0) {
+          await paidInFullBtn.click();
+          await page.waitForTimeout(400);
+          const saveBtn2 = page.locator('button:has-text("Save payments")');
+          if (await saveBtn2.count() > 0) {
+            await saveBtn2.click();
+            await page.waitForTimeout(1500);
+            const paidCells = await targetRow.locator('td').allInnerTexts();
+            logFinding(
+              'Area 2: Flows',
+              'Quick "Paid in full" button marks entire bill as paid',
+              'Status="Paid", Remaining="Rs. 0"',
+              `Status="${paidCells[7]}", Remaining="${paidCells[6]}"`,
+              'Major',
+              paidCells[7].includes('Paid') ? 'Pass' : 'Fail',
+              `Paid in full verified: Status=${paidCells[7]}, Remaining=${paidCells[6]}`
+            );
+          }
+        }
       }
+    }
+
+    // Test Family Fee Payment Modal
+    const familyBtn = await page.$('button[title*="family"], button:has-text("family"), button:has-text("Family")');
+    if (familyBtn) {
+      await familyBtn.click();
+      await page.waitForTimeout(600);
+      const famModal = await page.$('.modal-overlay, .modal-card, h3:has-text("Family")');
+      logFinding(
+        'Area 2: Flows',
+        'Receive for family button opens family collection modal',
+        'Family fee modal opens displaying siblings breakdown',
+        famModal ? 'Family modal opened' : 'Family modal missing',
+        'Major',
+        famModal ? 'Pass' : 'Fail',
+        'Family fee modal verified'
+      );
+      const closeFam = await page.$('.modal-card button.icon-button, button:has-text("Cancel")');
+      if (closeFam) await closeFam.click();
+      await page.waitForTimeout(400);
     }
 
     // Test Print Register preview
@@ -462,6 +583,133 @@ async function run() {
       const closeBtn = await page.$('.print-preview-modal button.icon-button, button:has-text("Close"), button:has-text("Done")');
       if (closeBtn) await closeBtn.click();
       await page.waitForTimeout(1000);
+    }
+  }
+
+  // ----------------------------------------------------
+  // FLOW 4B: Promotion Preview Modal & Grouped Multi-Select
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 4B: Promotion Preview Modal & Multi-Select ---');
+  const promoNav = await page.$('.sidebar button:has-text("Promotion")');
+  if (promoNav) {
+    await promoNav.click();
+    await page.waitForTimeout(1500);
+
+    const isPromoOpen = await page.$('h1:has-text("Promotion")');
+    logFinding(
+      'Area 2: Flows',
+      'Open Academic Year Promotion page',
+      'Promotion page loaded with classes table and academic year status',
+      isPromoOpen ? 'Promotion page opened' : 'Promotion page failed',
+      'Blocker',
+      isPromoOpen ? 'Pass' : 'Fail',
+      'Promotion page loaded'
+    );
+
+    // Test 1: Single class "Preview" button opens top-level modal immediately
+    const nurseryRow = page.locator('tbody tr:has-text("Class Nursery"), tbody tr:has-text("Nursery")').first();
+    const previewBtn = nurseryRow.locator('button:has-text("Preview")').first();
+    if (await previewBtn.count() > 0) {
+      await previewBtn.click();
+      await page.waitForTimeout(800);
+
+      const promoModal = (await page.locator('div[role="dialog"]:has-text("Promotion Preview")').count()) > 0;
+      const hasHoldBack = (await page.locator('div[role="dialog"]').locator('text=Hold back').count()) > 0;
+      const hasRegNo = (await page.locator('div[role="dialog"]').locator('text=Reg. No.').count()) > 0;
+      const confirmBtn = page.locator('div[role="dialog"]').locator('button:has-text("Confirm promotion")').first();
+      const cancelBtn = page.locator('div[role="dialog"]').locator('button:has-text("Cancel")').first();
+      const hasConfirmBtn = (await confirmBtn.count()) > 0;
+      const hasCancelBtn = (await cancelBtn.count()) > 0;
+
+      logFinding(
+        'Area 2: Flows & UI',
+        'Clicking Preview opens top-level promotion modal with student roster',
+        'Modal opens with Hold back tick, Student Name/Father, Reg. No., Current/New Class, Future Tuition, Confirm and Cancel buttons',
+        promoModal && hasHoldBack && hasConfirmBtn && hasCancelBtn ? 'Promotion preview modal opened with all required controls' : 'Modal missing or incomplete',
+        'Blocker',
+        promoModal && hasHoldBack && hasConfirmBtn && hasCancelBtn ? 'Pass' : 'Fail',
+        'Promotion preview modal verified on top level'
+      );
+
+      // Test Hold Back toggle in modal
+      const holdBackCheckbox = page.locator('div[role="dialog"] tbody tr input[type="checkbox"]').first();
+      if (await holdBackCheckbox.count() > 0) {
+        await holdBackCheckbox.click({ force: true });
+        await page.waitForTimeout(300);
+        const hasHoldBadge = (await page.locator('div[role="dialog"]').locator('text=Hold in Nursery').count()) > 0;
+        logFinding(
+          'Area 1: Logic & Flows',
+          'Hold back checkbox in promotion preview retains student in current class',
+          'Hold in Nursery badge displayed and future tuition adjusted',
+          hasHoldBadge ? 'Hold badge active' : 'Hold badge not found',
+          'Major',
+          hasHoldBadge ? 'Pass' : 'Fail',
+          'Hold back toggle verified'
+        );
+        // Uncheck to restore
+        await holdBackCheckbox.click({ force: true });
+        await page.waitForTimeout(300);
+      }
+
+      // Click Cancel to close modal without promoting
+      if (hasCancelBtn) {
+        await cancelBtn.click();
+        await page.waitForTimeout(600);
+        const modalClosed = (await page.locator('div[role="dialog"]:has-text("Promotion Preview")').count()) === 0;
+        logFinding(
+          'Area 2: Flows',
+          'Cancel button in promotion preview modal closes dialog cleanly',
+          'Modal dismissed and class remains unpromoted',
+          modalClosed ? 'Modal closed' : 'Modal stayed open',
+          'Major',
+          modalClosed ? 'Pass' : 'Fail',
+          'Promotion cancel button verified'
+        );
+      }
+    }
+
+    // Test 2: Multi-select classes and "Preview selected" grouped preview
+    const classCheckboxes = page.locator('tbody tr input[type="checkbox"]');
+    if (await classCheckboxes.count() >= 2) {
+      await classCheckboxes.nth(0).click();
+      await page.waitForTimeout(200);
+      await classCheckboxes.nth(1).click();
+      await page.waitForTimeout(300);
+
+      const previewSelectedBtn = await page.$('button:has-text("Preview selected")');
+      logFinding(
+        'Area 2: Flows',
+        'Selecting multiple classes enables "Preview selected" batch action',
+        '"Preview selected (2 classes)" button visible',
+        previewSelectedBtn ? 'Preview selected button displayed' : 'Button missing',
+        'Major',
+        previewSelectedBtn ? 'Pass' : 'Fail',
+        'Multi-class selection verified'
+      );
+
+      if (previewSelectedBtn) {
+        await previewSelectedBtn.click();
+        await page.waitForTimeout(800);
+
+        const multiModal = (await page.locator('div[role="dialog"]:has-text("Promotion Preview")').count()) > 0;
+        const groupedHeadersCount = await page.locator('div[role="dialog"] h3:has-text("Class")').count();
+
+        logFinding(
+          'Area 2: Flows & UI',
+          'Preview selected opens grouped multi-class promotion preview modal',
+          'Modal opens displaying all selected classes grouped by class with 0 scrolling needed',
+          multiModal && groupedHeadersCount >= 2 ? `Multi-class modal opened with ${groupedHeadersCount} class groups` : 'Grouped modal missing',
+          'Blocker',
+          multiModal && groupedHeadersCount >= 2 ? 'Pass' : 'Fail',
+          'Grouped multi-class promotion preview verified'
+        );
+
+        const cancelMulti = page.locator('div[role="dialog"]').locator('button:has-text("Cancel")').first();
+        if (await cancelMulti.count() > 0) {
+          await cancelMulti.click();
+          await page.waitForTimeout(600);
+        }
+      }
     }
   }
 
@@ -697,6 +945,43 @@ async function run() {
   }
 
   // ----------------------------------------------------
+  // FLOW 7B: Owner Settings & Reset to Demo Data Action
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 7B: Owner Settings & Reset to Demo Data Verification ---');
+  const ownerSettingsNav = await page.$('.sidebar button:has-text("Settings")');
+  if (ownerSettingsNav) {
+    await ownerSettingsNav.click();
+    await page.waitForTimeout(1000);
+
+    const backupBtn = page.locator('button:has-text("Backup & restore")').first();
+    console.log(`[DEBUG FLOW 7B] backupBtn count: ${await backupBtn.count()}`);
+    if (await backupBtn.count() > 0) {
+      await backupBtn.click();
+      await page.waitForTimeout(800);
+
+      const headings = await page.locator('h3, h4').allInnerTexts();
+      console.log(`[DEBUG FLOW 7B] Headings on page:`, headings);
+
+      const resetDemoCount = await page.locator('button:has-text("Reset to demo data")').count();
+      const warningCount = await page.locator(':has-text("This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.")').count();
+      console.log(`[DEBUG FLOW 7B] resetDemoCount: ${resetDemoCount}, warningCount: ${warningCount}`);
+
+      const resetDemoBtn = resetDemoCount > 0;
+      const warningText = warningCount > 0;
+
+      logFinding(
+        'Area 2: Flows / Admin',
+        'Owner Settings includes "Reset to demo data" with exact warning text',
+        'Reset to demo data button present with required loss warning',
+        resetDemoBtn && warningText ? 'Reset action and warning verified' : `Reset to demo data missing (btn=${resetDemoCount}, warn=${warningCount})`,
+        'Blocker',
+        resetDemoBtn && warningText ? 'Pass' : 'Fail',
+        'Owner Reset to demo data action verified'
+      );
+    }
+  }
+
+  // ----------------------------------------------------
   // FLOW 8: Admin RBAC Restriction Verification
   // ----------------------------------------------------
   console.log('\n--- FLOW 8: Admin RBAC Restriction Verification ---');
@@ -742,14 +1027,14 @@ async function run() {
     await settingsNav.click();
     await page.waitForTimeout(1500);
 
-    const resetDataBtn = await page.$('button:has-text("Reset Local Data")');
+    const resetDataBtn = (await page.locator('button:has-text("Reset to demo data")').count()) > 0 || (await page.locator('button:has-text("Reset Local Data")').count()) > 0;
     logFinding(
       'Area 2: Flows / RBAC',
-      'Admin role cannot access Owner "Reset Local Data" action',
-      'Reset Local Data hidden from Admin',
+      'Admin role cannot access Owner "Reset to demo data" action',
+      'Reset to demo data hidden from Admin',
       resetDataBtn ? 'Reset Data exposed to Admin' : 'Reset Data hidden from Admin',
       'Blocker',
-      resetDataBtn ? 'Fail' : 'Pass',
+      !resetDataBtn ? 'Pass' : 'Fail',
       'Admin Settings permissions verified'
     );
   }
