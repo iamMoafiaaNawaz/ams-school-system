@@ -121,19 +121,8 @@ export default function MonthPicker({
     return set
   }, [bills, payments])
 
-  // Max allowed date: next month limit
-  const maxAllowedDate = useMemo(() => {
-    if (allowNextMonth) {
-      return new Date(currentYear, currentMonthIndex + 1, 1)
-    }
-    return new Date(currentYear, currentMonthIndex, 1)
-  }, [currentYear, currentMonthIndex, allowNextMonth])
-
-  const isMonthDisabled = (year, monthIndex) => {
-    const monthDate = new Date(year, monthIndex, 1)
-    return monthDate > maxAllowedDate
-  }
-
+  // In AMS Model School, every month of every year is selectable for viewing.
+  // Restrictions on generating bills are handled during bill generation.
   const handleSelect = (monthName) => {
     const nextVal = `${monthName} ${viewYear}`
     if (onChange) {
@@ -187,34 +176,39 @@ export default function MonthPicker({
           }}
           className="month-popover-portal w-72 p-3 bg-white border border-slate-200 rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-100"
         >
-          {/* Popover Header: Prev Year | Year | Next Year */}
+          {/* Popover Header: Prev Year | Editable Year | Next Year (Infinite Navigation) */}
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
             <button
               type="button"
               onClick={() => setViewYear((y) => y - 1)}
-              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
               aria-label="Previous year"
             >
               <ChevronLeft size={18} />
             </button>
-            <span className="text-sm font-extrabold text-slate-900 tracking-tight">
-              {viewYear}
-            </span>
+            <input
+              type="number"
+              value={viewYear}
+              onChange={(e) => {
+                const val = parseInt(e.target.value, 10)
+                if (!Number.isNaN(val)) setViewYear(val)
+              }}
+              className="w-20 text-center font-extrabold text-slate-900 bg-slate-50 hover:bg-slate-100 focus:bg-white border border-slate-200 rounded-lg py-0.5 text-sm outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              aria-label="Year"
+            />
             <button
               type="button"
               onClick={() => setViewYear((y) => y + 1)}
-              disabled={viewYear > currentYear + 1}
-              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"
+              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
               aria-label="Next year"
             >
               <ChevronRight size={18} />
             </button>
           </div>
 
-          {/* 12 Months Grid */}
+          {/* 12 Months Grid: All months selectable for viewing */}
           <div className="grid grid-cols-3 gap-1.5">
             {MONTH_NAMES.map((name, idx) => {
-              const isDisabled = isMonthDisabled(viewYear, idx)
               const isSelected = viewYear === selectedYearVal && name === selectedMonthName
               const isCurrent = viewYear === currentYear && idx === currentMonthIndex
               const monthKey = `${name} ${viewYear}`.toLowerCase()
@@ -224,15 +218,12 @@ export default function MonthPicker({
                 <button
                   key={name}
                   type="button"
-                  disabled={isDisabled}
                   onClick={() => handleSelect(name)}
                   className={`relative flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold transition-colors ${
                     isSelected
                       ? 'bg-blue-600 text-white shadow-sm'
                       : isCurrent
-                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                      : isDisabled
-                      ? 'text-slate-300 cursor-not-allowed bg-slate-50/50'
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
                       : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >

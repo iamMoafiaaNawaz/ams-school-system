@@ -83,31 +83,100 @@
     background: white !important;
   }
 
-  /* Fee Slips: Exactly 4 per A4 (2x2 grid) */
+  /* Fee Slips Print Layouts (2, 4, 6 per A4) */
   .voucher-sheet {
     display: grid !important;
     grid-template-columns: repeat(2, 1fr) !important;
-    grid-gap: 3mm !important;
+    grid-gap: 2mm !important;
     max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
     box-shadow: none !important;
+    background: white !important;
   }
-  .fee-slip {
+  .voucher-sheet .fee-slip {
     box-sizing: border-box !important;
-    height: 139mm !important;
-    padding: 6mm 8mm !important;
-    border: 1px dashed #555 !important;
-    color: #000 !important;
+    border: 1px dashed #666 !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
     display: flex !important;
     flex-direction: column !important;
     justify-content: space-between !important;
+    color: #000 !important;
+    background: white !important;
   }
-  .fee-slip:nth-child(4n) {
+
+  /* Fee Slips: 4 per page (2x2 grid, default) */
+  .voucher-sheet:not([data-slips="2"]):not([data-slips="6"]) .fee-slip,
+  .voucher-sheet[data-slips="4"] .fee-slip {
+    height: 138mm !important;
+    max-height: 139mm !important;
+    padding: 4mm 6mm !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  .voucher-sheet:not([data-slips="2"]):not([data-slips="6"]) .fee-slip:nth-child(4n),
+  .voucher-sheet[data-slips="4"] .fee-slip:nth-child(4n) {
     break-after: page !important;
     page-break-after: always !important;
+  }
+
+  /* Fee Slips: 2 per page */
+  .voucher-sheet[data-slips="2"] .fee-slip {
+    height: 270mm !important;
+    max-height: 272mm !important;
+    padding: 8mm 10mm !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  .voucher-sheet[data-slips="2"] .fee-slip:nth-child(2n) {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  /* Fee Slips: 6 per page (2x3 grid) */
+  .voucher-sheet[data-slips="6"] .fee-slip {
+    height: 90mm !important;
+    max-height: 91mm !important;
+    padding: 2mm 3.5mm !important;
+    font-size: 7.5px !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  .voucher-sheet[data-slips="6"] .fee-slip:nth-child(6n) {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+  .voucher-sheet[data-slips="6"] .slip-header img {
+    width: 26px !important;
+    height: 26px !important;
+  }
+  .voucher-sheet[data-slips="6"] .slip-header strong {
+    font-size: 10px !important;
+  }
+  .voucher-sheet[data-slips="6"] .slip-header b {
+    font-size: 9px !important;
+  }
+  .voucher-sheet[data-slips="6"] .fee-slip > h2 {
+    font-size: 9.5px !important;
+    margin: 2px 0 !important;
+  }
+  .voucher-sheet[data-slips="6"] .fee-slip > table {
+    font-size: 7.5px !important;
+    margin-top: 1.5px !important;
+  }
+  .voucher-sheet[data-slips="6"] .fee-slip td {
+    padding: 1.5px 3px !important;
+  }
+  .voucher-sheet[data-slips="6"] .slip-signatures,
+  .voucher-sheet[data-slips="6"] .urdu-note {
+    font-size: 6.5px !important;
+    margin-top: 2px !important;
+  }
+
+  .voucher-sheet .fee-slip:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
   }
   .fee-slip table, .fee-slip td {
     border-color: #777 !important;
@@ -117,23 +186,121 @@
     print-color-adjust: exact;
   }
 
-  /* Result Cards: Exactly 1 per A4 page */
-  .result-card-print {
+  /* Result Cards Print Layouts (1 vs 2 per A4) */
+  .result-card-sheet {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    background: white !important;
+  }
+
+  /* Result Cards: 1 per A4 page (full page) */
+  .result-card-sheet[data-cards="1"] .result-card-print,
+  .result-card-sheet:not([data-cards="2"]) .result-card-print,
+  .result-card-print:not(.result-card-sheet *) {
     box-sizing: border-box !important;
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
-    min-height: 275mm !important;
+    height: 275mm !important;
+    max-height: 278mm !important;
     border: 0 !important;
     padding: 8mm !important;
-    break-after: page !important;
-    page-break-after: always !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
   }
-  .result-card-print:last-child {
+  .result-card-sheet[data-cards="1"] .result-card-print:last-child,
+  .result-card-sheet:not([data-cards="2"]) .result-card-print:last-child {
     break-after: auto !important;
     page-break-after: auto !important;
+  }
+
+  /* Result Cards: 2 per A4 page (two A5 cards stacked vertically with thin dotted cut line) */
+  .result-card-sheet[data-cards="2"] .result-card-print {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    margin-bottom: 2mm !important;
+    height: 138mm !important;
+    max-height: 139mm !important;
+    overflow: hidden !important;
+    border: 1px dashed #666 !important;
+    padding: 3.5mm 6mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print:nth-child(2n) {
+    break-after: page !important;
+    page-break-after: always !important;
+    margin-bottom: 0 !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  .result-card-sheet[data-cards="2"] .print-school-header {
+    padding-bottom: 1.5mm !important;
+    gap: 2mm !important;
+  }
+  .result-card-sheet[data-cards="2"] .print-school-header img {
+    width: 28px !important;
+    height: 28px !important;
+  }
+  .result-card-sheet[data-cards="2"] .print-school-header h1 {
+    font-size: 13px !important;
+    margin: 0 !important;
+    line-height: 1.1 !important;
+  }
+  .result-card-sheet[data-cards="2"] .print-school-header p {
+    font-size: 8px !important;
+    margin: 1px 0 0 !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-student {
+    margin: 1.5mm 0 !important;
+    gap: 3mm !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-student img {
+    width: 30px !important;
+    height: 30px !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-student h2 {
+    font-size: 11px !important;
+    margin: 0 !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-student p {
+    font-size: 8px !important;
+    margin: 0 !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print table {
+    font-size: 8px !important;
+    margin-top: 1mm !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print th,
+  .result-card-sheet[data-cards="2"] .result-card-print td {
+    padding: 1.5px 3px !important;
+    line-height: 1.15 !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-summary {
+    font-size: 8px !important;
+    padding: 1.5mm 3mm !important;
+    margin-top: 1.5mm !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print > p {
+    font-size: 7.5px !important;
+    margin: 1mm 0 !important;
+  }
+  .result-card-sheet[data-cards="2"] .signature-row {
+    margin-top: 2mm !important;
+    font-size: 8px !important;
   }
 
   /* Result Gazette, Fee Register & General Reports */
@@ -179,7 +346,125 @@
 .primary-button,.secondary-button,.danger-button,.print-button,.backup-button{min-height:44px}
 @media(max-width:500px){.page-heading>.primary-button,.page-heading>.secondary-button{min-height:44px}}
 @media(max-width:820px){.help-button{bottom:96px;right:14px}}
-@media print{.voucher-sheet[data-slips="2"] .fee-slip{height:279mm!important}.voucher-sheet[data-slips="2"] .fee-slip:nth-child(4n){break-after:auto}.voucher-sheet[data-slips="2"] .fee-slip:nth-child(2n){break-after:page}.voucher-sheet[data-slips="6"] .fee-slip{height:92mm!important;padding:3mm!important;font-size:8px!important}.voucher-sheet[data-slips="6"] .fee-slip:nth-child(4n){break-after:auto}.voucher-sheet[data-slips="6"] .fee-slip:nth-child(6n){break-after:page}.voucher-sheet[data-slips="6"] .slip-header img{width:30px;height:30px}.voucher-sheet[data-slips="6"] .fee-slip>h2{font-size:11px;margin:3px 0}.voucher-sheet[data-slips="6"] .fee-slip>table{font-size:8px;margin-top:2px}.voucher-sheet[data-slips="6"] .fee-slip td{padding:2px}.voucher-sheet[data-slips="6"] .slip-signatures,.voucher-sheet[data-slips="6"] .urdu-note{font-size:7px;margin-top:3px}}
+/* Screen Print Preview: Fee Slips (2 / 4 / 6 per page) */
+.voucher-sheet[data-slips="2"] .fee-slip {
+  min-height: 540px;
+  padding: 18px 20px;
+  font-size: 12px;
+}
+.voucher-sheet[data-slips="2"] .fee-slip:nth-child(2n) {
+  border-bottom: 2px dashed #475569;
+}
+.voucher-sheet[data-slips="4"] .fee-slip:nth-child(4n) {
+  border-bottom: 2px dashed #475569;
+}
+.voucher-sheet[data-slips="6"] .fee-slip {
+  min-height: 250px;
+  padding: 8px 10px;
+  font-size: 8.5px;
+}
+.voucher-sheet[data-slips="6"] .fee-slip:nth-child(6n) {
+  border-bottom: 2px dashed #475569;
+}
+.voucher-sheet[data-slips="6"] .slip-header img {
+  width: 30px;
+  height: 30px;
+}
+.voucher-sheet[data-slips="6"] .fee-slip > h2 {
+  font-size: 11px;
+  margin: 3px 0;
+}
+.voucher-sheet[data-slips="6"] .fee-slip > table {
+  font-size: 8px;
+  margin-top: 2px;
+}
+.voucher-sheet[data-slips="6"] .fee-slip td {
+  padding: 2px 4px;
+}
+.voucher-sheet[data-slips="6"] .slip-signatures,
+.voucher-sheet[data-slips="6"] .urdu-note {
+  font-size: 7px;
+  margin-top: 3px;
+}
+
+/* Screen Print Preview: Result Cards (1 vs 2 per page) */
+.result-card-sheet[data-cards="1"] .result-card-print,
+.result-card-sheet:not([data-cards="2"]) .result-card-print {
+  background: white;
+  width: min(100%, 760px);
+  margin: 0 auto 24px;
+  padding: 24px;
+  border: 1px solid #dbe2ea;
+  min-height: 600px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+}
+.result-card-sheet[data-cards="2"] {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.result-card-sheet[data-cards="2"] .result-card-print {
+  background: white;
+  width: 100%;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px dashed #94a3b8;
+  min-height: auto;
+  font-size: 11px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+.result-card-sheet[data-cards="2"] .result-card-print:nth-child(2n) {
+  margin-bottom: 24px;
+  border-bottom: 2px dashed #475569;
+}
+.result-card-sheet[data-cards="2"] .print-school-header {
+  padding-bottom: 8px;
+  gap: 10px;
+}
+.result-card-sheet[data-cards="2"] .print-school-header img {
+  width: 36px;
+  height: 36px;
+}
+.result-card-sheet[data-cards="2"] .print-school-header h1 {
+  font-size: 15px;
+}
+.result-card-sheet[data-cards="2"] .print-school-header p {
+  font-size: 10px;
+  margin: 2px 0 0;
+}
+.result-card-sheet[data-cards="2"] .result-student {
+  margin: 10px 0;
+  gap: 10px;
+}
+.result-card-sheet[data-cards="2"] .result-student img {
+  width: 42px;
+  height: 42px;
+}
+.result-card-sheet[data-cards="2"] .result-student h2 {
+  font-size: 13px;
+  margin: 0 0 2px;
+}
+.result-card-sheet[data-cards="2"] .result-student p {
+  font-size: 10px;
+}
+.result-card-sheet[data-cards="2"] table {
+  font-size: 9.5px;
+}
+.result-card-sheet[data-cards="2"] th,
+.result-card-sheet[data-cards="2"] td {
+  padding: 4px 6px;
+}
+.result-card-sheet[data-cards="2"] .result-summary {
+  font-size: 10px;
+  margin-top: 6px;
+  padding: 6px;
+}
+.result-card-sheet[data-cards="2"] .signature-row {
+  margin-top: 14px;
+  font-size: 10px;
+}
 .loading-error{display:grid;justify-items:center;gap:10px;max-width:min(480px,calc(100vw - 32px));text-align:center}
 .loading-error p{margin:0;color:#991b1b}
 .loading-error .primary-button,.toast-item button,.subject-row-actions .compact-button,.help-button,.mobile-menu-panel button,.icon-button{min-height:44px}

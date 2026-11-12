@@ -402,9 +402,9 @@ async function run() {
       'Fee Register page verified'
     );
 
-    // Check MonthPicker popover portal
-    const monthPickerBtn = await page.$('.month-picker-btn') || await page.$('button:has-text("2026")');
-    if (monthPickerBtn) {
+    // Check MonthPicker popover portal & Infinite Navigation / Month Selection
+    const monthPickerBtn = page.locator('button[aria-haspopup="dialog"]').first();
+    if (await monthPickerBtn.count() > 0) {
       await monthPickerBtn.click();
       await page.waitForTimeout(500);
 
@@ -419,9 +419,72 @@ async function run() {
         'MonthPicker popover verified'
       );
 
-      // Close popover
-      await page.click('body', { position: { x: 50, y: 50 } });
-      await page.waitForTimeout(300);
+      // Test Problem 2: Infinite navigation forward to 2031 and back to 2024
+      const yearInput = page.locator('.month-popover-portal input[aria-label="Year"]');
+      await yearInput.fill('2031');
+      await page.waitForTimeout(100);
+      await page.click('.month-popover-portal button[aria-label="Next year"]');
+      await page.waitForTimeout(100);
+      const val2032 = await yearInput.inputValue();
+
+      await yearInput.fill('2024');
+      await page.waitForTimeout(100);
+      await page.click('.month-popover-portal button[aria-label="Previous year"]');
+      await page.waitForTimeout(100);
+      const val2023 = await yearInput.inputValue();
+
+      logFinding(
+        'Area 2: Flows',
+        'MonthPicker infinite year navigation (forward to 2031/2032 and back to 2024/2023)',
+        'Input and arrows allow typing and navigating to 2031/2032 and 2024/2023 without limits',
+        `2031->${val2032}, 2024->${val2023}`,
+        'Major',
+        val2032 === '2032' && val2023 === '2023' ? 'Pass' : 'Fail',
+        'Infinite year navigation verified'
+      );
+
+      // Select months across 2026, 2027, 2028, and 2030 and assert Fee Register updates
+      const testSelectMonth = async (yr, monthShort, expectedLabel) => {
+        const trig = page.locator('button[aria-haspopup="dialog"]').first();
+        if (!(await page.$('.month-popover-portal'))) {
+          await trig.click();
+          await page.waitForSelector('.month-popover-portal');
+        }
+        await page.fill('.month-popover-portal input[aria-label="Year"]', String(yr));
+        await page.waitForTimeout(100);
+        await page.click(`.month-popover-portal button:has-text("${monthShort}")`);
+        await page.waitForTimeout(600);
+        const trigText = await trig.innerText();
+        return trigText.includes(expectedLabel);
+      };
+
+      const ok2026 = await testSelectMonth(2026, 'Mar', 'March 2026');
+      const emptyStateMar2026 = await page.locator('text="No bills generated yet for March 2026"').count() > 0;
+      const makeBillsBtn2026 = await page.locator('button:has-text("Make bills for this month")').count() > 0;
+
+      const ok2027 = await testSelectMonth(2027, 'Jun', 'June 2027');
+      const emptyStateJun2027 = await page.locator('text="No bills generated yet for June 2027"').count() > 0;
+
+      const ok2028 = await testSelectMonth(2028, 'Sep', 'September 2028');
+      const emptyStateSep2028 = await page.locator('text="No bills generated yet for September 2028"').count() > 0;
+
+      const ok2030 = await testSelectMonth(2030, 'Dec', 'December 2030');
+      const emptyStateDec2030 = await page.locator('text="No bills generated yet for December 2030"').count() > 0;
+      const advanceNotice2030 = await page.locator('text="Bills can only be generated up to next month"').count() > 0;
+
+      logFinding(
+        'Area 2: Flows',
+        'Select month in 2026, 2027, 2028, 2030 & verify empty state & advance billing restriction',
+        'Fee Register updates to each month, shows empty state with Make Bills button, and restricts advance generation',
+        `2026:${ok2026}(empty=${emptyStateMar2026},btn=${makeBillsBtn2026}), 2027:${ok2027}, 2028:${ok2028}, 2030:${ok2030}(empty=${emptyStateDec2030},notice=${advanceNotice2030})`,
+        'Blocker',
+        ok2026 && ok2027 && ok2028 && ok2030 && emptyStateDec2030 ? 'Pass' : 'Fail',
+        'MonthPicker year/month selection and empty state verified'
+      );
+
+      // Return to October 2026 (active demo month with bills)
+      await testSelectMonth(2026, 'Oct', 'October 2026');
+      await page.waitForTimeout(600);
     }
 
     // ----------------------------------------------------
@@ -877,6 +940,191 @@ async function run() {
         await page.waitForTimeout(1000);
       }
       await page.waitForSelector('.print-modal', { state: 'detached', timeout: 3000 }).catch(() => {});
+
+      // -------------------------------------------------------------------------
+      // PROBLEM 1 VERIFICATION: "Result cards per A4" and "Slips per A4" settings
+      // -------------------------------------------------------------------------
+      console.log('\n--- Problem 1: Result cards per A4 (1 vs 2) and Fee slips per A4 (2, 4, 6) PDF assertions ---');
+
+      const countPdfPages = (buf) => {
+        const matches = buf.toString('utf8').match(/\/Type\s*\/Page\b/g);
+        return matches ? matches.length : 0;
+      };
+
+      const dismissPrintModal = async () => {
+        const btn = await page.$('.print-preview-modal button.icon-button, .print-modal button.icon-button, .print-footer button:has-text("Done"), button:has-text("Close")');
+        if (btn) await btn.click();
+        await page.waitForTimeout(500);
+      };
+
+      const setPrintSetting = async (fieldLabel, optionVal) => {
+        const settingsNav = page.locator('.sidebar nav button:has-text("Settings")');
+        await settingsNav.click();
+        await page.waitForTimeout(1000);
+        const printTab = page.locator('.settings-sections button:has-text("Printing")');
+        await printTab.click();
+        await page.waitForTimeout(500);
+
+        const selectEl = page.locator(`div:has(label:has-text("${fieldLabel}")) select, label:has-text("${fieldLabel}") + select`).first();
+        await selectEl.selectOption(String(optionVal));
+        await page.waitForTimeout(300);
+
+        const saveBtn = page.locator('button:has-text("Save Settings")');
+        if (await saveBtn.isEnabled()) {
+          await saveBtn.click();
+          await page.waitForTimeout(1000);
+        }
+      };
+
+      // 1. Result Cards per A4 = 2 (Two A5 stacked on one A4)
+      await setPrintSetting('Result cards per A4 page', 2);
+      await page.reload();
+      await page.waitForTimeout(1000);
+      const settingsNavAfterReload = page.locator('.sidebar nav button:has-text("Settings")');
+      await settingsNavAfterReload.click();
+      await page.waitForTimeout(500);
+      await page.locator('.settings-sections button:has-text("Printing")').click();
+      await page.waitForTimeout(300);
+      const savedResultVal = await page.locator('div:has(label:has-text("Result cards per A4 page")) select').first().inputValue();
+      logFinding(
+        'Area 3: Printing',
+        'Settings "Result cards per A4 = 2" survives page reload',
+        'Saved resultCardsPerPage setting persists after page reload',
+        savedResultVal === '2' ? 'Saved and persisted (value=2)' : `Value=${savedResultVal}`,
+        'Blocker',
+        savedResultVal === '2' ? 'Pass' : 'Fail',
+        `resultCardsPerPage reload persistence: ${savedResultVal}`
+      );
+
+      // Navigate to Results, select All Classes (30 students), and print result cards
+      const resultsNav = page.locator('.sidebar nav button:has-text("Results")');
+      await resultsNav.click();
+      await page.waitForTimeout(1500);
+      const classSelect = page.locator('div:has(label:has-text("Class")) select').first();
+      if (await classSelect.count() > 0) {
+        await classSelect.selectOption('All Classes');
+        await page.waitForTimeout(500);
+      }
+      await page.click('button:has-text("Print Result Cards")');
+      await page.waitForSelector('.print-preview-modal');
+
+      await page.emulateMedia({ media: 'print' });
+      const pdfResults2 = await page.pdf({ format: 'A4', printBackground: true });
+      const pagesResults2 = countPdfPages(pdfResults2);
+      await page.emulateMedia({ media: 'screen' });
+
+      logFinding(
+        'Area 3: Printing',
+        'Print 30 result cards with "Result cards per A4 = 2" (assert 15 pages)',
+        'Exactly 15 pages (2 A5 cards per A4 page with thin dotted cut line)',
+        `${pagesResults2} pages produced`,
+        'Blocker',
+        pagesResults2 === 15 ? 'Pass' : 'Fail',
+        `30 cards / 2 per page = ${pagesResults2} pages`
+      );
+      await dismissPrintModal();
+
+      // 2. Result Cards per A4 = 1 (Full A4 card)
+      await setPrintSetting('Result cards per A4 page', 1);
+      await resultsNav.click();
+      await page.waitForTimeout(1000);
+      if (await classSelect.count() > 0) {
+        await classSelect.selectOption('All Classes');
+        await page.waitForTimeout(500);
+      }
+      await page.click('button:has-text("Print Result Cards")');
+      await page.waitForSelector('.print-preview-modal');
+
+      await page.emulateMedia({ media: 'print' });
+      const pdfResults1 = await page.pdf({ format: 'A4', printBackground: true });
+      const pagesResults1 = countPdfPages(pdfResults1);
+      await page.emulateMedia({ media: 'screen' });
+
+      logFinding(
+        'Area 3: Printing',
+        'Print 30 result cards with "Result cards per A4 = 1" (assert 30 pages)',
+        'Exactly 30 pages (1 full A4 card per page)',
+        `${pagesResults1} pages produced`,
+        'Blocker',
+        pagesResults1 === 30 ? 'Pass' : 'Fail',
+        `30 cards / 1 per page = ${pagesResults1} pages`
+      );
+      await dismissPrintModal();
+
+      // 3. Fee Slips per A4 = 2 (30 slips -> 15 pages)
+      await setPrintSetting('Fee slips per A4 page', 2);
+      await page.reload();
+      await page.waitForTimeout(1000);
+      await page.locator('.sidebar nav button:has-text("Bills & Print")').click();
+      await page.waitForTimeout(1000);
+      await page.click('button:has-text("Preview & print")');
+      await page.waitForSelector('.print-preview-modal');
+
+      await page.emulateMedia({ media: 'print' });
+      const pdfSlips2 = await page.pdf({ format: 'A4', printBackground: true });
+      const pagesSlips2 = countPdfPages(pdfSlips2);
+      await page.emulateMedia({ media: 'screen' });
+
+      logFinding(
+        'Area 3: Printing',
+        'Print 30 fee slips with "Fee slips per A4 = 2" (assert 15 pages)',
+        'Exactly 15 pages (2 slips per A4 page)',
+        `${pagesSlips2} pages produced`,
+        'Blocker',
+        pagesSlips2 === 15 ? 'Pass' : 'Fail',
+        `30 slips / 2 per page = ${pagesSlips2} pages`
+      );
+      await dismissPrintModal();
+
+      // 4. Fee Slips per A4 = 4 (30 slips -> 8 pages: ceil(30/4))
+      await setPrintSetting('Fee slips per A4 page', 4);
+      await page.locator('.sidebar nav button:has-text("Bills & Print")').click();
+      await page.waitForTimeout(1000);
+      await page.click('button:has-text("Preview & print")');
+      await page.waitForSelector('.print-preview-modal');
+
+      await page.emulateMedia({ media: 'print' });
+      const pdfSlips4 = await page.pdf({ format: 'A4', printBackground: true });
+      const pagesSlips4 = countPdfPages(pdfSlips4);
+      await page.emulateMedia({ media: 'screen' });
+
+      logFinding(
+        'Area 3: Printing',
+        'Print 30 fee slips with "Fee slips per A4 = 4" (assert 8 pages)',
+        'Exactly 8 pages (4 slips per A4 page in 2x2 grid)',
+        `${pagesSlips4} pages produced`,
+        'Blocker',
+        pagesSlips4 === 8 ? 'Pass' : 'Fail',
+        `30 slips / 4 per page = ${pagesSlips4} pages`
+      );
+      await dismissPrintModal();
+
+      // 5. Fee Slips per A4 = 6 (30 slips -> 5 pages: ceil(30/6))
+      await setPrintSetting('Fee slips per A4 page', 6);
+      await page.locator('.sidebar nav button:has-text("Bills & Print")').click();
+      await page.waitForTimeout(1000);
+      await page.click('button:has-text("Preview & print")');
+      await page.waitForSelector('.print-preview-modal');
+
+      await page.emulateMedia({ media: 'print' });
+      const pdfSlips6 = await page.pdf({ format: 'A4', printBackground: true });
+      const pagesSlips6 = countPdfPages(pdfSlips6);
+      await page.emulateMedia({ media: 'screen' });
+
+      logFinding(
+        'Area 3: Printing',
+        'Print 30 fee slips with "Fee slips per A4 = 6" (assert 5 pages)',
+        'Exactly 5 pages (6 slips per A4 page in 2x3 grid)',
+        `${pagesSlips6} pages produced`,
+        'Blocker',
+        pagesSlips6 === 5 ? 'Pass' : 'Fail',
+        `30 slips / 6 per page = ${pagesSlips6} pages`
+      );
+      await dismissPrintModal();
+
+      // Reset settings back to defaults (slips: 4, results: 1)
+      await setPrintSetting('Fee slips per A4 page', 4);
+      await setPrintSetting('Result cards per A4 page', 1);
     }
   }
 

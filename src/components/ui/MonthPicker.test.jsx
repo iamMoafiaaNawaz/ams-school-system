@@ -18,9 +18,9 @@ describe('MonthPicker component', () => {
     expect(screen.getByText('Current')).toBeDefined()
   })
 
-  it('opens popover on click and navigates years', () => {
+  it('opens popover on click and navigates years infinitely with buttons and input', () => {
     const currentYear = new Date().getFullYear()
-    const { getByRole, getByLabelText, getByText } = render(
+    const { getByRole, getByLabelText, getByDisplayValue } = render(
       <MonthPicker value={`March ${currentYear}`} onChange={vi.fn()} />
     )
 
@@ -28,12 +28,17 @@ describe('MonthPicker component', () => {
     fireEvent.click(trigger)
 
     expect(getByLabelText('Choose fee month')).toBeDefined()
-    expect(getByText(String(currentYear))).toBeDefined()
+    expect(getByDisplayValue(String(currentYear))).toBeDefined()
 
     // Click previous year
     const prevBtn = getByLabelText('Previous year')
     fireEvent.click(prevBtn)
-    expect(getByText(String(currentYear - 1))).toBeDefined()
+    expect(getByDisplayValue(String(currentYear - 1))).toBeDefined()
+
+    // Type a future year (e.g. 2031)
+    const yearInput = getByLabelText('Year')
+    fireEvent.change(yearInput, { target: { value: '2031' } })
+    expect(getByDisplayValue('2031')).toBeDefined()
   })
 
   it('calls onChange with selected month string and closes popover', () => {
@@ -53,22 +58,25 @@ describe('MonthPicker component', () => {
     expect(handleChange).toHaveBeenCalledWith(`January ${currentYear}`)
   })
 
-  it('disables months beyond next month by default', () => {
+  it('allows every month of any year to be selectable for viewing', () => {
     const currentYear = new Date().getFullYear()
-    const currentMonthIndex = new Date().getMonth()
+    const handleChange = vi.fn()
 
-    const { getByRole, getByText } = render(
-      <MonthPicker value={`January ${currentYear}`} onChange={vi.fn()} />
+    const { getByRole, getByText, getByLabelText } = render(
+      <MonthPicker value={`January ${currentYear}`} onChange={handleChange} />
     )
 
     fireEvent.click(getByRole('button'))
 
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-    // Month that is 3 months ahead should be disabled (if within same year)
-    if (currentMonthIndex <= 8) {
-      const futureMonthBtn = getByText(monthNames[currentMonthIndex + 3]).closest('button')
-      expect(futureMonthBtn.disabled).toBe(true)
-    }
+    // Type future year 2030
+    const yearInput = getByLabelText('Year')
+    fireEvent.change(yearInput, { target: { value: '2030' } })
+
+    // Select December 2030
+    const decBtn = getByText('Dec').closest('button')
+    expect(decBtn.disabled).toBe(false)
+    fireEvent.click(decBtn)
+    expect(handleChange).toHaveBeenCalledWith('December 2030')
   })
 
   it('displays activity dots for months with bills or payments', () => {

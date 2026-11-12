@@ -51,6 +51,23 @@ const PAGE_DESCRIPTIONS = {
 const formatMoney = (value) => `Rs. ${Number(value || 0).toLocaleString('en-PK')}`
 const monthForDate = (date) => new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(date)
 const thisMonth = monthForDate(new Date())
+const parseMonthYear = (str) => {
+  if (!str) return new Date()
+  const parts = String(str).trim().split(/\s+/)
+  if (parts.length >= 2) {
+    const monthNames = [
+      'january', 'february', 'march', 'april', 'may', 'june',
+      'july', 'august', 'september', 'october', 'november', 'december'
+    ]
+    const mIdx = monthNames.findIndex((m) => m.startsWith(parts[0].toLowerCase()))
+    const y = parseInt(parts[1], 10)
+    if (mIdx !== -1 && !Number.isNaN(y)) {
+      return new Date(y, mIdx, 1)
+    }
+  }
+  const d = new Date(str)
+  return Number.isNaN(d.getTime()) ? new Date() : d
+}
 const MONTH_NAMES = Array.from({ length: 12 }, (_, i) => new Date(2020, i, 1).toLocaleString('en', { month: 'long' }))
 const getQueuedWriteCount = () => {
   try { return JSON.parse(localStorage.getItem('ams-pending-writes') || '[]').length }
@@ -443,11 +460,27 @@ function App() {
     }
   }
 
-  const makeBills = async () => {
+  const makeBills = async (targetMonth = month) => {
+    const targetDate = parseMonthYear(targetMonth)
+    const today = new Date()
+    const nextMonthDate = new Date(today.getFullYear(), today.getMonth() + 1, 1)
+    const isBeyondNextMonth = targetDate.getFullYear() > nextMonthDate.getFullYear() ||
+      (targetDate.getFullYear() === nextMonthDate.getFullYear() && targetDate.getMonth() > nextMonthDate.getMonth())
+
+    if (isBeyondNextMonth) {
+      const nextMonthName = monthForDate(nextMonthDate)
+      if (role !== 'Owner') {
+        flash(`Bills can only be generated up to next month (${nextMonthName}). To generate further in advance, ask School Owner to authorize.`, 'error')
+        return
+      }
+      const confirmed = window.confirm(`Generating bills for ${targetMonth} is more than one month in advance. Do you want to proceed as School Owner?`)
+      if (!confirmed) return
+    }
+
     try {
-      const result = await dataAdapter.generateBills({ month, className: classFilter === 'All Classes' ? '' : classFilter }, username)
+      const result = await dataAdapter.generateBills({ month: targetMonth, className: classFilter === 'All Classes' ? '' : classFilter }, username)
       await refresh()
-      flash(`${result.generated} new student bills are ready for ${month}.`)
+      flash(`${result.generated} new student bills are ready for ${targetMonth}.`)
     } catch (error) {
       flash(`Could not make bills: ${error.message}`, 'error')
     }
@@ -632,9 +665,9 @@ function App() {
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
-            {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} />}
-            {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} />}
-            {page === 'Results' && <ResultsPage students={visibleStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
+            {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
+            {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
+            {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
@@ -2624,12 +2657,22 @@ export function FeeRegister({
   expanded,
   setExpanded,
   onPreview,
+  onMakeBills,
+  role,
 }) {
   const [drafts, setDrafts] = useState({})
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
+
+  const hasBillsThisMonth = (state?.bills || []).some((b) => b.month === month)
+  const targetDate = parseMonthYear(month)
+  const today = useMemo(() => new Date(), [])
+  const nextMonthDate = useMemo(() => new Date(today.getFullYear(), today.getMonth() + 1, 1), [today])
+  const isBeyondNextMonth = targetDate.getFullYear() > nextMonthDate.getFullYear() ||
+    (targetDate.getFullYear() === nextMonthDate.getFullYear() && targetDate.getMonth() > nextMonthDate.getMonth())
+  const nextMonthString = monthForDate(nextMonthDate)
   const [guideDismissed, setGuideDismissed] = useState(() => localStorage.getItem('ams-fee-guide-dismissed') === 'true')
   const [familyModal, setFamilyModal] = useState(null)
 
@@ -2921,48 +2964,6 @@ export function FeeRegister({
         </div>
       )}
 
-      {/* Summary Cards at Top (Point C) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          title="Expected Billing"
-          value={formatMoney(summary.totalExpected)}
-          caption={`${students.length} students enrolled`}
-          icon={CircleDollarSign}
-          color="blue"
-        />
-        <StatCard
-          title="Received Total"
-          value={formatMoney(summary.totalReceived)}
-          caption={`${summary.paidCount + summary.partialCount} payments recorded`}
-          icon={CheckCircle2}
-          color="emerald"
-        />
-        <StatCard
-          title="Remaining Dues"
-          value={formatMoney(summary.totalRemaining)}
-          caption={`${summary.unpaidCount + summary.partialCount} students pending`}
-          icon={Activity}
-          color={summary.totalRemaining > 0 ? "red" : "slate"}
-        />
-        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs flex flex-col justify-between">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Account Counts</span>
-          <div className="grid grid-cols-2 gap-2 mt-2">
-            <span className="px-2 py-1 bg-emerald-50 text-emerald-800 rounded-lg text-xs font-bold flex items-center justify-between">
-              Paid <span>{summary.paidCount}</span>
-            </span>
-            <span className="px-2 py-1 bg-amber-50 text-amber-800 rounded-lg text-xs font-bold flex items-center justify-between">
-              Partial <span>{summary.partialCount}</span>
-            </span>
-            <span className="px-2 py-1 bg-rose-50 text-rose-800 rounded-lg text-xs font-bold flex items-center justify-between">
-              Unpaid <span>{summary.unpaidCount}</span>
-            </span>
-            <span className="px-2 py-1 bg-blue-50 text-blue-800 rounded-lg text-xs font-bold flex items-center justify-between">
-              No Fee <span>{summary.noFeeCount}</span>
-            </span>
-          </div>
-        </div>
-      </div>
-
       {/* Top Filter & Search Bar (Point C) */}
       <Card className="p-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -3039,6 +3040,87 @@ export function FeeRegister({
           </div>
         </div>
       </Card>
+
+      {!hasBillsThisMonth ? (
+        <Card className="p-12 text-center my-6">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
+            <CircleDollarSign size={32} />
+          </div>
+          <h3 className="text-xl font-extrabold text-slate-900 mb-2">
+            No bills generated yet for {month}
+          </h3>
+          <p className="text-sm text-slate-500 max-w-md mx-auto mb-6">
+            Monthly fee vouchers and billing records haven’t been created for this billing period yet.
+          </p>
+
+          {isBeyondNextMonth && role !== 'Owner' ? (
+            <div className="max-w-md mx-auto p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-800 text-left flex items-start gap-3">
+              <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold mb-0.5">Future billing restricted</p>
+                <p>Bills can only be generated up to next month ({nextMonthString}). To generate further in advance, ask School Owner to authorize.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-3">
+              {isBeyondNextMonth && role === 'Owner' && (
+                <div className="max-w-md mx-auto p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-medium text-amber-800 mb-1">
+                  Note: {month} is more than one month in advance. As School Owner, you may authorize bill generation.
+                </div>
+              )}
+              <Button
+                variant="primary"
+                icon={CircleDollarSign}
+                onClick={() => onMakeBills ? onMakeBills(month) : null}
+              >
+                Make bills for this month
+              </Button>
+            </div>
+          )}
+        </Card>
+      ) : (
+        <>
+          {/* Summary Cards at Top (Point C) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard
+              title="Expected Billing"
+              value={formatMoney(summary.totalExpected)}
+              caption={`${students.length} students enrolled`}
+              icon={CircleDollarSign}
+              color="blue"
+            />
+            <StatCard
+              title="Received Total"
+              value={formatMoney(summary.totalReceived)}
+              caption={`${summary.paidCount + summary.partialCount} payments recorded`}
+              icon={CheckCircle2}
+              color="emerald"
+            />
+            <StatCard
+              title="Remaining Dues"
+              value={formatMoney(summary.totalRemaining)}
+              caption={`${summary.unpaidCount + summary.partialCount} students pending`}
+              icon={Activity}
+              color={summary.totalRemaining > 0 ? "red" : "slate"}
+            />
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs flex flex-col justify-between">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Account Counts</span>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                <span className="px-2 py-1 bg-emerald-50 text-emerald-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                  Paid <span>{summary.paidCount}</span>
+                </span>
+                <span className="px-2 py-1 bg-amber-50 text-amber-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                  Partial <span>{summary.partialCount}</span>
+                </span>
+                <span className="px-2 py-1 bg-rose-50 text-rose-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                  Unpaid <span>{summary.unpaidCount}</span>
+                </span>
+                <span className="px-2 py-1 bg-blue-50 text-blue-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                  No Fee <span>{summary.noFeeCount}</span>
+                </span>
+              </div>
+            </div>
+          </div>
 
       {/* 8 Columns fitting 1366px without horizontal scroll (Point C) */}
       <Card className="p-0 overflow-hidden shadow-sm">
@@ -3429,6 +3511,8 @@ export function FeeRegister({
           </div>
         </div>
       )}
+      </>
+      )}
 
       {/* Family Payment Modal */}
       {familyModal && (
@@ -3460,7 +3544,7 @@ export function FeeRegister({
   )
 }
 
-function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, count }) {
+function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, count, bills = [], payments = [] }) {
   return (
     <div className="grid-toolbar items-end">
       <div className="filter-group">
@@ -3468,6 +3552,8 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
           label="Billing Month"
           value={month}
           onChange={(nextMonth) => setMonth(nextMonth)}
+          bills={bills}
+          payments={payments}
         />
       </div>
       <div className="filter-group">
@@ -3483,13 +3569,21 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
   )
 }
 
-export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview }) {
+export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview, role, state }) {
   const eligible = students.filter((student) => !bills.get(String(student.id))?.noFee && bills.get(String(student.id))?.totalPayable > 0)
   const skipped = students.length - eligible.length
   const [selected, setSelected] = useState([])
   const toggle = (id) => setSelected(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id])
   const selectedEligible = selected.length ? eligible.filter((student) => selected.includes(student.id)) : eligible
   const previewData = { type: 'vouchers', students: selectedEligible, title: 'Fee slip preview', summary: `${selectedEligible.length} vouchers · ${skipped} skipped (No Fee or zero amount)` }
+
+  const targetDate = parseMonthYear(month)
+  const today = new Date()
+  const nextMonthDate = new Date(today.getFullYear(), today.getMonth() + 1, 1)
+  const isBeyondNextMonth = targetDate.getFullYear() > nextMonthDate.getFullYear() ||
+    (targetDate.getFullYear() === nextMonthDate.getFullYear() && targetDate.getMonth() > nextMonthDate.getMonth())
+  const nextMonthString = monthForDate(nextMonthDate)
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -3499,14 +3593,36 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
       />
       <div className="stacked-panels">
         <section className="panel grid-panel">
-          <GridToolbar month={month} setMonth={setMonth} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} count={`${students.length} students`} />
+          <GridToolbar
+            month={month}
+            setMonth={setMonth}
+            classes={classes}
+            classFilter={classFilter}
+            setClassFilter={setClassFilter}
+            count={`${students.length} students`}
+            bills={state?.bills || bills}
+            payments={state?.payments || []}
+          />
           <div className="billing-callout">
             <div className="billing-symbol"><CircleDollarSign size={20} /></div>
             <div>
               <strong>Ready to prepare bills for {month}?</strong>
               <p>Use the class fee rates and carry forward any remaining balance from last month.</p>
+              {isBeyondNextMonth && role !== 'Owner' && (
+                <p className="text-xs text-amber-700 font-semibold mt-1">
+                  Bills can only be generated up to next month ({nextMonthString}). To generate further in advance, ask School Owner to authorize.
+                </p>
+              )}
             </div>
-            <button className="primary-button" onClick={onMakeBills}><CircleDollarSign size={17} />Make bills</button>
+            {isBeyondNextMonth && role !== 'Owner' ? (
+              <button className="primary-button opacity-50 cursor-not-allowed" disabled title={`Restricted to next month (${nextMonthString})`}>
+                <CircleDollarSign size={17} />Make bills
+              </button>
+            ) : (
+              <button className="primary-button" onClick={() => onMakeBills ? onMakeBills(month) : null}>
+                <CircleDollarSign size={17} />Make bills
+              </button>
+            )}
           </div>
         </section>
         <section className="panel grid-panel print-station">
@@ -3543,11 +3659,13 @@ const stateMoney = (students, bills) => formatMoney(students.reduce((sum, studen
 
 export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
-  const availableClasses = mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))
-  const [selectedClass, setSelectedClass] = useState(availableClasses[0] || 'Nursery')
+  const availableClasses = ['All Classes', ...mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))]
+  const [selectedClass, setSelectedClass] = useState(availableClasses[1] || 'Nursery')
   const className = classFilter !== 'All Classes' ? classFilter : selectedClass
-  const classStudents = students.filter((student) => student.className === className)
-    .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+  const classStudents = className === 'All Classes'
+    ? students.slice().sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+    : students.filter((student) => student.className === className)
+        .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
   const terms = settings.termNames?.length ? settings.termNames : DEFAULT_SETTINGS.termNames
   const [term, setTerm] = useState(terms.at(-1) || 'Final')
   const classYear = String(settings.classAcademicYears?.[className] || settings.sessionLabel || settings.session || new Date().getFullYear())
@@ -3561,7 +3679,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [saving, setSaving] = useState(false)
   const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
   const classMarks = state.marks.filter((mark) =>
-    mark.className === className && mark.term === term && String(mark.session || selectedSession) === selectedSession,
+    (className === 'All Classes' || mark.className === className) && mark.term === term && String(mark.session || selectedSession) === selectedSession,
   )
   const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
   const selectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
@@ -3626,24 +3744,29 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     setDraftMarks((current) => current.map((mark) => ({ ...mark, absent, wholeTermAbsent: absent })))
     setErrors({})
   }
-  const classResults = calculateClassResults(classStudents.map((student) => ({
-    id: student.id,
-    student,
-    marks: subjects.map((subject) => {
-      const isSelected = String(student.id) === String(activeStudent?.id)
-      const mark = isSelected
-        ? draftMarks.find((entry) => entry.subject === subject.subject)
-        : classMarks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject)
-      return {
-        subject: subject.subject,
-        written: Number(mark?.written || 0),
-        oral: Number(mark?.oral || 0),
-        maxWritten: Number(subject.maxWritten),
-        maxOral: Number(subject.maxOral),
-        absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
-      }
-    }),
-  })), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule)
+  const classResults = calculateClassResults(classStudents.map((student) => {
+    const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
+    return {
+      id: student.id,
+      student,
+      marks: studentSubjects.map((subject) => {
+        const isSelected = String(student.id) === String(activeStudent?.id)
+        const mark = isSelected
+          ? draftMarks.find((entry) => entry.subject === subject.subject)
+          : (className === 'All Classes'
+              ? state.marks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject && entry.term === term && String(entry.session || selectedSession) === selectedSession)
+              : classMarks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject))
+        return {
+          subject: subject.subject,
+          written: Number(mark?.written || 0),
+          oral: Number(mark?.oral || 0),
+          maxWritten: Number(subject.maxWritten),
+          maxOral: Number(subject.maxOral),
+          absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
+        }
+      }),
+    }
+  }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule)
   const selectedResult = classResults.find((result) => String(result.id) === String(activeStudent?.id))
   const fieldErrors = Object.values(errors).some(Boolean)
   const saveCurrent = async () => {
@@ -5823,6 +5946,9 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
   })).filter(({ bill }) => Number(bill.totalPayable) > 0)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
 
+  const slipsPerPage = Number(state?.settings?.slipsPerPage) || 4
+  const resultCardsPerPage = Number(state?.settings?.resultCardsPerPage) || 1
+
   const content = (
     <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="print-preview-modal">
@@ -5842,8 +5968,9 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
           </div>
         </div>
         <div
-          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`}
-          data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}
+          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
+          data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
+          data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
         >
           {preview.type === 'vouchers' ? (
             slips.map(({ student, bill }) => (
@@ -5914,8 +6041,9 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
       </div>
       {printRoot && createPortal(
         <div
-          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''}`}
-          data-slips={preview.type === 'vouchers' ? state.settings.slipsPerPage || 4 : undefined}
+          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
+          data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
+          data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
         >
           {preview.type === 'vouchers' ? (
             slips.map(({ student, bill }) => (
