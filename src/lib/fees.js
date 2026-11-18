@@ -1,13 +1,23 @@
-export const DEFAULT_FEE_RATES = {
-  Nursery: 1200, KG: 1200, PGJ: 1200, PGS: 1200, PGL: 1200,
-  One: 1500, Two: 1500, Three: 1500, Four: 1500, Five: 1500,
-  Six: 1500, Seven: 1500, Eight: 1800, Nine: 2000, Ten: 2000,
-}
+export * from './feeEngine.js'
+import {
+  DEFAULT_FEE_RATES as ENGINE_FEE_RATES,
+  DEFAULT_CLASS_ORDER as ENGINE_CLASS_ORDER,
+  DEFAULT_SETTINGS as ENGINE_SETTINGS,
+  isNoFeeStudent,
+  canPrintVoucher,
+  getStudentTuition,
+  sortSiblingsByAdmission,
+  calculateDiscounts,
+  calculateAncillaryCharges,
+  calculateStudentMonthlyBill,
+  deriveStudentAccount,
+  distributeFamilyPayment,
+  auditBills,
+  naturalCompare,
+} from './feeEngine.js'
 
-export const DEFAULT_CLASS_ORDER = [
-  'Nursery', 'KG', 'PGJ', 'PGS', 'One', 'Two', 'Three', 'Four', 'Five',
-  'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-]
+export const DEFAULT_FEE_RATES = ENGINE_FEE_RATES
+export const DEFAULT_CLASS_ORDER = ENGINE_CLASS_ORDER
 
 export function mergeClassOrder(configuredOrder = DEFAULT_CLASS_ORDER, usedClasses = []) {
   const order = [...configuredOrder]
@@ -18,12 +28,12 @@ export function mergeClassOrder(configuredOrder = DEFAULT_CLASS_ORDER, usedClass
 }
 
 export const DEFAULT_SUBJECTS = [
-  { subject: 'English', maxWritten: 100, maxOral: 50 },
-  { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
-  { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
-  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
-  { subject: 'Science', maxWritten: 100, maxOral: 50 },
-  { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
+  { subject: 'English', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'Mathematics', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'Urdu', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'Science', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'Social Studies', maxWritten: 100, maxOral: 50, passMarks: 49 },
 ]
 
 export function createDefaultSubjectsByClass() {
@@ -33,13 +43,51 @@ export function createDefaultSubjectsByClass() {
   ]))
 }
 
-export function nextRegistrationNumber(students, year = new Date().getFullYear(), format = 'year2-serial3') {
-  if (format !== 'year2-serial3') throw new Error(`Unsupported registration number format: ${format}`)
-  const yearPrefix = String(year).slice(-2)
-  const serials = students.map((student) => String(student.regNo || student.reg_no || student.id || ''))
-    .filter((value) => new RegExp(`^${yearPrefix}\\d{3}$`).test(value))
-    .map((value) => Number(value.slice(2)))
-  return `${yearPrefix}${String(Math.max(0, ...serials) + 1).padStart(3, '0')}`
+export function nextRegistrationNumber(students = [], year = new Date().getFullYear(), formatOrSettings = 'year2-serial3') {
+  let prefix = ''
+  let yearDigits = 2
+  let serialLen = 3
+
+  if (typeof formatOrSettings === 'object' && formatOrSettings !== null) {
+    prefix = String(formatOrSettings.numberingPrefix ?? (formatOrSettings.regNoFormat?.startsWith('prefix-') ? 'A' : '')).trim()
+    yearDigits = formatOrSettings.numberingYearFormat === 'year4' ? 4 : 2
+    serialLen = Number(formatOrSettings.numberingSerialLength ?? 3)
+  } else if (typeof formatOrSettings === 'string') {
+    if (formatOrSettings === 'prefix-year2-serial3' || formatOrSettings === 'alphanumeric') {
+      prefix = 'A'
+      yearDigits = 2
+      serialLen = 3
+    } else if (formatOrSettings === 'year2-serial3') {
+      const hasPrefixA = students.some((s) => /^[A-Za-z]/.test(String(s.regNo || '')))
+      prefix = hasPrefixA ? 'A' : ''
+      yearDigits = 2
+      serialLen = 3
+    }
+  }
+
+  const yrStr = yearDigits === 4 ? String(year) : String(year).slice(-2)
+  const escapedPrefix = prefix ? prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '[A-Za-z]?'
+  const pattern = new RegExp(`^${escapedPrefix}${yrStr}(\\d+)$`, 'i')
+
+  let maxSerial = 0
+  for (const s of students) {
+    const reg = String(s.regNo || s.reg_no || s.id || '').trim()
+    const match = reg.match(pattern)
+    if (match) {
+      const num = parseInt(match[1], 10)
+      if (num > maxSerial) maxSerial = num
+    } else {
+      // Legacy fallback
+      const legacyMatch = reg.match(new RegExp(`^[A-Za-z]?${yrStr}(\\d{3,})$`, 'i'))
+      if (legacyMatch) {
+        const num = parseInt(legacyMatch[1], 10)
+        if (num > maxSerial) maxSerial = num
+      }
+    }
+  }
+
+  const next = maxSerial + 1
+  return `${prefix}${yrStr}${String(next).padStart(serialLen, '0')}`
 }
 
 export function nextAcademicYear(yearLabel) {
@@ -56,28 +104,17 @@ export function nextAcademicYear(yearLabel) {
 }
 
 export const DEFAULT_SETTINGS = {
+  ...ENGINE_SETTINGS,
   classOrder: DEFAULT_CLASS_ORDER,
   classAcademicYears: Object.fromEntries(
     DEFAULT_CLASS_ORDER.map((name) => [name, `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`])
   ),
   classPromotions: {},
   subjectsByClass: createDefaultSubjectsByClass(),
-  paperFundMonths: ['October', 'January', 'April'],
-  paperFundRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 500])),
-  paperFundRate: 500,
-  examFeeRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 0])),
-  examFeeRate: 0,
-  examFeeMonths: [],
-  siblingDiscountEnabled: true,
-  siblingDiscountChild: 3,
-  siblingDiscountPercent: 50,
-  maxDiscountPercent: 100,
-  noFeeStatuses: ['Orphan', 'Staff Child'],
-  passPercentage: 40,
   termNames: ['1st', '2nd', 'Final'],
   absentRule: 'zero',
   receiptCounter: 1,
-  regNoFormat: 'year2-serial3',
+  regNoFormat: 'prefix-year2-serial3',
   rollNoRule: 'next-in-class',
   familyIdFormat: 'F####',
   slipsPerPage: 4,
@@ -93,7 +130,6 @@ export const DEFAULT_SETTINGS = {
   sessionStartMonth: 'April',
   logo: '',
   schoolHeaderText: 'AMS MODEL SCHOOL',
-  sessionTimeoutMinutes: 60,
   grades: [
     { grade: 'A+', minimum: 80 }, { grade: 'A', minimum: 70 },
     { grade: 'B', minimum: 60 }, { grade: 'C', minimum: 50 },
@@ -101,21 +137,27 @@ export const DEFAULT_SETTINGS = {
   ],
   feeRates: DEFAULT_FEE_RATES,
   urduSlipNote: 'براہِ کرم مقررہ تاریخ تک فیس جمع کروائیں۔',
-  subjectsByClass: createDefaultSubjectsByClass(),
+  passPercentage: 33,
+  overallPassPercentage: 33,
+  defaultSubjectPassPercent: 33,
+  failedStudentsGetPosition: false,
+  numberingPrefix: 'A',
+  numberingYearFormat: 'year2',
+  numberingSerialLength: 3,
 }
 
 const money = (value) => Math.max(0, Number(value) || 0)
 
 export function feeScheduleForMonth(settings = DEFAULT_SETTINGS, month, fallback = DEFAULT_FEE_RATES) {
-  const history = [...(settings.feeRateHistory || [])]
+  const history = [...(settings?.feeRateHistory || [])]
     .filter((entry) => entry.effectiveFrom && entry.feeRates)
     .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)))
   const monthDate = normalizeMonth(month)
   const matching = history.filter((entry) => normalizeMonth(entry.effectiveFrom) <= monthDate).at(-1)
   return matching || {
-    feeRates: settings.feeRates || fallback,
-    paperFundRates: settings.paperFundRates || {},
-    examFeeRates: settings.examFeeRates || {},
+    feeRates: settings?.feeRates || fallback,
+    paperFundRates: settings?.paperFundRates || {},
+    examFeeRates: settings?.examFeeRates || {},
   }
 }
 
@@ -161,7 +203,7 @@ export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = f
 
 export function calculateStudentBill(student, options = {}) {
   const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [] } = options
-  const status = student.exemptionStatus || student.exemption_status || student.statusType || ''
+  const status = student.exemptionStatus || student.exemption_status || student.statusType || student.feeCategory || ''
   const noFeeStatuses = settings.noFeeStatuses || ['Orphan', 'Staff Child']
   const noFee = /^no fee$/i.test(status) || noFeeStatuses.some((item) => new RegExp(item, 'i').test(status))
   const className = student.className || student.class || ''
@@ -230,8 +272,15 @@ export function calculateFamilyBills(students, options = {}) {
   }
   const bills = new Map()
   for (const siblings of familyGroups.values()) {
-    siblings.sort((a, b) => String(a.regNo || a.reg_no || a.id || '')
-      .localeCompare(String(b.regNo || b.reg_no || b.id || ''), undefined, { numeric: true }))
+    siblings.sort((a, b) => {
+      const dateA = String(a.admissionDate || a.admission_date || '').trim()
+      const dateB = String(b.admissionDate || b.admission_date || '').trim()
+      if (dateA && dateB && dateA !== dateB) {
+        return dateA.localeCompare(dateB)
+      }
+      return String(a.regNo || a.reg_no || a.id || '')
+        .localeCompare(String(b.regNo || b.reg_no || b.id || ''), undefined, { numeric: true })
+    })
     siblings.forEach((student, index) => {
       const id = String(student.regNo || student.reg_no || student.id || student.studentId || '')
       const bill = calculateStudentBill(student, {
@@ -254,28 +303,206 @@ export function calculateGrade(percentage, gradeBands = DEFAULT_SETTINGS.grades)
   return [...gradeBands].sort((a, b) => b.minimum - a.minimum).find((band) => score >= band.minimum)?.grade || ''
 }
 
-export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades, absentRule = 'zero') {
+/**
+ * Result calculations conforming to Part 2:
+ * - Pass marks per subject (default 33% of max)
+ * - Overall pass percentage (default 33%)
+ * - A student FAILS a subject if obtained < pass marks
+ * - A student FAILS exam if: fails ANY subject OR absent in any subject OR percentage < overall pass percentage
+ * - Absent always means FAIL
+ * - Setting 'Failed students get a class position' (default No: show '-')
+ */
+export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.grades, absentRule = 'zero', options = {}) {
+  const overallPassPercent = Number(options.overallPassPercentage ?? options.passPercentage ?? 33)
+  const failedStudentsGetPosition = options.failedStudentsGetPosition === true
+
   const normalized = results.map((result) => {
-    const countedMarks = (result.marks || []).filter((mark) => !(mark.absent && absentRule === 'excluded'))
-    const total = countedMarks.reduce((sum, mark) => sum + (mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)), 0)
-    const maximum = countedMarks.reduce((sum, mark) => sum + Number(mark.maxWritten ?? 0) + Number(mark.maxOral ?? 0), 0)
-    const percentage = maximum > 0 ? total / maximum * 100 : 0
-    return { ...result, total, maximum, percentage }
+    const rawMarks = result.marks || []
+    let hasAbsent = false
+    let hasSubjectFail = false
+    const failedSubjects = []
+
+    const subjectBreakdown = rawMarks.map((mark) => {
+      const isAbsent = Boolean(mark.absent)
+      if (isAbsent) hasAbsent = true
+      const maxW = Number(mark.maxWritten ?? 100)
+      const maxO = Number(mark.maxOral ?? 50)
+      const maxSub = maxW + maxO
+
+      const written = isAbsent ? 0 : Number(mark.written || 0)
+      const oral = isAbsent ? 0 : Number(mark.oral || 0)
+      const subTotal = written + oral
+
+      const passMarks = mark.passMarks !== undefined
+        ? Number(mark.passMarks)
+        : Math.floor(maxSub * (Number(options.defaultSubjectPassPercent ?? 33) / 100))
+
+      const subjectFailed = isAbsent || subTotal < passMarks
+      if (subjectFailed) {
+        hasSubjectFail = true
+        failedSubjects.push(mark.subject || 'Unknown')
+      }
+
+      return {
+        ...mark,
+        written,
+        oral,
+        total: subTotal,
+        maxWritten: maxW,
+        maxOral: maxO,
+        maxTotal: maxSub,
+        passMarks,
+        isAbsent,
+        subjectFailed,
+      }
+    })
+
+    const isAllAbsent = rawMarks.length > 0 && rawMarks.every((m) => m.absent)
+
+    const countedMarks = subjectBreakdown.filter((mark) => !(mark.isAbsent && absentRule === 'excluded'))
+    const total = countedMarks.reduce((sum, mark) => sum + (mark.isAbsent ? 0 : mark.total), 0)
+    const maximum = countedMarks.reduce((sum, mark) => sum + mark.maxTotal, 0)
+    const percentage = maximum > 0 ? (total / maximum) * 100 : 0
+
+    const overallFailed = percentage < overallPassPercent
+    const isPassed = !isAllAbsent && !hasAbsent && !hasSubjectFail && !overallFailed
+
+    let failReason = ''
+    if (isAllAbsent) failReason = 'All subjects absent'
+    else if (hasAbsent) failReason = 'Absent in one or more subjects'
+    else if (hasSubjectFail) failReason = `Failed in: ${failedSubjects.join(', ')}`
+    else if (overallFailed) failReason = `Overall percentage ${percentage.toFixed(1)}% < ${overallPassPercent}%`
+
+    return {
+      ...result,
+      marks: subjectBreakdown,
+      total,
+      maximum,
+      percentage,
+      isPassed,
+      isAllAbsent,
+      hasAbsent,
+      hasSubjectFail,
+      overallFailed,
+      failedSubjects,
+      failReason,
+      resultStatus: isPassed ? 'Pass' : isAllAbsent ? 'Absent' : 'Fail',
+    }
   })
-  const average = normalized.length ? normalized.reduce((sum, item) => sum + item.percentage, 0) / normalized.length : 0
-  const ranked = [...normalized].sort((a, b) => b.total - a.total)
-  let previousTotal
-  let position = 0
+
+  // Class Average (based on non-absent students)
+  const appeared = normalized.filter((item) => !item.isAllAbsent)
+  const average = appeared.length
+    ? appeared.reduce((sum, item) => sum + item.percentage, 0) / appeared.length
+    : 0
+
+  // Separate passing students and failing students
+  const passingStudents = normalized.filter((item) => item.isPassed)
+  const failedStudents = normalized.filter((item) => !item.isPassed)
+
+  // Rank passing students: highest total first (with competition tie ranking: 1, 2, 2, 4)
+  passingStudents.sort((a, b) => b.total - a.total || b.percentage - a.percentage)
   const positions = new Map()
-  ranked.forEach((item, index) => {
-    if (item.total !== previousTotal) position = index + 1
-    positions.set(item.id, position)
-    previousTotal = item.total
+  let prevTotal
+  let currentRank = 0
+
+  passingStudents.forEach((item, index) => {
+    if (item.total !== prevTotal) {
+      currentRank = index + 1
+    }
+    positions.set(item.id, currentRank)
+    prevTotal = item.total
   })
+
+  // Failed students ranking
+  if (failedStudentsGetPosition) {
+    failedStudents.sort((a, b) => {
+      if (a.isAllAbsent && !b.isAllAbsent) return 1
+      if (!a.isAllAbsent && b.isAllAbsent) return -1
+      return b.total - a.total || b.percentage - a.percentage
+    })
+    let failedRank = passingStudents.length
+    let prevFailTotal
+    failedStudents.forEach((item, index) => {
+      if (item.total !== prevFailTotal) {
+        failedRank = passingStudents.length + index + 1
+      }
+      positions.set(item.id, failedRank)
+      prevFailTotal = item.total
+    })
+  } else {
+    failedStudents.forEach((item) => {
+      positions.set(item.id, '-')
+    })
+  }
+
   return normalized.map((item) => ({
     ...item,
     grade: calculateGrade(item.percentage, gradeBands),
     position: positions.get(item.id),
     classAverage: average,
   }))
+}
+
+/**
+ * Class performance metrics and percentage distribution
+ */
+export function calculateClassStats(classResults = []) {
+  const total = classResults.length
+  const appeared = classResults.filter((r) => !r.isAllAbsent)
+  const appearedCount = appeared.length
+  const passed = classResults.filter((r) => r.isPassed)
+  const passedCount = passed.length
+  const failedCount = appearedCount - passedCount
+  const absentCount = total - appearedCount
+
+  const passPercentage = appearedCount > 0 ? (passedCount / appearedCount) * 100 : 0
+  const classAverage = appearedCount > 0
+    ? appeared.reduce((s, r) => s + (r.percentage || 0), 0) / appearedCount
+    : 0
+
+  const highestScore = appearedCount > 0
+    ? Math.max(...appeared.map((r) => r.percentage || 0))
+    : 0
+  const lowestScore = appearedCount > 0
+    ? Math.min(...appeared.map((r) => r.percentage || 0))
+    : 0
+
+  // Top 3 passed students
+  const sortedPassed = [...passed].sort((a, b) => b.total - a.total || b.percentage - a.percentage)
+  const top3 = sortedPassed.slice(0, 3)
+
+  // Percentage distribution bins
+  const distribution = {
+    under33: 0,
+    from33to49: 0,
+    from50to59: 0,
+    from60to69: 0,
+    from70to79: 0,
+    from80plus: 0,
+  }
+
+  appeared.forEach((r) => {
+    const p = r.percentage || 0
+    if (p < 33) distribution.under33 += 1
+    else if (p < 50) distribution.from33to49 += 1
+    else if (p < 60) distribution.from50to59 += 1
+    else if (p < 70) distribution.from60to69 += 1
+    else if (p < 80) distribution.from70to79 += 1
+    else distribution.from80plus += 1
+  })
+
+  return {
+    total,
+    appearedCount,
+    passedCount,
+    failedCount,
+    absentCount,
+    passPercentage,
+    classAverage,
+    highestScore,
+    lowestScore,
+    top3,
+    distribution,
+  }
 }

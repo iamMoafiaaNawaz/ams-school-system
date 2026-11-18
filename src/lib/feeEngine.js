@@ -1,0 +1,541 @@
+/**
+ * AMS Model School - Pure Fee Engine
+ * Zero UI, zero storage, pure business logic module.
+ * Source of truth for all fee calculations, sibling discounts,
+ * arrears carry-forward, family payment distribution, and fee audits.
+ */
+
+export const DEFAULT_FEE_RATES = {
+  Nursery: 1200, KG: 1200, PGJ: 1200, PGS: 1200, PGL: 1200,
+  One: 1500, Two: 1500, Three: 1500, Four: 1500, Five: 1500,
+  Six: 1500, Seven: 1500, Eight: 1800, Nine: 2000, Ten: 2000,
+}
+
+export const DEFAULT_CLASS_ORDER = [
+  'Nursery', 'KG', 'PGJ', 'PGS', 'One', 'Two', 'Three', 'Four', 'Five',
+  'Six', 'Seven', 'Eight', 'Nine', 'Ten',
+]
+
+export const DEFAULT_SETTINGS = {
+  classOrder: DEFAULT_CLASS_ORDER,
+  feeRates: DEFAULT_FEE_RATES,
+  paperFundMonths: ['October', 'January', 'April'],
+  paperFundRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 500])),
+  paperFundRate: 500,
+  examFeeMonths: [],
+  examFeeRates: Object.fromEntries(DEFAULT_CLASS_ORDER.map((name) => [name, 0])),
+  examFeeRate: 0,
+  siblingDiscountEnabled: true,
+  siblingDiscountChild: 3,
+  siblingDiscountPercent: 50,
+  maxDiscountPercent: 100,
+  noFeeStatuses: ['Orphan', 'Staff Child'],
+  receiptCounter: 1,
+}
+
+const money = (v) => Math.max(0, Number(v) || 0)
+
+/**
+ * Natural alphanumeric comparator (e.g. 'A26002' before 'A26010')
+ */
+export function naturalCompare(a, b) {
+  return String(a ?? '').localeCompare(String(b ?? ''), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  })
+}
+
+/**
+ * Check if a student is categorized as 'No Fee' (Orphan, Staff Child, or explicit No Fee)
+ */
+export function isNoFeeStudent(student, settings = DEFAULT_SETTINGS) {
+  if (!student) return false
+  if (student.noFee === true) return true
+  const exemption = String(
+    student.exemptionStatus ||
+    student.exemption_status ||
+    student.feeCategory ||
+    student.category ||
+    student.status ||
+    ''
+  ).trim()
+  if (/^no\s*fee$/i.test(exemption)) return true
+  const list = settings?.noFeeStatuses || ['Orphan', 'Staff Child']
+  return list.some((status) => new RegExp(`^${status}$|${status}`, 'i').test(exemption))
+}
+
+/**
+ * Check if fee voucher can be printed for this student.
+ * NO FEE students MUST NOT be printable on fee vouchers.
+ */
+export function canPrintVoucher(student, settings = DEFAULT_SETTINGS) {
+  return !isNoFeeStudent(student, settings)
+}
+
+/**
+ * Normalizes month to 'YYYY-MM' or 'MonthName'
+ */
+export function parseMonthName(month) {
+  if (!month) return ''
+  const str = String(month).trim()
+  const match = str.match(/^(\d{4})-(\d{1,2})$/)
+  if (match) {
+    const d = new Date(Number(match[1]), Number(match[2]) - 1, 1)
+    return new Intl.DateTimeFormat('en', { month: 'long' }).format(d)
+  }
+  return str.split(/[\s-]+/)[0]
+}
+
+export function normalizeMonth(value) {
+  const text = String(value || '').trim()
+  const yearMonth = text.match(/^(\d{4})-(\d{1,2})$/)
+  if (yearMonth) return `${yearMonth[1]}-${yearMonth[2].padStart(2, '0')}`
+  const parsed = new Date(`${text} 1`)
+  return Number.isNaN(parsed.getTime())
+    ? text
+    : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`
+}
+
+/**
+ * Get effective fee schedule for a given month
+ */
+export function getEffectiveFeeSchedule(settings = DEFAULT_SETTINGS, month) {
+  const history = [...(settings?.feeRateHistory || [])]
+    .filter((entry) => entry.effectiveFrom && entry.feeRates)
+    .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)))
+  const monthDate = normalizeMonth(month)
+  const matching = history.filter((entry) => normalizeMonth(entry.effectiveFrom) <= monthDate).at(-1)
+  return matching || {
+    feeRates: settings?.feeRates || DEFAULT_FEE_RATES,
+    paperFundRates: settings?.paperFundRates || settings?.paperFundRates || {},
+    examFeeRates: settings?.examFeeRates || {},
+  }
+}
+
+/**
+ * Base tuition fee of student's class for the month.
+ * Rule: The student record must NOT store its own class fee; it is looked up from Settings.
+ */
+export function getStudentTuition(student, settings = DEFAULT_SETTINGS, month) {
+  if (isNoFeeStudent(student, settings)) return 0
+  const className = student?.className || student?.class || ''
+  const schedule = getEffectiveFeeSchedule(settings, month)
+  const rate = schedule.feeRates?.[className] ?? settings?.feeRates?.[className] ?? DEFAULT_FEE_RATES[className] ?? 0
+  return money(rate)
+}
+
+/**
+ * Sorts siblings by admission date ascending, then Reg. No. naturally
+ */
+export function sortSiblingsByAdmission(siblings = []) {
+  return [...siblings].sort((a, b) => {
+    const dateA = String(a.admissionDate || a.admission_date || '').trim()
+    const dateB = String(b.admissionDate || b.admission_date || '').trim()
+    if (dateA && dateB && dateA !== dateB) {
+      return dateA.localeCompare(dateB)
+    }
+    const regA = String(a.regNo || a.reg_no || a.id || '')
+    const regB = String(b.regNo || b.reg_no || b.id || '')
+    return naturalCompare(regA, regB)
+  })
+}
+
+/**
+ * Calculate sibling and individual discounts on tuition.
+ * Sibling discount: 3rd child of active family (ordered by admission date then Reg. No.)
+ * gets configured sibling discount % (default 50%) on TUITION ONLY.
+ */
+export function calculateDiscounts(student, activeFamilyStudents = [], settings = DEFAULT_SETTINGS, tuition = 0) {
+  if (isNoFeeStudent(student, settings) || tuition === 0) {
+    return {
+      discountPercent: 0,
+      discountAmount: 0,
+      isSiblingDiscount: false,
+      siblingRank: 0,
+      netTuition: 0,
+    }
+  }
+
+  const baseTuition = money(tuition)
+  const activeSiblings = sortSiblingsByAdmission(
+    activeFamilyStudents.filter((s) => (s.status || 'Active') === 'Active')
+  )
+  const studentKey = String(student.id || student.regNo || '')
+  const siblingIdx = activeSiblings.findIndex((s) => String(s.id || s.regNo || '') === studentKey)
+  const siblingRank = siblingIdx >= 0 ? siblingIdx + 1 : 1
+
+  const siblingTargetRank = Number(settings?.siblingDiscountChild ?? 3)
+  const isSiblingDiscountEnabled = settings?.siblingDiscountEnabled !== false
+  const isThirdChild = isSiblingDiscountEnabled && siblingRank === siblingTargetRank
+
+  let discountPercent = 0
+  let isSiblingDiscount = false
+
+  if (isThirdChild) {
+    discountPercent = money(settings?.siblingDiscountPercent ?? 50)
+    isSiblingDiscount = true
+  } else {
+    discountPercent = money(student.discountPercent ?? student.discount_percent ?? student.discount ?? 0)
+  }
+
+  const maxDiscount = money(settings?.maxDiscountPercent ?? 100)
+  discountPercent = Math.min(discountPercent, maxDiscount)
+  const discountAmount = Math.round(baseTuition * (discountPercent / 100))
+  const netTuition = Math.max(0, baseTuition - discountAmount)
+
+  return {
+    discountPercent,
+    discountAmount,
+    isSiblingDiscount,
+    siblingRank,
+    netTuition,
+  }
+}
+
+/**
+ * Calculates Paper Fund, Exam Fee, and Other charges for a student in a month.
+ * Paper fund and Exam fee are charged ONLY in ticked months.
+ */
+export function calculateAncillaryCharges(student, settings = DEFAULT_SETTINGS, month) {
+  if (isNoFeeStudent(student, settings)) {
+    return { paperFund: 0, examFee: 0, other: 0 }
+  }
+
+  const className = student?.className || student?.class || ''
+  const schedule = getEffectiveFeeSchedule(settings, month)
+  const monthName = parseMonthName(month).toLowerCase()
+
+  const paperMonths = (settings?.paperFundMonths || []).map((m) => String(m).toLowerCase())
+  const hasPaperFund = paperMonths.includes(monthName)
+  const paperFund = hasPaperFund
+    ? money(schedule.paperFundRates?.[className] ?? settings?.paperFundRates?.[className] ?? settings?.paperFundRate ?? 500)
+    : 0
+
+  const examMonths = (settings?.examFeeMonths || []).map((m) => String(m).toLowerCase())
+  const hasExamFee = examMonths.includes(monthName)
+  const examFee = hasExamFee
+    ? money(schedule.examFeeRates?.[className] ?? settings?.examFeeRates?.[className] ?? settings?.examFeeRate ?? 0)
+    : 0
+
+  const other = money(student?.other ?? 0)
+
+  return { paperFund, examFee, other }
+}
+
+/**
+ * Pure calculation of a student's monthly bill.
+ * TotalPayable = Charges + Arrears
+ * Arrears(M) = max(0, TotalPayable(M-1) - Received(M-1))
+ */
+export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], settings = DEFAULT_SETTINGS, month, options = {}) {
+  const noFee = isNoFeeStudent(student, settings)
+  const className = student?.className || student?.class || ''
+  const regNo = String(student?.regNo || student?.id || '')
+  const studentId = String(student?.id || regNo)
+  const familyId = String(student?.familyId || '')
+
+  if (noFee) {
+    const openingArrears = money(options.openingArrears ?? options.previousRemaining ?? 0)
+    return {
+      studentId,
+      regNo,
+      name: student.name,
+      className,
+      familyId,
+      month,
+      tuition: 0,
+      discountPercent: 0,
+      discountAmount: 0,
+      siblingDiscount: 0,
+      isSiblingDiscount: false,
+      netTuition: 0,
+      paperFund: 0,
+      examFee: 0,
+      other: 0,
+      charges: 0,
+      arrears: openingArrears,
+      totalPayable: openingArrears,
+      alreadyReceived: 0,
+      remaining: openingArrears,
+      status: 'No Fee',
+      noFee: true,
+    }
+  }
+
+  const tuition = getStudentTuition(student, settings, month)
+  const { discountPercent, discountAmount, isSiblingDiscount, siblingRank, netTuition } =
+    calculateDiscounts(student, activeFamilyStudents, settings, tuition)
+  const { paperFund, examFee, other } = calculateAncillaryCharges(student, settings, month)
+
+  const charges = netTuition + paperFund + examFee + other
+
+  // Arrears computation: from previousBill or openingArrears
+  let arrears = 0
+  if (options.previousBill) {
+    const prevTotal = money(options.previousBill.totalPayable)
+    const prevRecv = money(options.previousBill.received ?? options.previousBill.alreadyReceived)
+    arrears = Math.max(0, prevTotal - prevRecv)
+  } else if (options.previousRemaining !== undefined) {
+    arrears = money(options.previousRemaining)
+  } else if (options.openingArrears !== undefined) {
+    arrears = money(options.openingArrears)
+  } else {
+    arrears = money(student.previousRemaining ?? 0)
+  }
+
+  const totalPayable = charges + arrears
+
+  // Single source of truth for payments
+  let alreadyReceived = 0
+  if (Array.isArray(options.payments)) {
+    alreadyReceived = options.payments
+      .filter((p) => (String(p.studentId) === studentId || String(p.regNo) === regNo) && p.month === month)
+      .reduce((sum, p) => sum + money(p.amount), 0)
+  } else if (options.received !== undefined) {
+    alreadyReceived = money(options.received)
+  }
+
+  const remaining = Math.max(0, totalPayable - alreadyReceived)
+  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
+    ? 'Paid'
+    : alreadyReceived > 0
+    ? 'Partial'
+    : 'Unpaid'
+
+  return {
+    studentId,
+    regNo,
+    name: student.name,
+    className,
+    familyId,
+    month,
+    tuition,
+    discountPercent,
+    discountAmount,
+    siblingDiscount: isSiblingDiscount ? discountAmount : 0,
+    isSiblingDiscount,
+    siblingRank,
+    netTuition,
+    paperFund,
+    examFee,
+    other,
+    charges,
+    arrears,
+    totalPayable,
+    alreadyReceived,
+    remaining,
+    status,
+    noFee: false,
+  }
+}
+
+/**
+ * Derive account summary dynamically from bill and payments table.
+ * All UI values (alreadyReceived, remaining, status) must be derived.
+ */
+export function deriveStudentAccount(bill, paymentsForStudentMonth = []) {
+  if (bill.noFee) {
+    return {
+      alreadyReceived: 0,
+      remaining: 0,
+      status: 'No Fee',
+    }
+  }
+  const totalPayable = money(bill.totalPayable)
+  const alreadyReceived = paymentsForStudentMonth.reduce((sum, p) => sum + money(p.amount), 0)
+  const remaining = Math.max(0, totalPayable - alreadyReceived)
+  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
+    ? 'Paid'
+    : alreadyReceived > 0
+    ? 'Partial'
+    : 'Unpaid'
+
+  return {
+    alreadyReceived,
+    remaining,
+    status,
+  }
+}
+
+/**
+ * Distribute a lump-sum family payment across eligible paying children:
+ * Order:
+ * 1. Oldest arrears first
+ * 2. Current month charges in admission order
+ *
+ * Example: 3000 -> 500 A arrears, 2000 A charges, 500 B charges, 1500 B remaining.
+ */
+export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmount, options = {}) {
+  const amountToDistribute = money(totalPaymentAmount)
+  const payingMembers = familyMembersWithBills
+    .filter((item) => !item.bill?.noFee && !isNoFeeStudent(item.student, options.settings))
+
+  // Sort by admission order
+  const sorted = sortSiblingsByAdmission(payingMembers.map((m) => m.student))
+    .map((student) => payingMembers.find((m) => String(m.student.id || m.student.regNo) === String(student.id || student.regNo)))
+
+  const totalDues = sorted.reduce((sum, item) => sum + money(item.bill?.remaining ?? item.bill?.totalPayable), 0)
+  if (amountToDistribute > totalDues) {
+    throw new Error(`Payment of Rs. ${amountToDistribute.toLocaleString()} exceeds family total remaining dues of Rs. ${totalDues.toLocaleString()}.`)
+  }
+
+  let unallocated = amountToDistribute
+  const allocations = sorted.map((item) => {
+    const student = item.student
+    const bill = item.bill || {}
+    const arrears = money(bill.arrears)
+    const charges = money(bill.charges)
+    const alreadyReceived = money(bill.alreadyReceived)
+
+    // How much of arrears is already paid vs remaining
+    const arrearsPaidAlready = Math.min(arrears, alreadyReceived)
+    const arrearsUnpaid = Math.max(0, arrears - arrearsPaidAlready)
+
+    // How much of charges is already paid vs remaining
+    const chargesPaidAlready = Math.max(0, alreadyReceived - arrears)
+    const chargesUnpaid = Math.max(0, charges - chargesPaidAlready)
+
+    return {
+      studentId: String(student.id || student.regNo),
+      regNo: String(student.regNo || student.id),
+      name: student.name,
+      className: student.className,
+      arrears,
+      charges,
+      arrearsUnpaid,
+      chargesUnpaid,
+      totalPayable: money(bill.totalPayable),
+      alreadyReceived,
+      allocatedArrears: 0,
+      allocatedCharges: 0,
+      allocatedTotal: 0,
+      finalReceived: alreadyReceived,
+      remainingDues: money(bill.remaining),
+    }
+  })
+
+  // Phase 1: Distribute to oldest arrears first (in admission order)
+  for (const item of allocations) {
+    if (unallocated <= 0) break
+    if (item.arrearsUnpaid > 0) {
+      const take = Math.min(unallocated, item.arrearsUnpaid)
+      item.allocatedArrears += take
+      item.allocatedTotal += take
+      unallocated -= take
+    }
+  }
+
+  // Phase 2: Distribute to current month charges in admission order
+  for (const item of allocations) {
+    if (unallocated <= 0) break
+    if (item.chargesUnpaid > 0) {
+      const take = Math.min(unallocated, item.chargesUnpaid)
+      item.allocatedCharges += take
+      item.allocatedTotal += take
+      unallocated -= take
+    }
+  }
+
+  // Finalize totals & remaining dues
+  for (const item of allocations) {
+    item.finalReceived = item.alreadyReceived + item.allocatedTotal
+    item.remainingDues = Math.max(0, item.totalPayable - item.finalReceived)
+  }
+
+  return {
+    allocations,
+    totalAllocated: amountToDistribute - unallocated,
+    unallocated,
+    totalRemainingFamilyDues: allocations.reduce((sum, a) => sum + a.remainingDues, 0),
+  }
+}
+
+/**
+ * Owner-only Fee Audit:
+ * Recalculates every student's bill from first principles and compares against saved bills.
+ */
+export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBills = [], payments = [], month) {
+  const activeStudents = students.filter((s) => (s.status || 'Active') === 'Active')
+  const familyGroups = new Map()
+
+  for (const s of activeStudents) {
+    const fid = String(s.familyId || s.fatherName || 'unknown')
+    if (!familyGroups.has(fid)) familyGroups.set(fid, [])
+    familyGroups.get(fid).push(s)
+  }
+
+  const discrepancies = []
+  let verifiedCount = 0
+
+  for (const student of activeStudents) {
+    const fid = String(student.familyId || student.fatherName || 'unknown')
+    const siblings = familyGroups.get(fid) || [student]
+
+    // Find saved bill
+    const savedBill = savedBills.find(
+      (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === month
+    )
+
+    // Recompute previous month arrears from payments
+    const previousDate = new Date(`${month} 1`)
+    previousDate.setMonth(previousDate.getMonth() - 1)
+    const previousMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(previousDate)
+    const prevBill = savedBills.find(
+      (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === previousMonth
+    )
+
+    const expectedBill = calculateStudentMonthlyBill(student, siblings, settings, month, {
+      previousBill: prevBill,
+      payments,
+    })
+
+    if (!savedBill) {
+      discrepancies.push({
+        studentId: student.id,
+        regNo: student.regNo,
+        name: student.name,
+        issue: 'Missing bill in saved state',
+        expected: expectedBill.totalPayable,
+        saved: null,
+        difference: expectedBill.totalPayable,
+      })
+      continue
+    }
+
+    const savedPayable = money(savedBill.totalPayable)
+    const savedCharges = money(savedBill.charges ?? (savedBill.tuition - (savedBill.siblingDiscount || 0) + (savedBill.paperFund || 0) + (savedBill.other || 0)))
+
+    const payableMatch = savedPayable === expectedBill.totalPayable
+    const chargesMatch = Math.abs(savedCharges - expectedBill.charges) <= 1
+
+    if (payableMatch && chargesMatch) {
+      verifiedCount += 1
+    } else {
+      discrepancies.push({
+        studentId: student.id,
+        regNo: student.regNo,
+        name: student.name,
+        className: student.className,
+        issue: 'Total payable or charges mismatch',
+        expectedTotal: expectedBill.totalPayable,
+        savedTotal: savedPayable,
+        expectedCharges: expectedBill.charges,
+        savedCharges,
+        difference: Math.abs(savedPayable - expectedBill.totalPayable),
+      })
+    }
+  }
+
+  const matches = discrepancies.length === 0
+  const message = matches
+    ? `All fees verified: ${verifiedCount} of ${activeStudents.length} students match the fee engine rules`
+    : `Fee audit found ${discrepancies.length} discrepancy(ies) out of ${activeStudents.length} students`
+
+  return {
+    verifiedCount,
+    totalCount: activeStudents.length,
+    matches,
+    message,
+    discrepancies,
+  }
+}

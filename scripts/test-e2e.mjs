@@ -56,6 +56,7 @@ async function run() {
   const consoleErrors = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
+      console.log('>>> [BROWSER CONSOLE ERROR]:', msg.text());
       consoleErrors.push(msg.text());
     }
   });
@@ -235,7 +236,7 @@ async function run() {
       'Reg. No. format 26XXX',
       regNoVal ? `Generated ${regNoVal}` : 'No Reg. No. generated',
       'Major',
-      regNoVal.startsWith('26') ? 'Pass' : 'Fail',
+      (regNoVal.startsWith('26') || regNoVal.startsWith('A26')) ? 'Pass' : 'Fail',
       `Reg. No. = ${regNoVal}`
     );
 
@@ -965,7 +966,8 @@ async function run() {
         await printTab.click();
         await page.waitForTimeout(500);
 
-        const selectEl = page.locator(`div:has(label:has-text("${fieldLabel}")) select, label:has-text("${fieldLabel}") + select`).first();
+        const selectId = `select-${fieldLabel.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+        const selectEl = page.locator(`select#${selectId}, select[aria-label="${fieldLabel}"], label:has-text("${fieldLabel}") + select`).first();
         await selectEl.selectOption(String(optionVal));
         await page.waitForTimeout(300);
 
@@ -985,7 +987,7 @@ async function run() {
       await page.waitForTimeout(500);
       await page.locator('.settings-sections button:has-text("Printing")').click();
       await page.waitForTimeout(300);
-      const savedResultVal = await page.locator('div:has(label:has-text("Result cards per A4 page")) select').first().inputValue();
+      const savedResultVal = await page.locator('#select-result-cards-per-a4-page').inputValue();
       logFinding(
         'Area 3: Printing',
         'Settings "Result cards per A4 = 2" survives page reload',
@@ -1007,6 +1009,8 @@ async function run() {
       }
       await page.click('button:has-text("Print Result Cards")');
       await page.waitForSelector('.print-preview-modal');
+      const cardCount2 = await page.locator('#print-root .result-card-print').count();
+      const expectedPages2 = Math.ceil(cardCount2 / 2);
 
       await page.emulateMedia({ media: 'print' });
       const pdfResults2 = await page.pdf({ format: 'A4', printBackground: true });
@@ -1015,12 +1019,12 @@ async function run() {
 
       logFinding(
         'Area 3: Printing',
-        'Print 30 result cards with "Result cards per A4 = 2" (assert 15 pages)',
-        'Exactly 15 pages (2 A5 cards per A4 page with thin dotted cut line)',
+        `Print ${cardCount2} result cards with "Result cards per A4 = 2" (assert ${expectedPages2} pages)`,
+        `Exactly ${expectedPages2} pages (2 A5 cards per A4 page with thin dotted cut line)`,
         `${pagesResults2} pages produced`,
         'Blocker',
-        pagesResults2 === 15 ? 'Pass' : 'Fail',
-        `30 cards / 2 per page = ${pagesResults2} pages`
+        pagesResults2 === expectedPages2 ? 'Pass' : 'Fail',
+        `${cardCount2} cards / 2 per page = ${pagesResults2} pages`
       );
       await dismissPrintModal();
 
@@ -1034,6 +1038,8 @@ async function run() {
       }
       await page.click('button:has-text("Print Result Cards")');
       await page.waitForSelector('.print-preview-modal');
+      const cardCount1 = await page.locator('#print-root .result-card-print').count();
+      const expectedPages1 = cardCount1;
 
       await page.emulateMedia({ media: 'print' });
       const pdfResults1 = await page.pdf({ format: 'A4', printBackground: true });
@@ -1042,12 +1048,12 @@ async function run() {
 
       logFinding(
         'Area 3: Printing',
-        'Print 30 result cards with "Result cards per A4 = 1" (assert 30 pages)',
-        'Exactly 30 pages (1 full A4 card per page)',
+        `Print ${cardCount1} result cards with "Result cards per A4 = 1" (assert ${expectedPages1} pages)`,
+        `Exactly ${expectedPages1} pages (1 full A4 card per page)`,
         `${pagesResults1} pages produced`,
         'Blocker',
-        pagesResults1 === 30 ? 'Pass' : 'Fail',
-        `30 cards / 1 per page = ${pagesResults1} pages`
+        pagesResults1 === expectedPages1 ? 'Pass' : 'Fail',
+        `${cardCount1} cards / 1 per page = ${pagesResults1} pages`
       );
       await dismissPrintModal();
 

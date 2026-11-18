@@ -348,7 +348,8 @@ describe('student persistence', () => {
     const stateAfter = await adapter.getState()
     const promotedStudent = stateAfter.students.find((s) => s.id === student.id)
     expect(promotedStudent.className).toBe('Eight')
-    expect(promotedStudent.classFee).toBe(1800) // Class 8 default fee
+    expect(promotedStudent.classFee).toBeUndefined() // Student record must NOT store class fee
+    expect(stateAfter.settings.feeRates[promotedStudent.className]).toBe(1800) // Class 8 default fee
     expect(promotedStudent.rollNo).toBe('1')
 
     // Verify historical marks in Class Seven are preserved
@@ -368,7 +369,8 @@ describe('student persistence', () => {
     const stateReverted = await adapter.getState()
     const revertedStudent = stateReverted.students.find((s) => s.id === student.id)
     expect(revertedStudent.className).toBe('Seven')
-    expect(revertedStudent.classFee).toBe(1500)
+    expect(revertedStudent.classFee).toBeUndefined()
+    expect(stateReverted.settings.feeRates[revertedStudent.className]).toBe(1500)
     expect(adapter.canUndoPromotion()).toBe(false)
   })
 

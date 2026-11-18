@@ -224,12 +224,12 @@
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
-    margin-bottom: 2mm !important;
-    height: 138mm !important;
-    max-height: 139mm !important;
+    margin-bottom: 1mm !important;
+    height: 133mm !important;
+    max-height: 134mm !important;
     overflow: hidden !important;
     border: 1px dashed #666 !important;
-    padding: 3.5mm 6mm !important;
+    padding: 3mm 6mm !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
     break-after: auto !important;
@@ -237,6 +237,10 @@
     display: flex !important;
     flex-direction: column !important;
     justify-content: space-between !important;
+  }
+  .result-card-sheet[data-cards="2"] .result-card-print:nth-child(2n+1) {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
   }
   .result-card-sheet[data-cards="2"] .result-card-print:nth-child(2n) {
     break-after: page !important;

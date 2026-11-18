@@ -2,17 +2,43 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as XLSX from 'xlsx'
 import {
-  Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, BarChart3, BookOpen,
+  Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
   Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign,
-  ClipboardList, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, Home,
-  Info, Key, Lock, LogOut, Menu, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
+  ClipboardList, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
+  Info, Key, Lock, LogOut, Medal, Menu, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapter.js'
-import { calculateClassResults, calculateFamilyBills, calculateStudentBill, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, mergeClassOrder, nextRegistrationNumber } from './lib/fees.js'
+import {
+  calculateClassResults,
+  calculateClassStats,
+  calculateFamilyBills,
+  calculateStudentBill,
+  calculateStudentMonthlyBill,
+  deriveStudentAccount,
+  distributeFamilyPayment,
+  auditBills,
+  naturalCompare,
+  isNoFeeStudent,
+  canPrintVoucher,
+  DEFAULT_FEE_RATES,
+  DEFAULT_SETTINGS,
+  mergeClassOrder,
+  nextRegistrationNumber,
+} from './lib/fees.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
-import { getActiveSession, setActiveSession, getLocalAuth, initializeFirstRunPasswords, getLockoutState, setRememberMeEnabled } from './lib/auth.js'
+import {
+  getActiveSession,
+  setActiveSession,
+  getLocalAuth,
+  initializeFirstRunPasswords,
+  getLockoutState,
+  setRememberMeEnabled,
+  listLocalUsers,
+  saveLocalUser,
+  deactivateLocalUser,
+} from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 import {
   Button, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter,
@@ -669,7 +695,7 @@ function App() {
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
-            {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} />}
+            {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
             {page === 'Excel Import' && <ImportPage imported={importRows} errors={importErrors} onFile={handleExcelFile} onImport={importWorkbook} onFixFamilies={fixMissingFamilies} />}
@@ -740,9 +766,11 @@ function AuthBrandPanel({ settings }) {
 
 function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   const [step, setStep] = useState(1) // Step 1: Owner, Step 2: Admin
+  const [ownerName, setOwnerName] = useState('Muhammad Tariq')
   const [ownerPassword, setOwnerPassword] = useState('')
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
   const [showOwnerPassword, setShowOwnerPassword] = useState(false)
+  const [adminName, setAdminName] = useState('Ayesha Khan')
   const [adminPassword, setAdminPassword] = useState('')
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('')
   const [showAdminPassword, setShowAdminPassword] = useState(false)
@@ -752,6 +780,10 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   const handleNext = (e) => {
     e.preventDefault()
     setError('')
+    if (!ownerName.trim()) {
+      setError('Please enter the School Owner’s name.')
+      return
+    }
     if (ownerPassword.length < 6) {
       setError('Owner password must be at least 6 characters long.')
       return
@@ -766,6 +798,10 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   const handleFinish = async (e) => {
     e.preventDefault()
     setError('')
+    if (!adminName.trim()) {
+      setError('Please enter the Administrator’s name.')
+      return
+    }
     if (adminPassword.length < 6) {
       setError('Admin password must be at least 6 characters long.')
       return
@@ -776,8 +812,13 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
     }
     setSaving(true)
     try {
-      await initializeFirstRunPasswords({ ownerPassword, adminPassword })
-      onComplete?.({ role: 'Owner', name: 'School Owner' })
+      await initializeFirstRunPasswords({
+        ownerPassword,
+        adminPassword,
+        ownerName: ownerName.trim() || 'Muhammad Tariq',
+        adminName: adminName.trim() || 'Ayesha Khan',
+      })
+      onComplete?.({ role: 'Owner', name: ownerName.trim() || 'Muhammad Tariq' })
     } catch (err) {
       setError(err.message)
       setSaving(false)
@@ -816,6 +857,18 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
             {step === 1 ? (
               <form onSubmit={handleNext} className="login-fields-form">
                 <label>
+                  <span>School Owner name</span>
+                  <input
+                    type="text"
+                    value={ownerName}
+                    onChange={(e) => { setOwnerName(e.target.value); setError('') }}
+                    placeholder="e.g. Muhammad Tariq"
+                    required
+                    autoFocus
+                  />
+                </label>
+
+                <label>
                   <span>Owner password</span>
                   <div className="password-input-wrapper">
                     <input
@@ -824,7 +877,6 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                       onChange={(e) => { setOwnerPassword(e.target.value); setError('') }}
                       placeholder="At least 6 characters"
                       required
-                      autoFocus
                     />
                     <button
                       type="button"
@@ -866,6 +918,18 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
             ) : (
               <form onSubmit={handleFinish} className="login-fields-form">
                 <label>
+                  <span>Administrator name</span>
+                  <input
+                    type="text"
+                    value={adminName}
+                    onChange={(e) => { setAdminName(e.target.value); setError('') }}
+                    placeholder="e.g. Ayesha Khan"
+                    required
+                    autoFocus
+                  />
+                </label>
+
+                <label>
                   <span>Administrator password</span>
                   <div className="password-input-wrapper">
                     <input
@@ -874,7 +938,6 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                       onChange={(e) => { setAdminPassword(e.target.value); setError('') }}
                       placeholder="At least 6 characters"
                       required
-                      autoFocus
                     />
                     <button
                       type="button"
@@ -939,6 +1002,22 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(getLockoutState)
+  const [users, setUsers] = useState(() => listLocalUsers())
+  const [selectedUserKey, setSelectedUserKey] = useState('')
+
+  const roleUsers = useMemo(() => {
+    return users.filter((u) => u.role === role && u.active !== false)
+  }, [users, role])
+
+  const effectiveSelectedUser = useMemo(() => {
+    return roleUsers.find((u) => u.key === selectedUserKey || u.id === selectedUserKey || u.name === selectedUserKey) || roleUsers[0]
+  }, [roleUsers, selectedUserKey])
+
+  useEffect(() => {
+    if (roleUsers.length && (!selectedUserKey || !roleUsers.some((u) => u.key === selectedUserKey || u.name === selectedUserKey))) {
+      setSelectedUserKey(roleUsers[0]?.name || roleUsers[0]?.key || '')
+    }
+  }, [role, roleUsers])
 
   useEffect(() => {
     if (!lockout.isLocked) return undefined
@@ -963,8 +1042,8 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     setSubmitting(true)
     setError('')
     try {
-      const name = role === 'Owner' ? 'School Owner' : 'School Administrator'
-      await onLogin(role, name, password)
+      const targetName = effectiveSelectedUser?.name || (role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan')
+      await onLogin(role, targetName, password)
     } catch (loginError) {
       setError(loginError.message)
       setLockout(getLockoutState())
@@ -983,7 +1062,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
             <div className="login-form-header">
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
-              <p>Choose your role and enter your password.</p>
+              <p>Choose your account and enter your password.</p>
             </div>
 
             {lockout.isLocked && (
@@ -997,9 +1076,9 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
             )}
 
             <form onSubmit={submit} className="login-fields-form">
-              {/* Two Big Selectable Role Cards */}
+              {/* Selectable Role Cards */}
               <div className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-700">Select your account</span>
+                <span className="text-xs font-bold text-slate-700">Select your account role</span>
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
@@ -1025,7 +1104,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     </div>
                     <div>
                       <strong className="block text-sm font-extrabold text-slate-900">Owner</strong>
-                      <span className="text-[11px] text-slate-500 font-medium">Full settings & fees</span>
+                      <span className="text-[11px] text-slate-500 font-medium">Muhammad Tariq</span>
                     </div>
                   </button>
 
@@ -1053,10 +1132,33 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     </div>
                     <div>
                       <strong className="block text-sm font-extrabold text-slate-900">Admin</strong>
-                      <span className="text-[11px] text-slate-500 font-medium">Daily school desk</span>
+                      <span className="text-[11px] text-slate-500 font-medium">Ayesha Khan</span>
                     </div>
                   </button>
                 </div>
+              </div>
+
+              {/* Select User Name if multiple or show active name */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-bold text-slate-700">Account holder name</span>
+                {roleUsers.length > 1 ? (
+                  <select
+                    className="w-full h-11 px-3 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
+                    value={effectiveSelectedUser?.name || ''}
+                    onChange={(e) => { setSelectedUserKey(e.target.value); setError('') }}
+                  >
+                    {roleUsers.map((u) => (
+                      <option key={u.id || u.key} value={u.name}>
+                        {u.name} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-bold text-slate-800">
+                    <span>{effectiveSelectedUser?.name || (role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan')}</span>
+                    <span className="text-slate-400 font-normal">{role}</span>
+                  </div>
+                )}
               </div>
 
               <label>
@@ -1065,7 +1167,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    placeholder={`Enter ${role} password`}
+                    placeholder={`Enter password for ${effectiveSelectedUser?.name || role}`}
                     disabled={lockout.isLocked}
                     onChange={(event) => {
                       setPassword(event.target.value)
@@ -1761,13 +1863,21 @@ export function ProfilePage({
     return rec.includes(id) || rec.includes(regNo) || details.includes(regNo) || oldStr.includes(regNo) || newStr.includes(regNo)
   })
 
-  const openVoucher = (billMonth, title) => onPreview({
-    type: 'vouchers',
-    students: [student],
-    month: billMonth,
-    title,
-    summary: `${student.name} · ${billMonth}`,
-  })
+  const [voucherBlockModal, setVoucherBlockModal] = useState(false)
+
+  const openVoucher = (billMonth, title) => {
+    if (!canPrintVoucher(student, state?.settings)) {
+      setVoucherBlockModal(true)
+      return
+    }
+    onPreview({
+      type: 'vouchers',
+      students: [student],
+      month: billMonth,
+      title,
+      summary: `${student.name} · ${billMonth}`,
+    })
+  }
 
   return (
     <div className="space-y-6">
@@ -2485,24 +2595,52 @@ export function ProfilePage({
           </CardContent>
         </Card>
       )}
+
+      {voucherBlockModal && (
+        <div className="modal-overlay" onMouseDown={() => setVoucherBlockModal(false)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-center gap-3 text-amber-600">
+              <AlertTriangle size={24} />
+              <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Voucher cannot be printed. {student.name} is a {student.exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+            </p>
+            <div className="flex justify-end pt-2">
+              <Button variant="primary" onClick={() => setVoucherBlockModal(false)}>
+                OK
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
-function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClose, onApply }) {
+function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClose, onApply, settings = DEFAULT_SETTINGS }) {
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(() => toDisplayDate(new Date().toISOString().slice(0, 10)))
+
+  // Exclude No Fee students from payment collection
+  const payingStudents = useMemo(() => {
+    return familyStudents.filter((s) => !isNoFeeStudent(s, settings))
+  }, [familyStudents, settings])
+
+  const skippedStudents = useMemo(() => {
+    return familyStudents.filter((s) => isNoFeeStudent(s, settings))
+  }, [familyStudents, settings])
 
   const distribution = useMemo(() => {
     let unallocated = Math.max(0, Number(amount || 0))
     const result = {}
-    for (const student of familyStudents) {
+    for (const student of payingStudents) {
       result[student.id] = { arrearsPaid: 0, currentPaid: 0, totalPaid: 0 }
     }
 
-    // 1. Arrears first
-    for (const student of familyStudents) {
-      const bill = bills.get(String(student.id)) || {}
+    // 1. Arrears first across siblings in admission order
+    for (const student of payingStudents) {
+      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
       const arrears = Math.max(0, Number(bill.arrears || 0))
       if (arrears > 0 && unallocated > 0) {
         const pay = Math.min(unallocated, arrears)
@@ -2512,10 +2650,12 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
       }
     }
 
-    // 2. Current month charges next
-    for (const student of familyStudents) {
-      const bill = bills.get(String(student.id)) || {}
-      const currentCharges = Math.max(0, Number(bill.totalPayable || 0) - Number(bill.arrears || 0))
+    // 2. Current month charges next in admission order
+    for (const student of payingStudents) {
+      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
+      const totalPayable = Math.max(0, Number(bill.totalPayable || 0))
+      const arrears = Math.max(0, Number(bill.arrears || 0))
+      const currentCharges = Math.max(0, totalPayable - arrears)
       if (currentCharges > 0 && unallocated > 0) {
         const pay = Math.min(unallocated, currentCharges)
         result[student.id].currentPaid = pay
@@ -2525,39 +2665,51 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
     }
 
     return { result, leftover: unallocated }
-  }, [amount, familyStudents, bills])
+  }, [amount, payingStudents, bills])
 
-  const totalFamilyPayable = familyStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.totalPayable || 0), 0)
-  const totalFamilyArrears = familyStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.arrears || 0), 0)
+  const totalFamilyPayable = payingStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.totalPayable || 0), 0)
+  const totalFamilyArrears = payingStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.arrears || 0), 0)
+  const totalAllocated = Object.values(distribution.result).reduce((sum, r) => sum + r.totalPaid, 0)
+  const remainingFamilyDues = Math.max(0, totalFamilyPayable - totalAllocated)
 
   const handleApply = () => {
-    onApply(distribution.result, date)
+    onApply(Number(amount || 0), toIsoDate(date))
     onClose()
   }
 
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <section className="modal-card max-w-xl">
+      <section className="modal-card max-w-xl" role="dialog" aria-modal="true">
         <div className="modal-heading">
           <div>
             <span className="eyebrow">FAMILY PAYMENT DISTRIBUTION</span>
             <h2 className="text-[22px] font-bold text-slate-900">Receive for Family {familyId}</h2>
-            <p className="text-xs text-slate-500">Father: <strong>{fatherName}</strong> · {familyStudents.length} students enrolled</p>
+            <p className="text-xs text-slate-500">Father: <strong>{fatherName}</strong> · {payingStudents.length} billable children</p>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button>
         </div>
 
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+          <div className="grid grid-cols-3 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
             <div>
-              <span className="text-slate-500 block font-medium">Total Family Arrears:</span>
+              <span className="text-slate-500 block font-medium">Family Arrears:</span>
               <strong className="text-slate-900 text-sm">{formatMoney(totalFamilyArrears)}</strong>
             </div>
             <div>
               <span className="text-slate-500 block font-medium">Total Family Payable:</span>
               <strong className="text-[#1e3a8a] text-sm">{formatMoney(totalFamilyPayable)}</strong>
             </div>
+            <div>
+              <span className="text-slate-500 block font-medium">Remaining After Payment:</span>
+              <strong className="text-amber-700 text-sm">{formatMoney(remainingFamilyDues)}</strong>
+            </div>
           </div>
+
+          {skippedStudents.length > 0 && (
+            <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-lg">
+              Note: {skippedStudents.map((s) => s.name).join(', ')} excluded from family voucher and payment ({skippedStudents.map((s) => s.exemptionStatus || 'No Fee').join(', ')}).
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block text-xs font-bold text-slate-700">
@@ -2583,7 +2735,7 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
           </div>
 
           <div className="text-xs text-slate-500 font-medium bg-blue-50/70 p-2.5 rounded-lg border border-blue-200">
-            Payment automatically distributes: <strong>1. Oldest arrears first</strong>, then <strong>2. Current month charges</strong>.
+            Payment distributes automatically: <strong>1. Oldest arrears first</strong>, then <strong>2. Current month charges in admission order</strong>.
           </div>
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -2598,8 +2750,8 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {familyStudents.map((s) => {
-                  const bill = bills.get(String(s.id)) || {}
+                {payingStudents.map((s) => {
+                  const bill = bills.get(String(s.id)) || bills.get(String(s.regNo)) || {}
                   const allocated = distribution.result[s.id]?.totalPaid || 0
                   const remaining = Math.max(0, Number(bill.totalPayable || 0) - allocated)
                   return (
@@ -2639,6 +2791,226 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
   )
 }
 
+function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, onClose, onRefresh, role = 'Admin', username = 'Admin', onPreview }) {
+  const isOwner = role === 'Owner'
+
+  const studentPayments = payments.filter((p) =>
+    (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
+     String(p.studentId) === String(student.regNo) || String(p.regNo) === String(student.regNo)) &&
+    p.month === month
+  )
+
+  const totalReceived = studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+  const remaining = Math.max(0, totalPayable - totalReceived)
+
+  const handleDelete = async (paymentId) => {
+    if (!isOwner) return
+    const reason = window.prompt(`Enter a reason for deleting this payment of Rs. ${formatMoney(studentPayments.find((p) => p.id === paymentId)?.amount || 0)}:`)
+    if (reason === null) return
+    try {
+      await dataAdapter.deletePayment(paymentId, username, role, reason)
+      await onRefresh()
+    } catch (err) {
+      alert(`Could not delete payment: ${err.message}`)
+    }
+  }
+
+  const handleEdit = async (payment) => {
+    if (!isOwner) return
+    const newAmountStr = window.prompt(`Enter new amount for payment ${payment.receiptNo || ''}:`, String(payment.amount))
+    if (newAmountStr === null) return
+    const newAmount = Number(newAmountStr)
+    if (!Number.isFinite(newAmount) || newAmount <= 0) {
+      alert('Please enter a valid positive amount.')
+      return
+    }
+    const newDate = window.prompt(`Enter new payment date (YYYY-MM-DD):`, payment.date || new Date().toISOString().slice(0, 10))
+    if (newDate === null) return
+    const reason = window.prompt('Enter reason for editing this payment:', 'Owner correction')
+    if (reason === null) return
+    try {
+      await dataAdapter.editPayment(payment.id, newAmount, newDate, username, role, reason)
+      await onRefresh()
+    } catch (err) {
+      alert(`Could not edit payment: ${err.message}`)
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <section className="modal-card max-w-2xl" role="dialog" aria-modal="true">
+        <div className="modal-heading">
+          <div>
+            <span className="eyebrow">PAYMENT HISTORY & RECEIPTS</span>
+            <h2 className="text-xl font-bold text-slate-900">{student.name} · {month}</h2>
+            <p className="text-xs text-slate-500">
+              Class {student.className} · Reg. {student.regNo} · Family {student.familyId || '—'}
+            </p>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+            <div>
+              <span className="text-slate-500 block font-medium">Total Payable:</span>
+              <strong className="text-slate-900 text-sm">{formatMoney(totalPayable)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block font-medium">Already Received:</span>
+              <strong className="text-emerald-700 text-sm">{formatMoney(totalReceived)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block font-medium">Remaining Dues:</span>
+              <strong className="text-slate-900 text-sm">{formatMoney(remaining)}</strong>
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                <tr>
+                  <th className="p-3">Date</th>
+                  <th className="p-3">Receipt No.</th>
+                  <th className="p-3 text-right">Amount</th>
+                  <th className="p-3">Received By</th>
+                  <th className="p-3 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {studentPayments.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-6 text-center text-slate-400 italic">
+                      No payments recorded for this student for {month}.
+                    </td>
+                  </tr>
+                ) : (
+                  studentPayments.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50">
+                      <td className="p-3 font-mono text-slate-600">{toDisplayDate(p.date)}</td>
+                      <td className="p-3 font-mono font-bold text-slate-800">{p.receiptNo || '—'}</td>
+                      <td className="p-3 text-right font-extrabold text-emerald-700">{formatMoney(p.amount)}</td>
+                      <td className="p-3 text-slate-600">{p.user || 'Admin'}</td>
+                      <td className="p-3 text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onPreview && onPreview({
+                              type: 'vouchers',
+                              students: [student],
+                              month,
+                              title: `Fee Receipt · ${student.name}`,
+                              summary: `Receipt ${p.receiptNo || ''} · ${month}`,
+                            })}
+                            className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="Print payment receipt"
+                          >
+                            <Printer size={15} />
+                          </button>
+                          {isOwner && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleEdit(p)}
+                                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                title="Edit payment (Owner only)"
+                              >
+                                <Settings size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(p.id)}
+                                className="p-1.5 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition-colors"
+                                title="Delete payment (Owner only)"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="modal-footer pt-2">
+            <button type="button" className="secondary-button" onClick={onClose}>Close</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function RecalculateBillsModal({ month, changes = [], onClose, onConfirm, loading = false }) {
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <section className="modal-card max-w-xl" role="dialog" aria-modal="true">
+        <div className="modal-heading">
+          <div>
+            <span className="eyebrow">SETTINGS SYNCHRONIZATION</span>
+            <h2 className="text-xl font-bold text-slate-900">Recalculate Bills for {month}</h2>
+            <p className="text-xs text-slate-500">
+              Preview student bill updates before applying changes. Recorded payments will be preserved.
+            </p>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="text-xs text-slate-600 bg-blue-50/70 p-3 rounded-xl border border-blue-200">
+            <strong>{changes.length} student bill{changes.length === 1 ? '' : 's'}</strong> will be updated to match the latest fee schedules and settings.
+          </div>
+
+          <div className="border border-slate-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200 sticky top-0">
+                <tr>
+                  <th className="p-2.5">Student</th>
+                  <th className="p-2.5">Class</th>
+                  <th className="p-2.5 text-right">Old Payable</th>
+                  <th className="p-2.5 text-right">New Payable</th>
+                  <th className="p-2.5 text-right">Difference</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {changes.map((c) => (
+                  <tr key={c.studentId} className="hover:bg-slate-50">
+                    <td className="p-2.5 font-bold text-slate-800">{c.name}</td>
+                    <td className="p-2.5 text-slate-500">{c.className}</td>
+                    <td className="p-2.5 text-right text-slate-600">{formatMoney(c.oldPayable)}</td>
+                    <td className="p-2.5 text-right font-extrabold text-[#1e3a8a]">{formatMoney(c.newPayable)}</td>
+                    <td className={`p-2.5 text-right font-bold ${c.difference > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {c.difference > 0 ? `+${formatMoney(c.difference)}` : formatMoney(c.difference)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="modal-footer pt-3">
+            <button type="button" className="secondary-button" onClick={onClose} disabled={loading}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={onConfirm}
+              disabled={loading}
+            >
+              {loading ? 'Recalculating...' : 'Confirm Recalculation'}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 export function FeeRegister({
   students,
   allStudents = students,
@@ -2665,6 +3037,10 @@ export function FeeRegister({
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
+  const [familyModal, setFamilyModal] = useState(null)
+  const [paymentHistoryModal, setPaymentHistoryModal] = useState(null)
+  const [recalculateModal, setRecalculateModal] = useState(null)
+  const [guideDismissed, setGuideDismissed] = useState(() => localStorage.getItem('ams-fee-guide-dismissed') === 'true')
 
   const hasBillsThisMonth = (state?.bills || []).some((b) => b.month === month)
   const targetDate = parseMonthYear(month)
@@ -2673,40 +3049,11 @@ export function FeeRegister({
   const isBeyondNextMonth = targetDate.getFullYear() > nextMonthDate.getFullYear() ||
     (targetDate.getFullYear() === nextMonthDate.getFullYear() && targetDate.getMonth() > nextMonthDate.getMonth())
   const nextMonthString = monthForDate(nextMonthDate)
-  const [guideDismissed, setGuideDismissed] = useState(() => localStorage.getItem('ams-fee-guide-dismissed') === 'true')
-  const [familyModal, setFamilyModal] = useState(null)
 
-  // Initialize or re-sync draft values when month or bills change
+  // Clear drafts when month changes
   useEffect(() => {
-    setDrafts((prev) => {
-      let changed = false
-      const next = { ...prev }
-      for (const student of allStudents) {
-        const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-        const billRec = bill.received !== undefined && bill.received !== null && bill.received !== '' ? String(bill.received) : ''
-        const billDate = toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10))
-        const existing = prev[student.id]
-
-        if (!existing) {
-          next[student.id] = {
-            received: billRec,
-            date: billDate,
-            receivedError: '',
-            dateError: '',
-          }
-          changed = true
-        } else if (existing.received !== billRec && !existing.receivedError) {
-          next[student.id] = {
-            ...existing,
-            received: billRec,
-            date: existing.date || billDate,
-          }
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
-  }, [month, bills, allStudents])
+    setDrafts({})
+  }, [month])
 
   const familyGroups = useMemo(() => {
     const map = new Map()
@@ -2718,16 +3065,63 @@ export function FeeRegister({
     return map
   }, [allStudents])
 
+  // Compute student dynamic account data
+  const studentAccountData = useMemo(() => {
+    const map = new Map()
+    for (const student of allStudents) {
+      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
+      const isNoFee = isNoFeeStudent(student, state?.settings) || Boolean(bill.noFee)
+
+      const studentPayments = (state?.payments || []).filter((p) =>
+        (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
+         String(p.studentId) === String(student.regNo) || String(p.regNo) === String(student.regNo)) &&
+        p.month === month
+      )
+
+      const totalPayable = isNoFee ? 0 : Number(bill.totalPayable || 0)
+      const arrears = isNoFee ? 0 : Number(bill.arrears || 0)
+      const chargesThisMonth = isNoFee ? 0 : Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
+        + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
+
+      const alreadyReceived = isNoFee ? 0 : studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+      const remainingDues = isNoFee ? 0 : Math.max(0, totalPayable - alreadyReceived)
+
+      const draft = drafts[student.id] || { receiveNow: '', error: '' }
+      const enteredNow = isNoFee ? 0 : Number(draft.receiveNow || 0)
+      const liveRemaining = isNoFee ? 0 : Math.max(0, remainingDues - enteredNow)
+
+      const status = isNoFee
+        ? 'No Fee'
+        : liveRemaining === 0 && (totalPayable > 0 || alreadyReceived + enteredNow > 0)
+        ? 'Paid'
+        : (alreadyReceived + enteredNow > 0)
+        ? 'Partial'
+        : 'Unpaid'
+
+      map.set(student.id, {
+        student,
+        bill,
+        isNoFee,
+        totalPayable,
+        arrears,
+        chargesThisMonth,
+        alreadyReceived,
+        remainingDues,
+        enteredNow,
+        liveRemaining,
+        status,
+        draft,
+        studentPayments,
+      })
+    }
+    return map
+  }, [allStudents, bills, state?.payments, state?.settings, month, drafts])
+
   const visibleStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return students.filter((student) => {
-      const bill = bills.get(String(student.id)) || {}
-      const payable = Number(bill.totalPayable || 0)
-      const draft = drafts[student.id]
-      const received = draft?.received !== undefined && draft.received !== ''
-        ? Number(draft.received)
-        : Number(bill.received || 0)
-      const remaining = Math.max(0, payable - received)
+      const acc = studentAccountData.get(student.id)
+      if (!acc) return false
 
       if (q) {
         const nameMatch = student.name?.toLowerCase().includes(q)
@@ -2738,37 +3132,32 @@ export function FeeRegister({
       }
 
       if (statusFilter === 'Unpaid') {
-        return !bill.noFee && received === 0 && remaining > 0
+        return !acc.isNoFee && acc.alreadyReceived + acc.enteredNow === 0 && acc.liveRemaining > 0
       }
       if (statusFilter === 'Partial') {
-        return !bill.noFee && received > 0 && remaining > 0
+        return !acc.isNoFee && acc.alreadyReceived + acc.enteredNow > 0 && acc.liveRemaining > 0
       }
       if (statusFilter === 'Paid') {
-        return !bill.noFee && remaining === 0
+        return !acc.isNoFee && acc.liveRemaining === 0
       }
 
       return true
     })
-  }, [students, bills, drafts, searchQuery, statusFilter])
+  }, [students, studentAccountData, searchQuery, statusFilter])
 
   const visibleIds = useMemo(() => new Set(visibleStudents.map((s) => String(s.id))), [visibleStudents])
 
   const dirtyCount = useMemo(() => {
     return allStudents.filter((student) => {
-      const bill = bills.get(String(student.id)) || {}
       const draft = drafts[student.id]
-      if (!draft) return false
-      const origPaid = bill.received ? String(bill.received) : ''
-      const origDate = toDisplayDate(bill.paymentDate || '')
-      return (draft.received !== origPaid && !(draft.received === '' && !origPaid))
-        || (draft.received && draft.date !== origDate)
+      return draft && Number(draft.receiveNow || 0) > 0
     }).length
-  }, [allStudents, bills, drafts])
+  }, [allStudents, drafts])
 
   const isDirty = dirtyCount > 0
 
   const hasErrors = useMemo(() => {
-    return Object.values(drafts).some((d) => Boolean(d.receivedError || d.dateError))
+    return Object.values(drafts).some((d) => Boolean(d.error))
   }, [drafts])
 
   useEffect(() => {
@@ -2778,51 +3167,28 @@ export function FeeRegister({
     return () => window.removeEventListener('beforeunload', preventUnload)
   }, [isDirty])
 
-  const handleReceivedChange = (studentId, rawValue, totalPayable) => {
+  const handleReceiveNowChange = (studentId, rawValue, maxRemaining) => {
     const cleanValue = rawValue.replace(/[^\d]/g, '')
     const num = cleanValue === '' ? 0 : Number(cleanValue)
     let error = ''
-    if (num > totalPayable) {
-      error = `Exceeds total of ${formatMoney(totalPayable)}`
-    }
-    setDrafts((curr) => {
-      const existing = curr[studentId] || {}
-      return {
-        ...curr,
-        [studentId]: {
-          ...existing,
-          received: cleanValue,
-          date: existing.date || toDisplayDate(new Date().toISOString().slice(0, 10)),
-          receivedError: error,
-        },
-      }
-    })
-  }
-
-  const handleDateChange = (studentId, rawValue) => {
-    let error = ''
-    if (rawValue && !/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(rawValue.trim())) {
-      error = 'Enter dd/mm/yyyy'
+    if (num > maxRemaining) {
+      error = `Exceeds remaining dues of ${formatMoney(maxRemaining)}`
     }
     setDrafts((curr) => ({
       ...curr,
       [studentId]: {
-        ...curr[studentId],
-        date: rawValue,
-        dateError: error,
+        receiveNow: cleanValue,
+        error,
       },
     }))
   }
 
-  const fillPaidInFull = (studentId, totalPayable) => {
+  const fillPaidInFull = (studentId, maxRemaining) => {
     setDrafts((curr) => ({
       ...curr,
       [studentId]: {
-        ...curr[studentId],
-        received: String(totalPayable),
-        date: toDisplayDate(new Date().toISOString().slice(0, 10)),
-        receivedError: '',
-        dateError: '',
+        receiveNow: String(maxRemaining),
+        error: '',
       },
     }))
   }
@@ -2832,21 +3198,21 @@ export function FeeRegister({
     try {
       setSaving(true)
       let count = 0
+      const todayIso = new Date().toISOString().slice(0, 10)
       for (const student of allStudents) {
-        const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
         const draft = drafts[student.id]
-        if (!draft) continue
-        const origPaid = bill.received !== undefined && bill.received !== null ? String(bill.received) : ''
-        const origDate = toDisplayDate(bill.paymentDate || '')
-        const changed = (draft.received !== origPaid && !(draft.received === '' && !origPaid))
-          || (draft.received && draft.date !== origDate)
-        if (changed) {
-          const num = Number(draft.received || 0)
-          const isoDate = toIsoDate(draft.date) || new Date().toISOString().slice(0, 10)
-          await onSetReceived({ ...bill, studentId: student.id, student, month }, num, isoDate)
+        const amount = Number(draft?.receiveNow || 0)
+        if (amount > 0) {
+          await dataAdapter.recordStudentPayment({
+            studentId: student.id,
+            month,
+            amount,
+            date: todayIso,
+          }, state?.user || 'Admin')
           count++
         }
       }
+      setDrafts({})
       await refresh()
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 3000)
@@ -2860,22 +3226,34 @@ export function FeeRegister({
 
   const discardChanges = () => {
     if (!window.confirm('Discard all unsaved payments in this register view?')) return
-    const nextDrafts = {}
-    for (const student of allStudents) {
-      const bill = bills.get(String(student.id)) || {}
-      nextDrafts[student.id] = {
-        received: bill.received ? String(bill.received) : '',
-        date: toDisplayDate(bill.paymentDate || new Date().toISOString().slice(0, 10)),
-        receivedError: '',
-        dateError: '',
-      }
-    }
-    setDrafts(nextDrafts)
+    setDrafts({})
   }
 
-  const dismissGuide = () => {
-    localStorage.setItem('ams-fee-guide-dismissed', 'true')
-    setGuideDismissed(true)
+  const handleRecalculateClick = async () => {
+    try {
+      const changes = await dataAdapter.previewRecalculateBills({ month })
+      if (!changes.length) {
+        if (flash) flash(`Bills for ${month} are already up to date with current settings.`)
+        return
+      }
+      setRecalculateModal({ changes, loading: false })
+    } catch (err) {
+      if (flash) flash(`Could not preview bill recalculation: ${err.message}`, 'error')
+    }
+  }
+
+  const confirmRecalculation = async () => {
+    if (!recalculateModal) return
+    try {
+      setRecalculateModal((prev) => ({ ...prev, loading: true }))
+      const res = await dataAdapter.recalculateBills({ month }, state?.user || 'Admin')
+      await refresh()
+      setRecalculateModal(null)
+      if (flash) flash(`${res.updatedCount} bills recalculated for ${month}.`)
+    } catch (err) {
+      if (flash) flash(`Recalculation failed: ${err.message}`, 'error')
+      setRecalculateModal((prev) => ({ ...prev, loading: false }))
+    }
   }
 
   const summary = useMemo(() => {
@@ -2887,22 +3265,17 @@ export function FeeRegister({
     let noFeeCount = 0
 
     for (const student of students) {
-      const bill = bills.get(String(student.id)) || {}
-      const payable = Number(bill.totalPayable || 0)
-      const draft = drafts[student.id]
-      const received = draft?.received !== undefined && draft.received !== ''
-        ? Number(draft.received)
-        : Number(bill.received || 0)
-      const remaining = Math.max(0, payable - received)
+      const acc = studentAccountData.get(student.id)
+      if (!acc) continue
 
-      totalExpected += payable
-      totalReceived += received
+      totalExpected += acc.totalPayable
+      totalReceived += acc.alreadyReceived + acc.enteredNow
 
-      if (bill.noFee) {
+      if (acc.isNoFee) {
         noFeeCount++
-      } else if (remaining === 0) {
+      } else if (acc.liveRemaining === 0) {
         paidCount++
-      } else if (received > 0) {
+      } else if (acc.alreadyReceived + acc.enteredNow > 0) {
         partialCount++
       } else {
         unpaidCount++
@@ -2919,7 +3292,7 @@ export function FeeRegister({
       unpaidCount,
       noFeeCount,
     }
-  }, [students, bills, drafts])
+  }, [students, studentAccountData])
 
   return (
     <div className="space-y-6">
@@ -2929,7 +3302,7 @@ export function FeeRegister({
         breadcrumbs={[{ label: 'Dashboard' }, { label: 'Fee Register' }]}
       />
 
-      {/* 3-Step Dismissible Guide (Point C) */}
+      {/* Dismissible Guide */}
       {!guideDismissed && (
         <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-start gap-3">
@@ -2945,7 +3318,7 @@ export function FeeRegister({
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-full bg-blue-200 text-blue-900 font-bold flex items-center justify-center text-[11px]">2</span>
-                  Type the amount received
+                  Type the amount in Receive now (Remaining updates live)
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-full bg-blue-200 text-blue-900 font-bold flex items-center justify-center text-[11px]">3</span>
@@ -2956,7 +3329,10 @@ export function FeeRegister({
           </div>
           <button
             type="button"
-            onClick={dismissGuide}
+            onClick={() => {
+              localStorage.setItem('ams-fee-guide-dismissed', 'true')
+              setGuideDismissed(true)
+            }}
             className="text-xs font-bold text-blue-700 hover:text-blue-900 bg-white/80 hover:bg-white px-3 py-1.5 rounded-lg border border-blue-200 transition-colors whitespace-nowrap self-end md:self-center"
           >
             Hide guide
@@ -2964,7 +3340,7 @@ export function FeeRegister({
         </div>
       )}
 
-      {/* Top Filter & Search Bar (Point C) */}
+      {/* Top Filter & Toolbar */}
       <Card className="p-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -3017,6 +3393,14 @@ export function FeeRegister({
           </div>
 
           <div className="flex items-center gap-2 pt-2 lg:pt-6">
+            <Button
+              variant="secondary"
+              icon={RotateCcw}
+              onClick={handleRecalculateClick}
+              title="Recalculate bills for this month to reflect updated settings"
+            >
+              Recalculate bills for this month
+            </Button>
             <Button
               variant="secondary"
               icon={Printer}
@@ -3080,7 +3464,7 @@ export function FeeRegister({
         </Card>
       ) : (
         <>
-          {/* Summary Cards at Top (Point C) */}
+          {/* Summary Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               title="Expected Billing"
@@ -3122,396 +3506,413 @@ export function FeeRegister({
             </div>
           </div>
 
-      {/* 8 Columns fitting 1366px without horizontal scroll (Point C) */}
-      <Card className="p-0 overflow-hidden shadow-sm">
-        <DataTable wrapClassName="border-0 shadow-none rounded-none">
-          <TableHead>
-            <TableRow>
-              <TableHeaderCell className="w-[280px]">Student / Family</TableHeaderCell>
-              <TableHeaderCell className="text-right w-[150px]">
-                <span className="inline-flex items-center gap-1">
-                  Charges this month
-                  <span title="Includes tuition, paper fund, exam fee, and other charges" className="text-blue-500">
-                    <Info size={13} />
-                  </span>
-                </span>
-              </TableHeaderCell>
-              <TableHeaderCell className="text-right w-[110px]">Arrears</TableHeaderCell>
-              <TableHeaderCell className="text-right w-[130px]">Total payable</TableHeaderCell>
-              <TableHeaderCell className="w-[180px]">Received</TableHeaderCell>
-              <TableHeaderCell className="w-[170px]">Date</TableHeaderCell>
-              <TableHeaderCell className="text-right w-[130px]">Remaining</TableHeaderCell>
-              <TableHeaderCell className="text-center w-[110px]">Status</TableHeaderCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {[...familyGroups.entries()].map(([familyId, group]) => {
-              const visibleGroup = group.filter((s) => visibleIds.has(String(s.id)))
-              if (!visibleGroup.length) return null
+          {/* Fee Register Redesigned Row (9 Columns) */}
+          <Card className="p-0 overflow-hidden shadow-sm">
+            <DataTable wrapClassName="border-0 shadow-none rounded-none">
+              <TableHead>
+                <TableRow>
+                  <TableHeaderCell className="w-[260px]">Student / Family</TableHeaderCell>
+                  <TableHeaderCell className="text-right w-[140px]">
+                    <span className="inline-flex items-center gap-1">
+                      Charges this month
+                      <span title="Includes tuition, paper fund, exam fee, and other charges" className="text-blue-500">
+                        <Info size={13} />
+                      </span>
+                    </span>
+                  </TableHeaderCell>
+                  <TableHeaderCell className="text-right w-[100px]">Arrears</TableHeaderCell>
+                  <TableHeaderCell className="text-right w-[120px]">Total payable</TableHeaderCell>
+                  <TableHeaderCell className="text-right w-[130px]">Already received</TableHeaderCell>
+                  <TableHeaderCell className="w-[140px]">Receive now</TableHeaderCell>
+                  <TableHeaderCell className="text-right w-[110px]">Remaining</TableHeaderCell>
+                  <TableHeaderCell className="text-center w-[100px]">Status</TableHeaderCell>
+                  <TableHeaderCell className="text-center w-[150px]">Actions</TableHeaderCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {[...familyGroups.entries()].map(([familyId, group]) => {
+                  const visibleGroup = group.filter((s) => visibleIds.has(String(s.id)))
+                  if (!visibleGroup.length) return null
 
-              const isSingleStudent = group.length === 1
+                  const isSingleStudent = group.length === 1
 
-              if (!isSingleStudent) {
-                const familyOpen = expanded[familyId] !== false
-                const familyTotalPayable = group.reduce(
-                  (sum, s) => sum + (bills.get(String(s.id))?.totalPayable || 0),
-                  0
-                )
-                const familyCharges = group.reduce((sum, s) => {
-                  const bill = bills.get(String(s.id)) || {}
-                  const charges = Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
-                    + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
-                  return sum + charges
-                }, 0)
-                const familyArrears = group.reduce(
-                  (sum, s) => sum + (bills.get(String(s.id))?.arrears || 0),
-                  0
-                )
+                  if (!isSingleStudent) {
+                    const familyOpen = expanded[familyId] !== false
+                    const familyTotalPayable = group.reduce(
+                      (sum, s) => sum + (studentAccountData.get(s.id)?.totalPayable || 0),
+                      0
+                    )
+                    const familyCharges = group.reduce(
+                      (sum, s) => sum + (studentAccountData.get(s.id)?.chargesThisMonth || 0),
+                      0
+                    )
+                    const familyArrears = group.reduce(
+                      (sum, s) => sum + (studentAccountData.get(s.id)?.arrears || 0),
+                      0
+                    )
+                    const familyAlreadyReceived = group.reduce(
+                      (sum, s) => sum + (studentAccountData.get(s.id)?.alreadyReceived || 0),
+                      0
+                    )
+                    const familyRemaining = Math.max(0, familyTotalPayable - familyAlreadyReceived)
 
-                return (
-                  <Fragment key={familyId}>
-                    <TableRow
-                      className="bg-slate-50/90 font-bold border-t border-b border-slate-200 cursor-pointer hover:bg-slate-100 transition-colors"
-                      onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
-                    >
+                    return (
+                      <Fragment key={familyId}>
+                        <TableRow
+                          className="bg-slate-50/90 font-bold border-t border-b border-slate-200 cursor-pointer hover:bg-slate-100 transition-colors"
+                          onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
+                        >
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                className="flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-700 text-left"
+                              >
+                                {familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                <span>{group[0].fatherName || 'Family'}</span>
+                              </button>
+                              <Badge variant="neutral" className="text-[11px] font-mono">
+                                Family {group[0].familyId || familyId}
+                              </Badge>
+                              <span className="text-[11px] text-slate-500 font-normal">
+                                ({group.length} children)
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyCharges)}</TableCell>
+                          <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyArrears)}</TableCell>
+                          <TableCell className="text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
+                          <TableCell className="text-right text-emerald-700 font-bold">{formatMoney(familyAlreadyReceived)}</TableCell>
+                          <TableCell colSpan={2} className="text-right font-black text-slate-900">
+                            {formatMoney(familyRemaining)}
+                          </TableCell>
+                          <TableCell className="text-center font-bold text-slate-500 text-xs">Family</TableCell>
+                          <TableCell className="text-center">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={CircleDollarSign}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setFamilyModal({
+                                  familyId: group[0].familyId || familyId,
+                                  fatherName: group[0].fatherName || 'Family',
+                                  familyStudents: group,
+                                })
+                              }}
+                            >
+                              Receive for family
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+
+                        {familyOpen &&
+                          visibleGroup.map((student) => {
+                            const acc = studentAccountData.get(student.id)
+                            if (!acc) return null
+                            const {
+                              bill,
+                              isNoFee,
+                              chargesThisMonth,
+                              arrears,
+                              totalPayable,
+                              alreadyReceived,
+                              remainingDues,
+                              enteredNow,
+                              liveRemaining,
+                              status,
+                              draft,
+                              studentPayments,
+                            } = acc
+
+                            return (
+                              <TableRow key={student.id} className="hover:bg-blue-50/40">
+                                <TableCell className="pl-8">
+                                  <div className="flex flex-col">
+                                    <button
+                                      type="button"
+                                      onClick={() => onProfile && onProfile(student)}
+                                      className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
+                                      title="Click to view student profile"
+                                    >
+                                      {student.name}
+                                    </button>
+                                    <span className="text-xs text-slate-400">
+                                      Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
+                                    </span>
+                                  </div>
+                                </TableCell>
+
+                                <TableCell className="text-right font-medium text-slate-800">
+                                  <div className="inline-flex items-center gap-1 justify-end">
+                                    <span>{formatMoney(chargesThisMonth)}</span>
+                                    {!isNoFee && (
+                                      <div className="relative group inline-block">
+                                        <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
+                                          <Info size={13} />
+                                        </button>
+                                        <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
+                                          <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
+                                          <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
+                                          {Number(bill.siblingDiscount || 0) > 0 && (
+                                            <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
+                                          )}
+                                          {Number(bill.paperFund || 0) > 0 && (
+                                            <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
+                                          )}
+                                          {Number(bill.examFee || 0) > 0 && (
+                                            <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
+                                          )}
+                                          {Number(bill.other || 0) > 0 && (
+                                            <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
+                                          )}
+                                          <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
+                                            <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </TableCell>
+
+                                <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
+                                <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
+                                <TableCell className="text-right font-bold text-slate-700">{formatMoney(alreadyReceived)}</TableCell>
+
+                                <TableCell>
+                                  <div className="space-y-1">
+                                    <NumberField
+                                      aria-label={`Received for ${student.name}`}
+                                      disabled={isNoFee}
+                                      placeholder="0"
+                                      value={draft.receiveNow}
+                                      onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
+                                    />
+                                    {draft.error && (
+                                      <p className="text-[11px] text-red-600 font-semibold">{draft.error}</p>
+                                    )}
+                                  </div>
+                                </TableCell>
+
+                                <TableCell className="text-right font-black text-slate-900">
+                                  {formatMoney(liveRemaining)}
+                                </TableCell>
+
+                                <TableCell className="text-center">
+                                  <StatusChip status={status} label={status} />
+                                </TableCell>
+
+                                <TableCell className="text-center">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isNoFee || remainingDues === 0}
+                                      onClick={() => fillPaidInFull(student.id, remainingDues)}
+                                      className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
+                                        isNoFee || remainingDues === 0
+                                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                          : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                      }`}
+                                      title={remainingDues > 0 ? `Pay remaining Rs. ${formatMoney(remainingDues)} in full` : 'No dues remaining'}
+                                    >
+                                      Paid in full
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPaymentHistoryModal({
+                                        student,
+                                        month,
+                                        payments: state?.payments || [],
+                                        totalPayable,
+                                      })}
+                                      className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                      title="Payment history & receipts"
+                                    >
+                                      <HistoryIcon size={16} />
+                                    </button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
+                      </Fragment>
+                    )
+                  }
+
+                  const student = visibleGroup[0]
+                  const acc = studentAccountData.get(student.id)
+                  if (!acc) return null
+                  const {
+                    bill,
+                    isNoFee,
+                    chargesThisMonth,
+                    arrears,
+                    totalPayable,
+                    alreadyReceived,
+                    remainingDues,
+                    liveRemaining,
+                    status,
+                    draft,
+                  } = acc
+
+                  return (
+                    <TableRow key={student.id} className="hover:bg-blue-50/40">
                       <TableCell>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            className="flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-700 text-left"
-                          >
-                            {familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                            <span>{group[0].fatherName || 'Family'}</span>
-                          </button>
-                          <Badge variant="neutral" className="text-[11px] font-mono">
-                            Family {group[0].familyId || familyId}
-                          </Badge>
-                          <span className="text-[11px] text-slate-500 font-normal">
-                            ({group.length} children)
+                        <div className="flex flex-col">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onProfile && onProfile(student)}
+                              className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
+                              title="Click to view student profile"
+                            >
+                              {student.name}
+                            </button>
+                            <Badge variant="neutral" className="text-[11px] font-mono">
+                              Family {student.familyId || familyId}
+                            </Badge>
+                          </div>
+                          <span className="text-xs text-slate-400">
+                            Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyCharges)}</TableCell>
-                      <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyArrears)}</TableCell>
-                      <TableCell className="text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
-                      <TableCell colSpan={4}>
-                        <div className="flex items-center justify-end">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={CircleDollarSign}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setFamilyModal({
-                                familyId: group[0].familyId || familyId,
-                                fatherName: group[0].fatherName || 'Family',
-                                familyStudents: group,
-                              })
-                            }}
+
+                      <TableCell className="text-right font-medium text-slate-800">
+                        <div className="inline-flex items-center gap-1 justify-end">
+                          <span>{formatMoney(chargesThisMonth)}</span>
+                          {!isNoFee && (
+                            <div className="relative group inline-block">
+                              <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
+                                <Info size={13} />
+                              </button>
+                              <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
+                                <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
+                                <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
+                                {Number(bill.siblingDiscount || 0) > 0 && (
+                                  <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
+                                )}
+                                {Number(bill.paperFund || 0) > 0 && (
+                                  <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
+                                )}
+                                {Number(bill.examFee || 0) > 0 && (
+                                  <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
+                                )}
+                                {Number(bill.other || 0) > 0 && (
+                                  <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
+                                )}
+                                <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
+                                  <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
+                      <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
+                      <TableCell className="text-right font-bold text-slate-700">{formatMoney(alreadyReceived)}</TableCell>
+
+                      <TableCell>
+                        <div className="space-y-1">
+                          <NumberField
+                            aria-label={`Received for ${student.name}`}
+                            disabled={isNoFee}
+                            placeholder="0"
+                            value={draft.receiveNow}
+                            onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
+                          />
+                          {draft.error && (
+                            <p className="text-[11px] text-red-600 font-semibold">{draft.error}</p>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="text-right font-black text-slate-900">
+                        {formatMoney(liveRemaining)}
+                      </TableCell>
+
+                      <TableCell className="text-center">
+                        <StatusChip status={status} label={status} />
+                      </TableCell>
+
+                      <TableCell className="text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isNoFee || remainingDues === 0}
+                            onClick={() => fillPaidInFull(student.id, remainingDues)}
+                            className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
+                              isNoFee || remainingDues === 0
+                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                            }`}
+                            title={remainingDues > 0 ? `Pay remaining Rs. ${formatMoney(remainingDues)} in full` : 'No dues remaining'}
                           >
-                            Receive for family
-                          </Button>
+                            Paid in full
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentHistoryModal({
+                              student,
+                              month,
+                              payments: state?.payments || [],
+                              totalPayable,
+                            })}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                            title="Payment history & receipts"
+                          >
+                            <HistoryIcon size={16} />
+                          </button>
                         </div>
                       </TableCell>
                     </TableRow>
+                  )
+                })}
+              </TableBody>
+            </DataTable>
+          </Card>
 
-                    {familyOpen &&
-                      visibleGroup.map((student) => {
-                        const bill = bills.get(String(student.id)) || {}
-                        const draft = drafts[student.id] || {
-                          received: bill.received ? String(bill.received) : '',
-                          date: toDisplayDate(bill.paymentDate || ''),
-                          receivedError: '',
-                          dateError: '',
-                        }
-                        const paidNum = draft.received !== '' ? Number(draft.received) : Number(bill.received || 0)
-                        const payableNum = Number(bill.totalPayable || 0)
-                        const remaining = Math.max(0, payableNum - paidNum)
-                        const chargesThisMonth = Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
-                          + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
+          {/* Sticky Bottom Bar */}
+          {isDirty && (
+            <div className="sticky bottom-0 bg-white/95 backdrop-blur-md border-t-2 border-blue-600 shadow-2xl p-4 flex items-center justify-between z-30 rounded-t-2xl">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+                <strong className="text-sm text-slate-900">
+                  {dirtyCount} unsaved payment change{dirtyCount === 1 ? '' : 's'}
+                </strong>
+              </div>
 
-                        return (
-                          <TableRow key={student.id} className="hover:bg-blue-50/40">
-                            <TableCell className="pl-8">
-                              <div className="flex flex-col">
-                                <button
-                                  type="button"
-                                  onClick={() => onProfile && onProfile(student)}
-                                  className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
-                                  title="Click to view student profile"
-                                >
-                                  {student.name}
-                                </button>
-                                <span className="text-xs text-slate-400">
-                                  Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
-                                </span>
-                              </div>
-                            </TableCell>
-
-                            <TableCell className="text-right font-medium text-slate-800">
-                              <div className="inline-flex items-center gap-1 justify-end">
-                                <span>{formatMoney(chargesThisMonth)}</span>
-                                <div className="relative group inline-block">
-                                  <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
-                                    <Info size={13} />
-                                  </button>
-                                  <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
-                                    <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
-                                    <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                                    {Number(bill.siblingDiscount || 0) > 0 && (
-                                      <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
-                                    )}
-                                    {Number(bill.paperFund || 0) > 0 && (
-                                      <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
-                                    )}
-                                    {Number(bill.examFee || 0) > 0 && (
-                                      <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
-                                    )}
-                                    {Number(bill.other || 0) > 0 && (
-                                      <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
-                                    )}
-                                    <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
-                                      <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </TableCell>
-
-                            <TableCell className="text-right text-slate-600 font-medium">{formatMoney(bill.arrears || 0)}</TableCell>
-                            <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(payableNum)}</TableCell>
-
-                            <TableCell>
-                              <div className="space-y-1">
-                                <NumberField
-                                  aria-label={`Received for ${student.name}`}
-                                  disabled={bill.noFee}
-                                  placeholder="0"
-                                  value={draft.received}
-                                  onChange={(e) => handleReceivedChange(student.id, e.target.value, payableNum)}
-                                />
-                                {draft.receivedError && (
-                                  <p className="text-xs text-red-600 font-semibold">{draft.receivedError}</p>
-                                )}
-                                {!bill.noFee && remaining > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => fillPaidInFull(student.id, payableNum)}
-                                    className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline block"
-                                  >
-                                    Paid in full
-                                  </button>
-                                )}
-                              </div>
-                            </TableCell>
-
-                            <TableCell>
-                              <div className="space-y-1">
-                                <Input
-                                  aria-label={`Payment date for ${student.name}`}
-                                  disabled={bill.noFee}
-                                  placeholder="dd/mm/yyyy"
-                                  value={draft.date}
-                                  onChange={(e) => handleDateChange(student.id, e.target.value)}
-                                />
-                                {draft.dateError && (
-                                  <p className="text-xs text-red-600 font-semibold">{draft.dateError}</p>
-                                )}
-                              </div>
-                            </TableCell>
-
-                            <TableCell className="text-right font-black text-slate-900">
-                              {formatMoney(remaining)}
-                            </TableCell>
-
-                            <TableCell className="text-center">
-                              {bill.noFee ? (
-                                <StatusChip status="No Fee" label="No Fee" />
-                              ) : remaining === 0 ? (
-                                <StatusChip status="Paid" label="Paid" />
-                              ) : paidNum > 0 ? (
-                                <StatusChip status="Partial" label="Partial" />
-                              ) : (
-                                <StatusChip status="Unpaid" label="Unpaid" />
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                  </Fragment>
-                )
-              }
-
-              const student = visibleGroup[0]
-              const bill = bills.get(String(student.id)) || {}
-              const draft = drafts[student.id] || {
-                received: bill.received ? String(bill.received) : '',
-                date: toDisplayDate(bill.paymentDate || ''),
-                receivedError: '',
-                dateError: '',
-              }
-              const paidNum = draft.received !== '' ? Number(draft.received) : Number(bill.received || 0)
-              const payableNum = Number(bill.totalPayable || 0)
-              const remaining = Math.max(0, payableNum - paidNum)
-              const chargesThisMonth = Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
-                + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
-
-              return (
-                <TableRow key={student.id} className="hover:bg-blue-50/40">
-                  <TableCell>
-                    <div className="flex flex-col">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onProfile && onProfile(student)}
-                          className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
-                          title="Click to view student profile"
-                        >
-                          {student.name}
-                        </button>
-                        <Badge variant="neutral" className="text-[11px] font-mono">
-                          Family {student.familyId || familyId}
-                        </Badge>
-                      </div>
-                      <span className="text-xs text-slate-400">
-                        Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
-                      </span>
-                    </div>
-                  </TableCell>
-
-                  <TableCell className="text-right font-medium text-slate-800">
-                    <div className="inline-flex items-center gap-1 justify-end">
-                      <span>{formatMoney(chargesThisMonth)}</span>
-                      <div className="relative group inline-block">
-                        <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
-                          <Info size={13} />
-                        </button>
-                        <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
-                          <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
-                          <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                          {Number(bill.siblingDiscount || 0) > 0 && (
-                            <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
-                          )}
-                          {Number(bill.paperFund || 0) > 0 && (
-                            <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
-                          )}
-                          {Number(bill.examFee || 0) > 0 && (
-                            <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
-                          )}
-                          {Number(bill.other || 0) > 0 && (
-                            <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
-                          )}
-                          <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
-                            <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </TableCell>
-
-                  <TableCell className="text-right text-slate-600 font-medium">{formatMoney(bill.arrears || 0)}</TableCell>
-                  <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(payableNum)}</TableCell>
-
-                  <TableCell>
-                    <div className="space-y-1">
-                      <NumberField
-                        aria-label={`Received for ${student.name}`}
-                        disabled={bill.noFee}
-                        placeholder="0"
-                        value={draft.received}
-                        onChange={(e) => handleReceivedChange(student.id, e.target.value, payableNum)}
-                      />
-                      {draft.receivedError && (
-                        <p className="text-xs text-red-600 font-semibold">{draft.receivedError}</p>
-                      )}
-                      {!bill.noFee && remaining > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => fillPaidInFull(student.id, payableNum)}
-                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline block"
-                        >
-                          Paid in full
-                        </button>
-                      )}
-                    </div>
-                  </TableCell>
-
-                  <TableCell>
-                    <div className="space-y-1">
-                      <Input
-                        aria-label={`Payment date for ${student.name}`}
-                        disabled={bill.noFee}
-                        placeholder="dd/mm/yyyy"
-                        value={draft.date}
-                        onChange={(e) => handleDateChange(student.id, e.target.value)}
-                      />
-                      {draft.dateError && (
-                        <p className="text-xs text-red-600 font-semibold">{draft.dateError}</p>
-                      )}
-                    </div>
-                  </TableCell>
-
-                  <TableCell className="text-right font-black text-slate-900">
-                    {formatMoney(remaining)}
-                  </TableCell>
-
-                  <TableCell className="text-center">
-                    {bill.noFee ? (
-                      <StatusChip status="No Fee" label="No Fee" />
-                    ) : remaining === 0 ? (
-                      <StatusChip status="Paid" label="Paid" />
-                    ) : paidNum > 0 ? (
-                      <StatusChip status="Partial" label="Partial" />
-                    ) : (
-                      <StatusChip status="Unpaid" label="Unpaid" />
-                    )}
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </DataTable>
-      </Card>
-
-      {/* Sticky Bottom Bar with Unsaved Changes & Actions (Point C & Point E) */}
-      {isDirty && (
-        <div className="sticky bottom-0 bg-white/95 backdrop-blur-md border-t-2 border-blue-600 shadow-2xl p-4 flex items-center justify-between z-30 rounded-t-2xl">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
-            <strong className="text-sm text-slate-900">
-              {dirtyCount} unsaved payment change{dirtyCount === 1 ? '' : 's'}
-            </strong>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {saveSuccess && (
-              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                <Check size={16} className="text-emerald-600" /> Saved
-                <button type="button" onClick={() => setSaveSuccess(false)} className="text-slate-400 hover:text-slate-600 ml-1">
-                  <X size={12} />
-                </button>
-              </span>
-            )}
-            <Button
-              variant="secondary"
-              icon={RotateCcw}
-              onClick={discardChanges}
-            >
-              Discard
-            </Button>
-            <Button
-              variant="primary"
-              icon={Save}
-              loading={saving}
-              disabled={hasErrors}
-              onClick={savePayments}
-            >
-              Save payments
-            </Button>
-          </div>
-        </div>
-      )}
-      </>
+              <div className="flex items-center gap-3">
+                {saveSuccess && (
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                    <Check size={16} className="text-emerald-600" /> Saved
+                    <button type="button" onClick={() => setSaveSuccess(false)} className="text-slate-400 hover:text-slate-600 ml-1">
+                      <X size={12} />
+                    </button>
+                  </span>
+                )}
+                <Button
+                  variant="secondary"
+                  icon={RotateCcw}
+                  onClick={discardChanges}
+                >
+                  Discard
+                </Button>
+                <Button
+                  variant="primary"
+                  icon={Save}
+                  loading={saving}
+                  disabled={hasErrors}
+                  onClick={savePayments}
+                >
+                  Save payments
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Family Payment Modal */}
@@ -3521,23 +3922,48 @@ export function FeeRegister({
           fatherName={familyModal.fatherName}
           familyStudents={familyModal.familyStudents}
           bills={bills}
+          settings={state?.settings}
           onClose={() => setFamilyModal(null)}
-          onApply={(allocations, paymentDate) => {
-            setDrafts((curr) => {
-              const next = { ...curr }
-              for (const [sId, alloc] of Object.entries(allocations)) {
-                next[sId] = {
-                  ...next[sId],
-                  received: String(alloc.totalPaid || 0),
-                  date: paymentDate,
-                  receivedError: '',
-                  dateError: '',
-                }
-              }
-              return next
-            })
-            if (flash) flash(`Distributed family payment for ${familyModal.fatherName}. Remember to click Save payments.`)
+          onApply={async (amount, paymentDate) => {
+            try {
+              await dataAdapter.receiveFamilyPayment({
+                familyId: familyModal.familyId,
+                amount,
+                date: paymentDate,
+                user: state?.user || 'Admin',
+              })
+              await refresh()
+              if (flash) flash(`Family payment of Rs. ${formatMoney(amount)} successfully distributed and saved.`)
+            } catch (err) {
+              if (flash) flash(`Could not apply family payment: ${err.message}`, 'error')
+            }
           }}
+        />
+      )}
+
+      {/* Payment History Modal */}
+      {paymentHistoryModal && (
+        <PaymentHistoryModal
+          student={paymentHistoryModal.student}
+          month={paymentHistoryModal.month}
+          payments={state?.payments || []}
+          totalPayable={paymentHistoryModal.totalPayable}
+          role={role}
+          username={state?.user || 'Admin'}
+          onClose={() => setPaymentHistoryModal(null)}
+          onRefresh={refresh}
+          onPreview={onPreview}
+        />
+      )}
+
+      {/* Recalculate Bills Modal */}
+      {recalculateModal && (
+        <RecalculateBillsModal
+          month={month}
+          changes={recalculateModal.changes}
+          loading={recalculateModal.loading}
+          onClose={() => setRecalculateModal(null)}
+          onConfirm={confirmRecalculation}
         />
       )}
     </div>
@@ -3570,12 +3996,18 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
 }
 
 export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview, role, state }) {
-  const eligible = students.filter((student) => !bills.get(String(student.id))?.noFee && bills.get(String(student.id))?.totalPayable > 0)
-  const skipped = students.length - eligible.length
+  const noFeeStudents = students.filter((s) => !canPrintVoucher(s, state?.settings))
+  const eligible = students.filter((student) => canPrintVoucher(student, state?.settings) && Number(bills.get(String(student.id))?.totalPayable || 0) > 0)
+  const skipped = noFeeStudents.length
   const [selected, setSelected] = useState([])
   const toggle = (id) => setSelected(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id])
   const selectedEligible = selected.length ? eligible.filter((student) => selected.includes(student.id)) : eligible
-  const previewData = { type: 'vouchers', students: selectedEligible, title: 'Fee slip preview', summary: `${selectedEligible.length} vouchers · ${skipped} skipped (No Fee or zero amount)` }
+  const previewData = {
+    type: 'vouchers',
+    students: selectedEligible,
+    title: 'Fee slip preview',
+    summary: `${selectedEligible.length} vouchers, ${skipped} skipped (No Fee)`,
+  }
 
   const targetDate = parseMonthYear(month)
   const today = new Date()
@@ -3632,22 +4064,51 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
               <h3>Fee vouchers</h3>
               <p>Preview your student slips before you send them to the printer.</p>
             </div>
-            <button className="print-button" onClick={() => onPreview(previewData)}><Printer size={18} />Preview & print</button>
+            <button
+              className="print-button"
+              disabled={selectedEligible.length === 0}
+              onClick={() => onPreview(previewData)}
+              title={selectedEligible.length === 0 ? 'No billable students selected' : 'Preview & print fee slips'}
+            >
+              <Printer size={18} />Preview & print
+            </button>
           </div>
+
+          {noFeeStudents.length > 0 && (
+            <div className="p-3 my-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-medium">
+              <strong>{noFeeStudents.length} student{noFeeStudents.length === 1 ? ' was' : 's were'} skipped because they are No Fee students (Orphan / Staff Child):</strong>{' '}
+              {noFeeStudents.map((s) => `${s.name} (${s.exemptionStatus || 'No Fee'})`).join(', ')}
+            </div>
+          )}
+
           <div className="print-counts">
-            <span><strong>{selected.length ? selectedEligible.length : eligible.length}</strong> vouchers ready</span>
+            <span><strong>{selectedEligible.length}</strong> vouchers ready</span>
             <span><strong>{skipped}</strong> skipped (No Fee)</span>
-            <span><strong>{stateMoney(selected.length ? selectedEligible : eligible, bills)}</strong> total billed</span>
+            <span><strong>{stateMoney(selectedEligible, bills)}</strong> total billed</span>
           </div>
           <div className="voucher-list">
-            {students.map((student) => (
-              <label key={student.id} className="voucher-row">
-                <input type="checkbox" checked={selected.includes(student.id)} disabled={!eligible.includes(student)} onChange={() => toggle(student.id)} />
-                <span>{student.name}<small>{student.className} · {student.regNo}</small></span>
-                <strong>{formatMoney(bills.get(String(student.id))?.totalPayable || 0)}</strong>
-                <span className={`status-chip ${eligible.includes(student) ? 'status-unpaid' : 'status-no-fee'}`}>{eligible.includes(student) ? 'Ready' : 'Skipped'}</span>
-              </label>
-            ))}
+            {students.map((student) => {
+              const isNoFee = !canPrintVoucher(student, state?.settings)
+              const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
+              return (
+                <label key={student.id} className="voucher-row">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(student.id)}
+                    disabled={isNoFee}
+                    onChange={() => toggle(student.id)}
+                  />
+                  <span>
+                    {student.name}
+                    <small>{student.className} · {student.regNo} {isNoFee ? `· ${student.exemptionStatus || 'No Fee'}` : ''}</small>
+                  </span>
+                  <strong>{formatMoney(bill.totalPayable || 0)}</strong>
+                  <span className={`status-chip ${!isNoFee ? 'status-unpaid' : 'status-no-fee'}`}>
+                    {!isNoFee ? 'Ready' : 'Skipped'}
+                  </span>
+                </label>
+              )
+            })}
           </div>
         </section>
       </div>
@@ -3663,9 +4124,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [selectedClass, setSelectedClass] = useState(availableClasses[1] || 'Nursery')
   const className = classFilter !== 'All Classes' ? classFilter : selectedClass
   const classStudents = className === 'All Classes'
-    ? students.slice().sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+    ? students.slice().sort((a, b) => naturalCompare(a.regNo, b.regNo))
     : students.filter((student) => student.className === className)
-        .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+        .sort((a, b) => naturalCompare(a.regNo, b.regNo))
   const terms = settings.termNames?.length ? settings.termNames : DEFAULT_SETTINGS.termNames
   const [term, setTerm] = useState(terms.at(-1) || 'Final')
   const classYear = String(settings.classAcademicYears?.[className] || settings.sessionLabel || settings.session || new Date().getFullYear())
@@ -3674,9 +4135,12 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   useEffect(() => {
     setSelectedSession(classYear)
   }, [className, classYear])
+  const [resultsTab, setResultsTab] = useState('marks') // 'marks' | 'performance'
   const [selectedStudentId, setSelectedStudentId] = useState('')
   const [studentSearch, setStudentSearch] = useState('')
   const [saving, setSaving] = useState(false)
+  const [missingMarksModal, setMissingMarksModal] = useState(null)
+
   const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
   const classMarks = state.marks.filter((mark) =>
     (className === 'All Classes' || mark.className === className) && mark.term === term && String(mark.session || selectedSession) === selectedSession,
@@ -3695,6 +4159,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       wholeTermAbsent: Boolean(existing?.wholeTermAbsent),
       maxWritten: Number(subject.maxWritten),
       maxOral: Number(subject.maxOral),
+      passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
     }
   })
   const [draftMarks, setDraftMarks] = useState([])
@@ -3744,6 +4209,25 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     setDraftMarks((current) => current.map((mark) => ({ ...mark, absent, wholeTermAbsent: absent })))
     setErrors({})
   }
+
+  const handleScoreKeyDown = (e, index, field) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      if (field === 'written') {
+        const oralInput = document.getElementById(`score-${index}-oral`)
+        if (oralInput) oralInput.focus()
+      } else if (field === 'oral') {
+        if (index < draftMarks.length - 1) {
+          const nextWritten = document.getElementById(`score-${index + 1}-written`)
+          if (nextWritten) nextWritten.focus()
+        } else {
+          const saveBtn = document.getElementById('save-marks-btn')
+          if (saveBtn) saveBtn.focus()
+        }
+      }
+    }
+  }
+
   const classResults = calculateClassResults(classStudents.map((student) => {
     const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
     return {
@@ -3762,13 +4246,96 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
           oral: Number(mark?.oral || 0),
           maxWritten: Number(subject.maxWritten),
           maxOral: Number(subject.maxOral),
+          passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
         }
       }),
     }
-  }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule)
+  }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule, {
+    overallPassPercentage: settings.passPercentage,
+    failedStudentsGetPosition: settings.failedStudentsGetPosition,
+    defaultSubjectPassPercent: settings.subjectPassPercentage || 33,
+  })
+
+  const classStats = calculateClassStats(classResults)
   const selectedResult = classResults.find((result) => String(result.id) === String(activeStudent?.id))
   const fieldErrors = Object.values(errors).some(Boolean)
+
+  const handlePrintResultCards = (targetStudents = classStudents, targetResults = classResults) => {
+    let anyEntered = false
+    let partialStudent = null
+    let partialCount = 0
+
+    for (const student of targetStudents) {
+      const res = targetResults.find((r) => String(r.id) === String(student.id))
+      const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
+      const enteredSubjects = (res?.marks || []).filter((m) => m.isAbsent || m.written > 0 || m.oral > 0 || (m.written !== '' && m.written !== undefined && !isNaN(Number(m.written))))
+      if (enteredSubjects.length > 0) anyEntered = true
+      if (enteredSubjects.length > 0 && enteredSubjects.length < studentSubjects.length && !partialStudent) {
+        partialStudent = student
+        partialCount = enteredSubjects.length
+      }
+    }
+
+    if (!anyEntered) {
+      setMissingMarksModal({
+        type: 'none',
+        title: 'No Marks Entered',
+        message: 'Please enter marks of any term before printing result cards.',
+      })
+      return
+    }
+
+    if (partialStudent) {
+      const studentSubjects = settings.subjectsByClass?.[partialStudent.className] || DEFAULT_SETTINGS.subjectsByClass?.[partialStudent.className] || subjects
+      setMissingMarksModal({
+        type: 'partial',
+        studentName: partialStudent.name,
+        enteredCount: partialCount,
+        totalCount: studentSubjects.length,
+        targetStudents,
+        targetResults,
+      })
+      return
+    }
+
+    onPreview({
+      type: 'results',
+      students: targetStudents,
+      results: targetResults,
+      term,
+      session: selectedSession,
+      title: `${term} examination result cards`,
+      summary: `${targetStudents.length} result cards`,
+    })
+  }
+
+  const confirmPrintPartial = (treatment) => {
+    if (!missingMarksModal) return
+    const { targetStudents, targetResults } = missingMarksModal
+    const adjustedResults = targetResults.map((r) => ({
+      ...r,
+      marks: (r.marks || []).map((m) => {
+        const hasData = m.isAbsent || m.written > 0 || m.oral > 0
+        if (hasData) return m
+        if (treatment === 'absent') {
+          return { ...m, absent: true, isAbsent: true, written: 0, oral: 0 }
+        }
+        return { ...m, notEntered: true, written: '—', oral: '—' }
+      }),
+    }))
+    setMissingMarksModal(null)
+    onPreview({
+      type: 'results',
+      students: targetStudents,
+      results: adjustedResults,
+      term,
+      session: selectedSession,
+      title: `${term} examination result cards`,
+      summary: `${targetStudents.length} result cards`,
+    })
+  }
+
   const saveCurrent = async () => {
     if (!activeStudent || fieldErrors) return false
     try {
@@ -3801,6 +4368,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       setSaving(false)
     }
   }
+
   const filteredStudents = classStudents.filter((student) =>
     `${student.name} ${student.regNo}`.toLowerCase().includes(studentSearch.toLowerCase()),
   )
@@ -3824,6 +4392,24 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         subtitle="Record examination marks student by student, review live standings, and print official result cards."
         breadcrumbs={[{ label: 'Dashboard' }, { label: 'Results' }]}
       />
+
+      {/* Sub-tab switcher */}
+      <div className="flex items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          className={`flex items-center gap-2 px-4 py-2.5 font-bold text-sm border-b-2 transition-colors ${resultsTab === 'marks' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+          onClick={() => setResultsTab('marks')}
+        >
+          <BookOpen size={16} /> Marks Entry
+        </button>
+        <button
+          type="button"
+          className={`flex items-center gap-2 px-4 py-2.5 font-bold text-sm border-b-2 transition-colors ${resultsTab === 'performance' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+          onClick={() => setResultsTab('performance')}
+        >
+          <BarChart3 size={16} /> Class Performance
+        </button>
+      </div>
 
       {/* Top Filter & Print Station Bar */}
       <Card className="p-4 md:p-5">
@@ -3864,15 +4450,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
             <Button
               variant="print"
               icon={Printer}
-              onClick={() => onPreview({
-                type: 'results',
-                students: classStudents,
-                results: classResults,
-                term,
-                session: selectedSession,
-                title: `${term} examination result cards`,
-                summary: `${classStudents.length} result cards`,
-              })}
+              onClick={() => handlePrintResultCards(classStudents, classResults)}
             >
               Print Result Cards
             </Button>
@@ -3880,248 +4458,550 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         </div>
       </Card>
 
-      {/* Student Picker Card */}
-      <Card className="p-4 md:p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
-            <div className="w-full sm:w-64">
-              <Input
-                placeholder="Search name or Reg. No."
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-              />
-            </div>
-            <div className="w-full sm:w-72">
-              <Select
-                value={activeStudent?.id || ''}
-                onChange={(e) => selectStudent(e.target.value)}
-              >
-                {visibleStudentOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} · Reg. {s.regNo}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 self-end sm:self-auto">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={ChevronDown}
-              className="rotate-90"
-              disabled={studentIndex <= 0}
-              onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
-            >
-              Previous
-            </Button>
-            <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
-              {classStudents.length ? `${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
-            </span>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={ChevronRight}
-              disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
-              onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
-      </Card>
-
-      {/* Active Student Marks Form */}
-      {activeStudent ? (
-        <Card>
-          <CardHeader className="border-b border-slate-100 pb-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-500 text-white font-extrabold flex items-center justify-center text-lg shadow-sm">
-                  {activeStudent.name.charAt(0)}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    {onProfile ? (
-                      <button
-                        type="button"
-                        onClick={() => onProfile(activeStudent)}
-                        className="text-left font-black tracking-tight text-xl text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
-                        title="Click to view student profile"
-                      >
-                        {activeStudent.name}
-                      </button>
-                    ) : (
-                      <CardTitle>{activeStudent.name}</CardTitle>
-                    )}
-                    <Badge variant="neutral">Roll #{activeStudent.rollNo || '—'}</Badge>
-                    <Badge variant="blue">Reg. {activeStudent.regNo}</Badge>
-                  </div>
-                  <CardDescription>Father: {activeStudent.fatherName || '—'} · Class: {className}</CardDescription>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                {dirty && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                    <AlertCircle size={14} className="text-amber-700" /> Unsaved changes
-                  </span>
-                )}
-                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
-                  <Switch
-                    label="Absent in whole term"
-                    checked={wholeTermAbsent}
-                    onChange={(checked) => toggleWholeTermAbsent(checked)}
+      {/* Marks Entry Tab */}
+      {resultsTab === 'marks' && (
+        <div className="space-y-6">
+          {/* Student Picker Card with Top Navigation */}
+          <Card className="p-4 md:p-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
+                <div className="w-full sm:w-64">
+                  <Input
+                    placeholder="Search name or Reg. No."
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
                   />
                 </div>
+                <div className="w-full sm:w-72">
+                  <Select
+                    value={activeStudent?.id || ''}
+                    onChange={(e) => selectStudent(e.target.value)}
+                  >
+                    {visibleStudentOptions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} · Reg. {s.regNo}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 self-end sm:self-auto">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={ChevronDown}
+                  className="rotate-90"
+                  disabled={studentIndex <= 0}
+                  onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
+                >
+                  Previous
+                </Button>
+                <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
+                  {classStudents.length ? `Student ${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={ChevronRight}
+                  disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
+                  onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
+                >
+                  Next
+                </Button>
               </div>
             </div>
-          </CardHeader>
+          </Card>
 
-          <CardContent className="space-y-6 pt-2">
-            <DataTable>
-              <TableHead>
-                <TableRow>
-                  <TableHeaderCell>Subject</TableHeaderCell>
-                  <TableHeaderCell className="w-48">Written Marks</TableHeaderCell>
-                  <TableHeaderCell className="w-48">Oral Marks</TableHeaderCell>
-                  <TableHeaderCell className="w-36 text-center">Subject Total</TableHeaderCell>
-                  <TableHeaderCell className="w-24 text-center">Absent</TableHeaderCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {draftMarks.map((mark, index) => {
-                  const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
-                  const maximum = mark.maxWritten + mark.maxOral
-                  return (
-                    <TableRow key={mark.subject} isZebra={index % 2 === 1}>
-                      <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <NumberField
-                              allowDecimal
-                              aria-label={`${mark.subject} Written marks`}
-                              value={mark.written}
-                              disabled={mark.absent}
-                              onChange={(e) => updateScore(index, 'written', e.target.value)}
-                            />
-                            <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxWritten}</span>
-                          </div>
-                          {errors[`${mark.subject}:written`] && (
-                            <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:written`]}</p>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <NumberField
-                              allowDecimal
-                              aria-label={`${mark.subject} Oral marks`}
-                              value={mark.oral}
-                              disabled={mark.absent}
-                              onChange={(e) => updateScore(index, 'oral', e.target.value)}
-                            />
-                            <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxOral}</span>
-                          </div>
-                          {errors[`${mark.subject}:oral`] && (
-                            <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:oral`]}</p>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        {mark.absent ? (
-                          <Badge variant="danger" className="font-extrabold px-2.5 py-1">ABS</Badge>
+          {/* Active Student Marks Form */}
+          {activeStudent ? (
+            <Card>
+              <CardHeader className="border-b border-slate-100 pb-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-500 text-white font-extrabold flex items-center justify-center text-lg shadow-sm">
+                      {activeStudent.name.charAt(0)}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        {onProfile ? (
+                          <button
+                            type="button"
+                            onClick={() => onProfile(activeStudent)}
+                            className="text-left font-black tracking-tight text-xl text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
+                            title="Click to view student profile"
+                          >
+                            {activeStudent.name}
+                          </button>
                         ) : (
-                          <span className="font-extrabold text-slate-800 text-sm">
-                            {total} <span className="text-xs font-normal text-slate-400">/ {maximum}</span>
-                          </span>
+                          <CardTitle>{activeStudent.name}</CardTitle>
                         )}
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <div className="flex justify-center">
-                          <Checkbox
-                            aria-label={`${mark.subject} absent`}
-                            checked={mark.absent}
-                            onChange={(checked) => toggleAbsent(index, checked)}
-                          />
-                        </div>
-                      </TableCell>
+                        <Badge variant="neutral">Roll #{activeStudent.rollNo || '—'}</Badge>
+                        <Badge variant="blue">Reg. {activeStudent.regNo}</Badge>
+                      </div>
+                      <CardDescription>Father: {activeStudent.fatherName || '—'} · Class: {className}</CardDescription>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={Printer}
+                      onClick={() => handlePrintResultCards([activeStudent], [selectedResult])}
+                    >
+                      Print Card
+                    </Button>
+                    {dirty && (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                        <AlertCircle size={14} className="text-amber-700" /> Unsaved changes
+                      </span>
+                    )}
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
+                      <Switch
+                        label="Absent in whole term"
+                        checked={wholeTermAbsent}
+                        onChange={(checked) => toggleWholeTermAbsent(checked)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="space-y-6 pt-2">
+                <DataTable>
+                  <TableHead>
+                    <TableRow>
+                      <TableHeaderCell>Subject</TableHeaderCell>
+                      <TableHeaderCell className="w-48">Written Marks</TableHeaderCell>
+                      <TableHeaderCell className="w-48">Oral Marks</TableHeaderCell>
+                      <TableHeaderCell className="w-36 text-center">Subject Total</TableHeaderCell>
+                      <TableHeaderCell className="w-24 text-center">Absent</TableHeaderCell>
                     </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {draftMarks.map((mark, index) => {
+                      const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
+                      const maximum = mark.maxWritten + mark.maxOral
+                      return (
+                        <TableRow key={mark.subject} isZebra={index % 2 === 1}>
+                          <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <NumberField
+                                  id={`score-${index}-written`}
+                                  allowDecimal
+                                  aria-label={`${mark.subject} Written marks`}
+                                  value={mark.written}
+                                  disabled={mark.absent}
+                                  onChange={(e) => updateScore(index, 'written', e.target.value)}
+                                  onKeyDown={(e) => handleScoreKeyDown(e, index, 'written')}
+                                />
+                                <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxWritten}</span>
+                              </div>
+                              {errors[`${mark.subject}:written`] && (
+                                <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:written`]}</p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <NumberField
+                                  id={`score-${index}-oral`}
+                                  allowDecimal
+                                  aria-label={`${mark.subject} Oral marks`}
+                                  value={mark.oral}
+                                  disabled={mark.absent}
+                                  onChange={(e) => updateScore(index, 'oral', e.target.value)}
+                                  onKeyDown={(e) => handleScoreKeyDown(e, index, 'oral')}
+                                />
+                                <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxOral}</span>
+                              </div>
+                              {errors[`${mark.subject}:oral`] && (
+                                <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:oral`]}</p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-center">
+                            {mark.absent ? (
+                              <Badge variant="danger" className="font-extrabold px-2.5 py-1">ABS</Badge>
+                            ) : (
+                              <span className="font-extrabold text-slate-800 text-sm">
+                                {total} <span className="text-xs font-normal text-slate-400">/ {maximum}</span>
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <div className="flex justify-center">
+                              <Checkbox
+                                aria-label={`${mark.subject} absent`}
+                                checked={mark.absent}
+                                onChange={(checked) => toggleAbsent(index, checked)}
+                              />
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </DataTable>
+
+                {/* Live Performance KPI Summary Tiles */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2">
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grand Total</span>
+                    <span className="text-lg font-black text-slate-900">{selectedResult?.total || 0}</span>
+                    <span className="text-xs text-slate-400 ml-1">/ {selectedResult?.maximum || 0}</span>
+                  </div>
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Percentage</span>
+                    <span className="text-lg font-black text-blue-700">
+                      {selectedResult ? `${selectedResult.percentage.toFixed(2)}%` : '0.00%'}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grade</span>
+                    <span className="text-lg font-black text-slate-900">{selectedResult?.grade || '—'}</span>
+                  </div>
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Position</span>
+                    <span className="text-lg font-black text-amber-600">
+                      {selectedResult?.position && selectedResult.position !== '-' ? `#${selectedResult.position}` : '—'}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Average</span>
+                    <span className="text-lg font-black text-slate-700">
+                      {selectedResult ? `${selectedResult.classAverage.toFixed(2)}%` : '0.00%'}
+                    </span>
+                  </div>
+                  <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Result Status</span>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      {selectedResult?.isPassed ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                          PASS
+                        </span>
+                      ) : selectedResult?.isAllAbsent ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-slate-200 text-slate-700">
+                          ABSENT
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-black bg-rose-100 text-rose-800 border border-rose-300">
+                          FAIL
+                        </span>
+                      )}
+                    </div>
+                    {!selectedResult?.isPassed && selectedResult?.failReason && (
+                      <span className="text-[11px] text-rose-600 font-semibold block mt-1 truncate" title={selectedResult.failReason}>
+                        {selectedResult.failReason}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </CardContent>
+
+              {/* Bottom Navigation & Save Footer (repeated at bottom) */}
+              <CardFooter className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={ChevronDown}
+                    className="rotate-90"
+                    disabled={studentIndex <= 0}
+                    onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
+                    {classStudents.length ? `Student ${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={ChevronRight}
+                    disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
+                    onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
+                  >
+                    Next
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-2 self-end sm:self-auto">
+                  <Button
+                    id="save-marks-btn"
+                    variant="primary"
+                    icon={Save}
+                    loading={saving}
+                    disabled={!dirty || fieldErrors}
+                    onClick={saveCurrent}
+                  >
+                    Save Marks
+                  </Button>
+                  <Button
+                    variant="primary"
+                    icon={Check}
+                    loading={saving}
+                    disabled={!dirty || fieldErrors}
+                    onClick={async () => {
+                      if (await saveCurrent() && studentIndex < classStudents.length - 1) {
+                        setSelectedStudentId(classStudents[studentIndex + 1].id)
+                      }
+                    }}
+                  >
+                    Save & Next Student
+                  </Button>
+                </div>
+              </CardFooter>
+            </Card>
+          ) : (
+            <EmptyState
+              title="No students in this class"
+              message="Choose an academic class with active students to record examination marks."
+            />
+          )}
+        </div>
+      )}
+
+      {/* Class Performance Tab */}
+      {resultsTab === 'performance' && (
+        <div className="space-y-6">
+          {/* Performance Summary KPI Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Enrolled</span>
+              <span className="text-2xl font-black text-slate-900">{classStudents.length}</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Appeared</span>
+              <span className="text-2xl font-black text-blue-700">{classStats.appearedCount}</span>
+              <span className="text-xs text-slate-400 block mt-0.5">Absent: {classStats.absentCount}</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Passed</span>
+              <span className="text-2xl font-black text-emerald-700">{classStats.passedCount}</span>
+              <span className="text-xs text-emerald-600 font-bold block mt-0.5">{classStats.passPercentage.toFixed(1)}%</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Failed</span>
+              <span className="text-2xl font-black text-rose-700">{classStats.failedCount}</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Avg</span>
+              <span className="text-2xl font-black text-slate-800">{classStats.classAverage.toFixed(2)}%</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Highest</span>
+              <span className="text-2xl font-black text-emerald-700">{classStats.highestScore.toFixed(1)}%</span>
+            </div>
+            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Lowest</span>
+              <span className="text-2xl font-black text-slate-700">{classStats.lowestScore.toFixed(1)}%</span>
+            </div>
+          </div>
+
+          {/* Top 3 Students Showcase */}
+          <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <Award className="text-amber-500" size={20} /> Top 3 Students · {className} ({term})
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {classStats.top3 && classStats.top3.length > 0 ? (
+                classStats.top3.map((studentResult, idx) => {
+                  const medals = ['🥇 1st Position', '🥈 2nd Position', '🥉 3rd Position']
+                  const borders = ['border-amber-300 bg-amber-50/50', 'border-slate-300 bg-slate-50/50', 'border-orange-300 bg-orange-50/50']
+                  return (
+                    <div key={studentResult.id} className={`p-4 border rounded-xl space-y-2 ${borders[idx] || 'border-slate-200'}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-700">{medals[idx]}</span>
+                        <Badge variant="blue">Reg. {studentResult.student.regNo}</Badge>
+                      </div>
+                      <h5 className="text-lg font-black text-slate-900">{studentResult.student.name}</h5>
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-600 pt-1 border-t border-slate-200/60">
+                        <span>Score: {studentResult.total} / {studentResult.maximum}</span>
+                        <span className="text-blue-700 font-black text-sm">{studentResult.percentage.toFixed(2)}%</span>
+                      </div>
+                    </div>
                   )
-                })}
-              </TableBody>
-            </DataTable>
-
-            {/* Live Performance KPI Summary Tiles */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2">
-              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grand Total</span>
-                <span className="text-lg font-black text-slate-900">{selectedResult?.total || 0}</span>
-                <span className="text-xs text-slate-400 ml-1">/ {selectedResult?.maximum || 0}</span>
-              </div>
-              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Percentage</span>
-                <span className="text-lg font-black text-blue-700">
-                  {selectedResult ? `${selectedResult.percentage.toFixed(2)}%` : '0.00%'}
-                </span>
-              </div>
-              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Grade</span>
-                <span className="text-lg font-black text-slate-900">{selectedResult?.grade || '—'}</span>
-              </div>
-              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Position</span>
-                <span className="text-lg font-black text-amber-600">
-                  {selectedResult?.position ? `#${selectedResult.position}` : '—'}
-                </span>
-              </div>
-              <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-xl col-span-2 sm:col-span-1">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1">Class Average</span>
-                <span className="text-lg font-black text-slate-700">
-                  {selectedResult ? `${selectedResult.classAverage.toFixed(2)}%` : '0.00%'}
-                </span>
-              </div>
+                })
+              ) : (
+                <div className="col-span-3 text-center p-6 text-slate-500 text-sm">
+                  No passing students recorded yet for this class and term.
+                </div>
+              )}
             </div>
-          </CardContent>
+          </div>
 
-          <CardFooter className="flex items-center justify-between gap-3">
-            <span className="text-xs text-slate-500">
-              Changes are saved only when you click Save.
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="primary"
-                icon={Save}
-                loading={saving}
-                disabled={!dirty || fieldErrors}
-                onClick={saveCurrent}
-              >
-                Save Marks
-              </Button>
-              <Button
-                variant="primary"
-                icon={Check}
-                loading={saving}
-                disabled={!dirty || fieldErrors}
-                onClick={async () => {
-                  if (await saveCurrent() && studentIndex < classStudents.length - 1) {
-                    setSelectedStudentId(classStudents[studentIndex + 1].id)
-                  }
-                }}
-              >
-                Save & Next Student
-              </Button>
+          {/* Percentage Distribution Bar Chart */}
+          <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <BarChart3 className="text-blue-600" size={20} /> Class Percentage Distribution
+            </h4>
+            <div className="space-y-3">
+              {[
+                { label: '80% and above (A+)', count: classStats.distribution?.from80plus || 0, color: 'bg-emerald-500' },
+                { label: '70% – 79% (A)', count: classStats.distribution?.from70to79 || 0, color: 'bg-indigo-500' },
+                { label: '60% – 69% (B)', count: classStats.distribution?.from60to69 || 0, color: 'bg-blue-500' },
+                { label: '50% – 59% (C)', count: classStats.distribution?.from50to59 || 0, color: 'bg-sky-500' },
+                { label: '33% – 49% (D)', count: classStats.distribution?.from33to49 || 0, color: 'bg-amber-500' },
+                { label: 'Below 33% (Fail)', count: classStats.distribution?.under33 || 0, color: 'bg-rose-500' },
+              ].map((bracket) => {
+                const totalAppeared = classStats.appearedCount || 1
+                const pct = ((bracket.count / totalAppeared) * 100).toFixed(1)
+                return (
+                  <div key={bracket.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                      <span>{bracket.label}</span>
+                      <span>{bracket.count} students ({pct}%)</span>
+                    </div>
+                    <div className="h-3 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div className={`h-full ${bracket.color} rounded-full transition-all`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-          </CardFooter>
-        </Card>
-      ) : (
-        <EmptyState
-          title="No students in this class"
-          message="Choose an academic class with active students to record examination marks."
-        />
+          </div>
+
+          {/* All Classes Summary Overview */}
+          <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+            <h4 className="text-base font-extrabold text-slate-900">All Classes Performance Summary</h4>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Class</th>
+                    <th>Students</th>
+                    <th>Appeared</th>
+                    <th>Passed</th>
+                    <th>Failed</th>
+                    <th>Pass %</th>
+                    <th>Class Avg %</th>
+                    <th>Top Student</th>
+                    <th className="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {availableClasses.filter((c) => c !== 'All Classes').map((clsName) => {
+                    const clsStudents = students.filter((s) => s.className === clsName)
+                    const clsSubs = settings.subjectsByClass?.[clsName] || DEFAULT_SETTINGS.subjectsByClass?.[clsName] || []
+                    const clsResults = calculateClassResults(clsStudents.map((st) => {
+                      const marks = clsSubs.map((sub) => {
+                        const m = state.marks.find((entry) => String(entry.studentId) === String(st.id) && entry.subject === sub.subject && entry.term === term && String(entry.session || selectedSession) === selectedSession)
+                        return {
+                          subject: sub.subject,
+                          written: Number(m?.written || 0),
+                          oral: Number(m?.oral || 0),
+                          maxWritten: Number(sub.maxWritten),
+                          maxOral: Number(sub.maxOral),
+                          passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
+                          absent: Boolean(m?.absent || m?.wholeTermAbsent),
+                        }
+                      })
+                      return { id: st.id, student: st, marks }
+                    }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule, {
+                      overallPassPercentage: settings.passPercentage,
+                      failedStudentsGetPosition: settings.failedStudentsGetPosition,
+                      defaultSubjectPassPercent: settings.subjectPassPercentage || 33,
+                    })
+                    const stats = calculateClassStats(clsResults)
+                    const topStudent = stats.top3?.[0]
+
+                    return (
+                      <tr key={clsName}>
+                        <td><strong>{clsName}</strong></td>
+                        <td>{clsStudents.length}</td>
+                        <td>{stats.appearedCount}</td>
+                        <td className="text-emerald-700 font-bold">{stats.passedCount}</td>
+                        <td className="text-rose-700 font-bold">{stats.failedCount}</td>
+                        <td><strong>{stats.passPercentage.toFixed(1)}%</strong></td>
+                        <td><strong>{stats.classAverage.toFixed(2)}%</strong></td>
+                        <td>{topStudent ? `${topStudent.student.name} (${topStudent.percentage.toFixed(1)}%)` : '—'}</td>
+                        <td className="text-right">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedClass(clsName)
+                              onPreview({
+                                type: 'gazette',
+                                students: clsStudents,
+                                results: clsResults,
+                                term,
+                                session: selectedSession,
+                                title: `${clsName} ${term} Result Gazette`,
+                                summary: `${clsStudents.length} students`,
+                              })
+                            }}
+                          >
+                            Open Gazette
+                          </Button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Missing/Partial Marks Modal */}
+      {missingMarksModal && (
+        <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setMissingMarksModal(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            {missingMarksModal.type === 'none' ? (
+              <>
+                <div className="flex items-center gap-3 text-amber-600">
+                  <AlertTriangle size={24} />
+                  <h3 className="text-lg font-bold text-slate-900">{missingMarksModal.title}</h3>
+                </div>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {missingMarksModal.message}
+                </p>
+                <div className="flex justify-end pt-2">
+                  <Button variant="primary" onClick={() => setMissingMarksModal(null)}>
+                    OK
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-3 text-amber-600">
+                  <AlertCircle size={24} />
+                  <h3 className="text-lg font-bold text-slate-900">Incomplete Marks Entry</h3>
+                </div>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Only <strong>{missingMarksModal.enteredCount}</strong> subject(s) marks added for <strong>{missingMarksModal.studentName}</strong>. If you want to add marks, please enter them; otherwise choose how to handle missing subjects:
+                </p>
+                <div className="flex flex-col gap-2 pt-2">
+                  <Button
+                    variant="primary"
+                    onClick={() => confirmPrintPartial('absent')}
+                  >
+                    Mark missing subjects as Absent (ABS)
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => confirmPrintPartial('not_entered')}
+                  >
+                    Mark missing subjects as Not Entered (—)
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => setMissingMarksModal(null)}
+                  >
+                    Cancel (return to Marks Entry)
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
     </div>
   )
@@ -4741,7 +5621,7 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
   )
 }
 
-export function ReportsPage({ students, bills, payments, month, setMonth, onPreview }) {
+export function ReportsPage({ students, bills, payments, month, setMonth, onPreview, role = 'Admin', refresh, flash }) {
   const defaulters = students.filter((student) => (bills.get(String(student.id))?.remaining || 0) > 0)
   const collected = students.reduce((sum, student) => sum + Number(bills.get(String(student.id))?.received || 0), 0)
   const monthPayments = payments.filter((payment) => payment.month === month)
@@ -4760,6 +5640,27 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
     grouped.set(student.className, summary)
     return grouped
   }, new Map())]
+
+  const [runningAudit, setRunningAudit] = useState(false)
+  const [auditResult, setAuditResult] = useState(null)
+
+  const runFeeAudit = async () => {
+    try {
+      setRunningAudit(true)
+      const res = await dataAdapter.auditFees({ month })
+      setAuditResult(res)
+      if (res.matches) {
+        flash?.(res.message, 'success')
+      } else {
+        flash?.(res.message, 'error')
+      }
+    } catch (err) {
+      flash?.(`Fee audit failed: ${err.message}`, 'error')
+    } finally {
+      setRunningAudit(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -4773,6 +5674,81 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
           <article className="stat-card"><span className="stat-label">Outstanding total</span><strong>{formatMoney(defaulters.reduce((sum, student) => sum + bills.get(String(student.id)).remaining, 0))}</strong><small>Remaining to collect</small></article>
           <article className="stat-card"><span className="stat-label">Payments received</span><strong>{formatMoney(collected)}</strong><small>{month}</small></article>
         </div>
+
+        {role === 'Owner' && (
+          <section className="panel grid-panel">
+            <div className="panel-heading">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Shield size={18} className="text-blue-700" />
+                  <h3>Fee Engine Verification Audit · {month}</h3>
+                </div>
+                <p>Owner-only independent audit comparing current state against pure fee engine rules.</p>
+              </div>
+              <Button
+                variant="primary"
+                loading={runningAudit}
+                icon={RefreshCw}
+                onClick={runFeeAudit}
+              >
+                Run Fee Audit
+              </Button>
+            </div>
+
+            {auditResult && (
+              <div className="p-4 space-y-4">
+                {auditResult.matches ? (
+                  <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center gap-3 text-emerald-900">
+                    <CheckCircle2 size={24} className="text-emerald-600 flex-shrink-0" />
+                    <div>
+                      <h4 className="font-extrabold text-base">{auditResult.message}</h4>
+                      <p className="text-xs text-emerald-700">All tuition, sibling discounts, paper fund, exam fees, and arrears carry-forward are 100% compliant with school rules.</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl flex items-center gap-3 text-rose-900">
+                      <AlertTriangle size={24} className="text-rose-600 flex-shrink-0" />
+                      <div>
+                        <h4 className="font-extrabold text-base">{auditResult.message}</h4>
+                        <p className="text-xs text-rose-700">Review discrepancies below. You can recalculate bills for this month in Fee Register.</p>
+                      </div>
+                    </div>
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            <th>Class</th>
+                            <th>Reg. No.</th>
+                            <th>Issue</th>
+                            <th>Expected Payable</th>
+                            <th>Saved Payable</th>
+                            <th>Difference</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {auditResult.discrepancies.map((d, i) => (
+                            <tr key={i}>
+                              <td>{d.name}</td>
+                              <td>{d.className || '—'}</td>
+                              <td>{d.regNo}</td>
+                              <td className="text-rose-600 font-semibold">{d.issue}</td>
+                              <td>{formatMoney(d.expectedTotal ?? d.expected)}</td>
+                              <td>{d.savedTotal !== null && d.savedTotal !== undefined ? formatMoney(d.savedTotal) : '—'}</td>
+                              <td className="amount-red">{formatMoney(d.difference)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         <section className="panel grid-panel">
           <div className="panel-heading"><div><h3>Daily collection · {month}</h3><p>Recorded payments grouped by payment date.</p></div><MonthPicker label="Report month" value={month} onChange={(nextMonth) => setMonth(nextMonth)} payments={payments} /></div>
           {dailyCollections.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Transactions</th><th>Collected</th></tr></thead><tbody>{dailyCollections.map(([date, amount]) => <tr key={date}><td>{date === 'Date not recorded' ? date : new Date(`${date}T00:00:00`).toLocaleDateString()}</td><td>{monthPayments.filter((payment) => String(payment.date || '').slice(0, 10) === date).length}</td><td>{formatMoney(amount)}</td></tr>)}</tbody></table></div> : <p className="muted">No payments have been recorded for {month}.</p>}
@@ -4844,7 +5820,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
 
   const add = () => onChange({
     ...subjectsByClass,
-    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, order: subjects.length + 1 }],
+    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, passMarks: 49, order: subjects.length + 1 }],
   })
 
   const remove = (index) => {
@@ -4867,7 +5843,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <CardTitle>Subjects by Class</CardTitle>
-            <CardDescription>Configure subject limits, oral & written components, and report card order.</CardDescription>
+            <CardDescription>Configure subject limits, pass marks, oral & written components, and report card order.</CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="w-48">
@@ -4889,9 +5865,10 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
               <TableRow>
                 <TableHeaderCell className="w-16 text-center">#</TableHeaderCell>
                 <TableHeaderCell>Subject Name</TableHeaderCell>
-                <TableHeaderCell className="w-36">Max Written</TableHeaderCell>
-                <TableHeaderCell className="w-36">Max Oral</TableHeaderCell>
-                <TableHeaderCell className="w-44 text-right">Actions</TableHeaderCell>
+                <TableHeaderCell className="w-32">Max Written</TableHeaderCell>
+                <TableHeaderCell className="w-32">Max Oral</TableHeaderCell>
+                <TableHeaderCell className="w-28">Pass Marks</TableHeaderCell>
+                <TableHeaderCell className="w-40 text-right">Actions</TableHeaderCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -4918,6 +5895,13 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
                       aria-label={`${subject.subject || 'Subject'} maximum oral marks`}
                       value={subject.maxOral}
                       onChange={(e) => update(index, { maxOral: Number(e.target.value || 0) })}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <NumberField
+                      aria-label={`${subject.subject || 'Subject'} pass marks`}
+                      value={subject.passMarks !== undefined ? subject.passMarks : Math.floor((Number(subject.maxWritten || 0) + Number(subject.maxOral || 0)) * 0.33)}
+                      onChange={(e) => update(index, { passMarks: Number(e.target.value || 0) })}
                     />
                   </TableCell>
                   <TableCell className="text-right">
@@ -4977,11 +5961,119 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     Fees: ['feeRates', 'paperFundRates', 'examFeeRates'],
     'Paper fund months': ['paperFundMonths', 'examFeeMonths'],
     'Discounts and No Fee': ['siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses'],
-    Results: ['subjectsByClass', 'grades', 'passPercentage', 'termNames', 'absentRule'],
-    Numbering: ['regNoFormat', 'rollNoRule', 'familyIdFormat', 'receiptCounter'],
+    Results: ['subjectsByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule'],
+    Numbering: ['regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter'],
     Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'],
-    'Users and security': ['sessionTimeoutMinutes'],
+    'Users and security': ['sessionTimeoutMinutes', 'rememberMe'],
     Backup: [],
+  }
+
+  const [usersList, setUsersList] = useState([])
+  const [showAddUserModal, setShowAddUserModal] = useState(false)
+  const [newUserForm, setNewUserForm] = useState({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+  const [editingUser, setEditingUser] = useState(null)
+  const [editingName, setEditingName] = useState('')
+  const [resetPasswordUser, setResetPasswordUser] = useState(null)
+  const [newResetPassword, setNewResetPassword] = useState('')
+
+  const refreshUsers = async () => {
+    try {
+      const list = await dataAdapter.listUsers()
+      setUsersList(list)
+    } catch (e) {
+      console.error('Failed to load users:', e)
+    }
+  }
+
+  useEffect(() => {
+    if (section === 'Users and security') {
+      refreshUsers()
+    }
+  }, [section])
+
+  const handleAddUser = async (e) => {
+    e.preventDefault()
+    if (!newUserForm.name.trim()) {
+      flash('User name is required.', 'error')
+      return
+    }
+    if (!newUserForm.password || newUserForm.password.length < 4) {
+      flash('Password must be at least 4 characters long.', 'error')
+      return
+    }
+    if (newUserForm.password !== newUserForm.confirmPassword) {
+      flash('Passwords do not match.', 'error')
+      return
+    }
+    try {
+      await dataAdapter.saveUser({
+        name: newUserForm.name.trim(),
+        role: newUserForm.role,
+        password: newUserForm.password,
+        active: true,
+      }, role)
+      flash(`Administrator "${newUserForm.name.trim()}" added successfully.`)
+      setShowAddUserModal(false)
+      setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+      await refreshUsers()
+      await refresh()
+    } catch (err) {
+      flash(`Failed to add user: ${err.message}`, 'error')
+    }
+  }
+
+  const handleToggleUserActive = async (targetUser) => {
+    if (targetUser.role === 'Owner') {
+      flash('Cannot deactivate primary School Owner.', 'error')
+      return
+    }
+    const action = targetUser.active ? 'deactivate' : 'activate'
+    if (action === 'deactivate' && !window.confirm(`Are you sure you want to deactivate "${targetUser.name}"? They will not be able to sign in.`)) {
+      return
+    }
+    try {
+      if (action === 'deactivate') {
+        await dataAdapter.deactivateUser(targetUser.id, role)
+      } else {
+        await dataAdapter.saveUser({ id: targetUser.id, active: true }, role)
+      }
+      flash(`User "${targetUser.name}" ${action}d.`)
+      await refreshUsers()
+      await refresh()
+    } catch (err) {
+      flash(`Failed to ${action} user: ${err.message}`, 'error')
+    }
+  }
+
+  const handleSaveUserName = async (e) => {
+    e.preventDefault()
+    if (!editingUser || !editingName.trim()) return
+    try {
+      await dataAdapter.saveUser({ id: editingUser.id, name: editingName.trim() }, role)
+      flash(`User name updated to "${editingName.trim()}".`)
+      setEditingUser(null)
+      await refreshUsers()
+      await refresh()
+    } catch (err) {
+      flash(`Failed to update name: ${err.message}`, 'error')
+    }
+  }
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault()
+    if (!resetPasswordUser) return
+    if (!newResetPassword || newResetPassword.length < 4) {
+      flash('Password must be at least 4 characters long.', 'error')
+      return
+    }
+    try {
+      await dataAdapter.saveUser({ id: resetPasswordUser.id, password: newResetPassword }, role)
+      flash(`Password for "${resetPasswordUser.name}" has been reset.`)
+      setResetPasswordUser(null)
+      setNewResetPassword('')
+    } catch (err) {
+      flash(`Failed to reset password: ${err.message}`, 'error')
+    }
   }
 
   const baselineEffectiveMonth = saved.feeRateHistory?.at(-1)?.effectiveFrom || new Date().toISOString().slice(0, 7)
@@ -5161,7 +6253,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* Left Section Navigation (Point I) */}
         <div className="w-full lg:w-72 shrink-0">
-          <Card className="p-2 space-y-1">
+          <Card className="settings-sections p-2 space-y-1">
             {SECTIONS.filter((s) => isOwner || s.admin).map((item) => {
               const Icon = item.icon
               const isSelected = section === item.id
@@ -5525,16 +6617,25 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                       <NumberField
-                        label="Pass percentage (%)"
+                        label="Overall pass percentage (%)"
                         allowDecimal
                         value={draft.passPercentage}
                         onChange={(e) => update('passPercentage', Number(e.target.value || 0))}
+                      />
+                      <NumberField
+                        label="Subject pass percentage (%)"
+                        allowDecimal
+                        value={draft.subjectPassPercentage ?? 33}
+                        onChange={(e) => update('subjectPassPercentage', Number(e.target.value || 0))}
+                        helperText="Default passing % for each subject"
                       />
                       <Input
                         label="Term names (comma-separated)"
                         value={draft.termNames.join(', ')}
                         onChange={(e) => update('termNames', e.target.value.split(',').map((name) => name.trim()).filter(Boolean))}
                       />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                       <Select
                         label="Absent subject counts as"
                         value={draft.absentRule}
@@ -5544,6 +6645,16 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           { value: 'excluded', label: 'Excluded from total' },
                         ]}
                       />
+                      <div className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between">
+                        <div className="space-y-0.5">
+                          <span className="text-xs font-bold text-slate-700 block">Failed students get a class position</span>
+                          <span className="text-[11px] text-slate-500 block">If OFF, failed students show &apos;-&apos; as their position.</span>
+                        </div>
+                        <Switch
+                          checked={Boolean(draft.failedStudentsGetPosition)}
+                          onChange={(checked) => update('failedStudentsGetPosition', checked)}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5556,8 +6667,15 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     value={draft.regNoFormat}
                     onChange={(e) => update('regNoFormat', e.target.value)}
                     options={[
-                      { value: 'year2-serial3', label: 'Year prefix + 3-digit serial (e.g. 26001)' },
+                      { value: 'prefix-year2-serial3', label: 'Alphanumeric: A + Year prefix + 3-digit serial (e.g. A26001)' },
+                      { value: 'year2-serial3', label: 'Numeric: Year prefix + 3-digit serial (e.g. 26001)' },
                     ]}
+                  />
+                  <Input
+                    label="Reg. No. prefix"
+                    value={draft.numberingPrefix ?? 'A'}
+                    onChange={(e) => update('numberingPrefix', e.target.value)}
+                    helperText="Letter prefix for registration numbers (default: A)"
                   />
                   <Select
                     label="Roll No. rule"
@@ -5634,6 +6752,201 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
               {section === 'Users and security' && (
                 <div className="space-y-6">
+                  {isOwner && (
+                    <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-base font-extrabold text-slate-900">User Accounts & Access</h4>
+                          <p className="text-xs text-slate-500">Manage administrator and owner accounts authorized to access the system.</p>
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon={Plus}
+                          onClick={() => setShowAddUserModal(true)}
+                        >
+                          Add Administrator
+                        </Button>
+                      </div>
+
+                      <div className="table-wrap">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Person Name</th>
+                              <th>Role</th>
+                              <th>Account Status</th>
+                              <th>Last Sign In</th>
+                              <th className="text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {usersList.map((u) => (
+                              <tr key={u.id}>
+                                <td>
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 font-bold flex items-center justify-center text-xs">
+                                      {u.name?.charAt(0) || 'U'}
+                                    </div>
+                                    <div>
+                                      <span className="font-bold text-slate-800 block text-sm">{u.name}</span>
+                                      <span className="text-[11px] text-slate-400 block font-mono">ID: {u.id}</span>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td>
+                                  <Badge variant={u.role === 'Owner' ? 'blue' : 'neutral'} className="font-bold">
+                                    {u.role}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  {u.active ? (
+                                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                                      <UserCheck size={12} /> Active
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
+                                      Deactivated
+                                    </span>
+                                  )}
+                                </td>
+                                <td>
+                                  <span className="text-xs text-slate-600">
+                                    {u.lastLogin ? new Date(u.lastLogin).toLocaleString() : 'Never'}
+                                  </span>
+                                </td>
+                                <td className="text-right">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => {
+                                        setEditingUser(u)
+                                        setEditingName(u.name || '')
+                                      }}
+                                    >
+                                      Edit Name
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => {
+                                        setResetPasswordUser(u)
+                                        setNewResetPassword('')
+                                      }}
+                                    >
+                                      Reset Password
+                                    </Button>
+                                    {u.role !== 'Owner' && (
+                                      <Button
+                                        variant={u.active ? 'danger' : 'secondary'}
+                                        size="sm"
+                                        onClick={() => handleToggleUserActive(u)}
+                                      >
+                                        {u.active ? 'Deactivate' : 'Activate'}
+                                      </Button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Add Administrator Modal */}
+                  {showAddUserModal && (
+                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setShowAddUserModal(false)}>
+                      <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-lg font-bold text-slate-900">Add Administrator Account</h3>
+                          <button className="icon-button" onClick={() => setShowAddUserModal(false)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleAddUser} className="space-y-3">
+                          <Input
+                            label="Administrator Name"
+                            value={newUserForm.name}
+                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, name: e.target.value }))}
+                            placeholder="e.g. Farhan Ali"
+                            required
+                          />
+                          <Input
+                            type="password"
+                            label="Initial Password"
+                            value={newUserForm.password}
+                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, password: e.target.value }))}
+                            placeholder="Min 4 characters"
+                            required
+                          />
+                          <Input
+                            type="password"
+                            label="Confirm Password"
+                            value={newUserForm.confirmPassword}
+                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, confirmPassword: e.target.value }))}
+                            required
+                          />
+                          <div className="flex justify-end gap-2 pt-2">
+                            <Button variant="secondary" onClick={() => setShowAddUserModal(false)}>Cancel</Button>
+                            <Button variant="primary" type="submit">Create Administrator</Button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Edit Name Modal */}
+                  {editingUser && (
+                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditingUser(null)}>
+                      <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-base font-bold text-slate-900">Edit User Name</h3>
+                          <button className="icon-button" onClick={() => setEditingUser(null)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleSaveUserName} className="space-y-3">
+                          <Input
+                            label="Display Name"
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            required
+                          />
+                          <div className="flex justify-end gap-2 pt-2">
+                            <Button variant="secondary" onClick={() => setEditingUser(null)}>Cancel</Button>
+                            <Button variant="primary" type="submit">Save Name</Button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Reset Password Modal */}
+                  {resetPasswordUser && (
+                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setResetPasswordUser(null)}>
+                      <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-base font-bold text-slate-900">Reset Password for {resetPasswordUser.name}</h3>
+                          <button className="icon-button" onClick={() => setResetPasswordUser(null)}><X size={18} /></button>
+                        </div>
+                        <form onSubmit={handleResetPassword} className="space-y-3">
+                          <Input
+                            type="password"
+                            label="New Password"
+                            value={newResetPassword}
+                            onChange={(e) => setNewResetPassword(e.target.value)}
+                            placeholder="Min 4 characters"
+                            required
+                          />
+                          <p className="text-xs text-slate-500">As School Owner, you can directly set a new password without needing the current password.</p>
+                          <div className="flex justify-end gap-2 pt-2">
+                            <Button variant="secondary" onClick={() => setResetPasswordUser(null)}>Cancel</Button>
+                            <Button variant="primary" type="submit">Update Password</Button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+                  )}
+
                   {isOwner && (
                     <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl max-w-sm">
                       <NumberField
@@ -5939,15 +7252,40 @@ function FeeRegisterPrint({ preview, state }) {
 function PrintPreview({ preview, students: allStudents, state, month, onClose }) {
   const students = preview.students || []
   const printMonth = preview.month || month
+
+  const isSingleVoucher = preview.type === 'vouchers' && students.length === 1
+  const isNoFeeSingle = isSingleVoucher && !canPrintVoucher(students[0], state?.settings)
+
   const slips = students.map((student) => ({
     student,
     bill: state.bills.find((item) => String(item.studentId) === String(student.id) && item.month === printMonth)
       || calculateStudentBill(student, { month: printMonth, feeRates: state.settings.feeRates, settings: { ...DEFAULT_SETTINGS, ...state.settings } }),
-  })).filter(({ bill }) => Number(bill.totalPayable) > 0)
+  })).filter(({ student, bill }) => canPrintVoucher(student, state?.settings) && Number(bill.totalPayable) > 0)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
 
   const slipsPerPage = Number(state?.settings?.slipsPerPage) || 4
   const resultCardsPerPage = Number(state?.settings?.resultCardsPerPage) || 1
+
+  if (isNoFeeSingle) {
+    return (
+      <div className="modal-overlay print-modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+          <div className="flex items-center gap-3 text-amber-600">
+            <AlertTriangle size={24} />
+            <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Voucher cannot be printed. {students[0].name} is a {students[0].exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+          </p>
+          <div className="flex justify-end pt-2">
+            <Button variant="primary" onClick={onClose}>
+              OK
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const content = (
     <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -6111,33 +7449,233 @@ function FeeSlip({ student, bill, settings, month }) {
 
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
   const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
-  const status = result ? (result.grade === 'F' ? 'Fail' : 'Pass') : 'Pending'
-  return <article className="result-card-print"><div className="print-school-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><p>Student Result Card · {term} · Session {session || '—'}</p></div></div><div className="result-student"><img src={student.photoLink || avatar} alt="" /><div><h2>{student.name}</h2><p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p></div></div><table><thead><tr><th>Subject</th><th>Written</th><th>Oral</th><th>Subject Total</th></tr></thead><tbody>{(result?.marks || []).map((mark) => {
-    const absent = Boolean(mark.absent || mark.wholeTermAbsent)
-    const maxWritten = Number(mark.maxWritten || 0)
-    const maxOral = Number(mark.maxOral || 0)
-    const obtained = Number(mark.written || 0) + Number(mark.oral || 0)
-    return <tr key={mark.subject}><td>{mark.subject || 'Subject'}</td><td>{absent ? 'ABS' : `${mark.written || 0} / ${maxWritten}`}</td><td>{absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td><td>{absent ? 'ABS' : `${obtained} / ${maxWritten + maxOral}`}</td></tr>
-  })}</tbody><tfoot><tr><th>Grand Total</th><th>{result?.total || 0} / {result?.maximum || 0}</th><th>Percentage</th><th>{result?.percentage?.toFixed(2) || '0.00'}% · Grade {result?.grade || '—'}</th></tr><tr><th>Position</th><th colSpan="3">{result?.position ? `#${result.position}` : '—'}</th></tr></tfoot></table><div className="result-summary"><span>Result status: <strong>{status}</strong></span><span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span></div><p>Teacher remarks: ____________________________________</p><p className="signature-row">Class Teacher: _______________ Principal: _______________</p></article>
+  const status = result ? (result.isPassed ? 'Pass' : result.isAllAbsent ? 'Absent' : 'Fail') : 'Pending'
+  return (
+    <article className="result-card-print">
+      <div className="print-school-header">
+        <img src={settings.logo || '/ams_logo.png'} alt="" />
+        <div>
+          <h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1>
+          <p>Student Result Card · {term} · Session {session || '—'}</p>
+        </div>
+      </div>
+      <div className="result-student">
+        <img src={student.photoLink || avatar} alt="" />
+        <div>
+          <h2>{student.name}</h2>
+          <p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Subject</th>
+            <th>Written</th>
+            <th>Oral</th>
+            <th>Subject Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(result?.marks || []).map((mark) => {
+            const absent = Boolean(mark.absent || mark.isAbsent || mark.wholeTermAbsent)
+            const notEntered = Boolean(mark.notEntered)
+            const maxWritten = Number(mark.maxWritten || 0)
+            const maxOral = Number(mark.maxOral || 0)
+            const obtained = Number(mark.written || 0) + Number(mark.oral || 0)
+            if (notEntered) {
+              return (
+                <tr key={mark.subject}>
+                  <td>{mark.subject || 'Subject'}</td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>—</td>
+                </tr>
+              )
+            }
+            return (
+              <tr key={mark.subject}>
+                <td>{mark.subject || 'Subject'}</td>
+                <td>{absent ? 'ABS' : `${mark.written || 0} / ${maxWritten}`}</td>
+                <td>{absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td>
+                <td>{absent ? 'ABS' : `${obtained} / ${maxWritten + maxOral}`}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th>Grand Total</th>
+            <th>{result?.total || 0} / {result?.maximum || 0}</th>
+            <th>Percentage</th>
+            <th>{result?.percentage?.toFixed(2) || '0.00'}% · Grade {result?.grade || '—'}</th>
+          </tr>
+          <tr>
+            <th>Position</th>
+            <th colSpan="3">{result?.position && result.position !== '-' ? `#${result.position}` : '—'}</th>
+          </tr>
+        </tfoot>
+      </table>
+      <div className="result-summary">
+        <span>Result status: <strong>{status}</strong></span>
+        <span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span>
+      </div>
+      <p>Teacher remarks: ____________________________________</p>
+      <p className="signature-row">Class Teacher: _______________ Principal: _______________</p>
+    </article>
+  )
 }
 
 function ResultGazette({ results, term, session, settings }) {
+  const [sortField, setSortField] = useState('position')
   const subjects = [...new Set(results.flatMap((result) => (result.marks || []).map((mark) => mark.subject)))]
-  return <article className="result-gazette-print">
-    <header><img src={settings.logo || '/ams_logo.png'} alt="" /><div><h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1><h2>{term} Result Gazette · {session}</h2></div></header>
-    <div className="table-wrap"><table><thead><tr><th rowSpan="2">Reg. No.</th><th rowSpan="2">Student</th>{subjects.map((subject) => <th key={subject} colSpan="3">{subject}</th>)}<th rowSpan="2">Grand Total</th><th rowSpan="2">%</th><th rowSpan="2">Grade</th><th rowSpan="2">Position</th></tr><tr>{subjects.flatMap((subject) => [<th key={`${subject}-written`}>Written</th>, <th key={`${subject}-oral`}>Oral</th>, <th key={`${subject}-total`}>Total</th>])}</tr></thead>
-      <tbody>{results.map((result) => <tr key={result.id}><td>{result.student.regNo}</td><td>{result.student.name}</td>{subjects.flatMap((name) => {
-        const mark = result.marks.find((item) => item.subject === name)
-        const absent = Boolean(mark?.absent)
-        const totalMaximum = Number(mark?.maxWritten || 0) + Number(mark?.maxOral || 0)
-        return [
-          <td key={`${result.id}-${name}-written`}>{absent ? 'ABS' : `${mark?.written || 0} / ${mark?.maxWritten || 0}`}</td>,
-          <td key={`${result.id}-${name}-oral`}>{absent ? 'ABS' : `${mark?.oral || 0} / ${mark?.maxOral || 0}`}</td>,
-          <td key={`${result.id}-${name}-total`}>{absent ? 'ABS' : `${Number(mark?.written || 0) + Number(mark?.oral || 0)} / ${totalMaximum}`}</td>,
-        ]
-      })}<td>{result.total} / {result.maximum}</td><td>{result.percentage.toFixed(2)}%</td><td>{result.grade || '—'}</td><td>{result.position ? `#${result.position}` : '—'}</td></tr>)}</tbody>
-    </table></div>
-  </article>
+
+  const sortedResults = useMemo(() => {
+    const list = [...results]
+    if (sortField === 'name') {
+      return list.sort((a, b) => a.student.name.localeCompare(b.student.name))
+    }
+    if (sortField === 'regNo') {
+      return list.sort((a, b) => naturalCompare(a.student.regNo, b.student.regNo))
+    }
+    // Default: position / passing first, then failed by total descending, then absent
+    return list.sort((a, b) => {
+      if (a.isPassed && !b.isPassed) return -1
+      if (!a.isPassed && b.isPassed) return 1
+      if (a.isPassed && b.isPassed) {
+        const posA = Number(a.position) || 9999
+        const posB = Number(b.position) || 9999
+        if (posA !== posB) return posA - posB
+        return b.total - a.total
+      }
+      if (a.isAllAbsent && !b.isAllAbsent) return 1
+      if (!a.isAllAbsent && b.isAllAbsent) return -1
+      return b.total - a.total
+    })
+  }, [results, sortField])
+
+  return (
+    <article className="result-gazette-print">
+      <div className="no-print flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl mb-4">
+        <span className="text-xs font-bold text-slate-700">Sort Gazette:</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={`px-3 py-1 text-xs font-bold rounded-lg border transition-colors ${sortField === 'position' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-300'}`}
+            onClick={() => setSortField('position')}
+          >
+            Position (Passing first)
+          </button>
+          <button
+            type="button"
+            className={`px-3 py-1 text-xs font-bold rounded-lg border transition-colors ${sortField === 'name' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-300'}`}
+            onClick={() => setSortField('name')}
+          >
+            Student Name
+          </button>
+          <button
+            type="button"
+            className={`px-3 py-1 text-xs font-bold rounded-lg border transition-colors ${sortField === 'regNo' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-300'}`}
+            onClick={() => setSortField('regNo')}
+          >
+            Reg. No.
+          </button>
+        </div>
+      </div>
+
+      <header>
+        <img src={settings.logo || '/ams_logo.png'} alt="" />
+        <div>
+          <h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1>
+          <h2>{term} Result Gazette · {session}</h2>
+        </div>
+      </header>
+
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th rowSpan="2">Reg. No.</th>
+              <th rowSpan="2">Student</th>
+              {subjects.map((subject) => <th key={subject} colSpan="3">{subject}</th>)}
+              <th rowSpan="2">Grand Total</th>
+              <th rowSpan="2">%</th>
+              <th rowSpan="2">Grade</th>
+              <th rowSpan="2">Status</th>
+              <th rowSpan="2">Position</th>
+            </tr>
+            <tr>
+              {subjects.flatMap((subject) => [
+                <th key={`${subject}-written`}>Written</th>,
+                <th key={`${subject}-oral`}>Oral</th>,
+                <th key={`${subject}-total`}>Total</th>,
+              ])}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedResults.map((result) => {
+              const isFirst = result.position === 1 || result.position === '1'
+              const isSecond = result.position === 2 || result.position === '2'
+              const isThird = result.position === 3 || result.position === '3'
+              const rowClass = !result.isPassed
+                ? result.isAllAbsent ? 'bg-slate-50 text-slate-600' : 'bg-rose-50/70'
+                : isFirst ? 'bg-amber-50/80 font-semibold'
+                : isSecond ? 'bg-slate-100/80 font-semibold'
+                : isThird ? 'bg-orange-50/80 font-semibold' : ''
+
+              return (
+                <tr key={result.id} className={rowClass}>
+                  <td><strong>{result.student.regNo}</strong></td>
+                  <td>
+                    <div className="flex items-center gap-1.5">
+                      <span>{result.student.name}</span>
+                      {isFirst && <span className="inline-flex items-center text-xs font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">🥇 1st</span>}
+                      {isSecond && <span className="inline-flex items-center text-xs font-black px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 border border-slate-300">🥈 2nd</span>}
+                      {isThird && <span className="inline-flex items-center text-xs font-black px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-300">🥉 3rd</span>}
+                    </div>
+                  </td>
+                  {subjects.flatMap((name) => {
+                    const mark = result.marks.find((item) => item.subject === name)
+                    const absent = Boolean(mark?.absent || mark?.isAbsent)
+                    const notEntered = Boolean(mark?.notEntered)
+                    const totalMaximum = Number(mark?.maxWritten || 0) + Number(mark?.maxOral || 0)
+                    if (notEntered) {
+                      return [
+                        <td key={`${result.id}-${name}-written`}>—</td>,
+                        <td key={`${result.id}-${name}-oral`}>—</td>,
+                        <td key={`${result.id}-${name}-total`}>—</td>,
+                      ]
+                    }
+                    return [
+                      <td key={`${result.id}-${name}-written`}>{absent ? 'ABS' : `${mark?.written || 0} / ${mark?.maxWritten || 0}`}</td>,
+                      <td key={`${result.id}-${name}-oral`}>{absent ? 'ABS' : `${mark?.oral || 0} / ${mark?.maxOral || 0}`}</td>,
+                      <td key={`${result.id}-${name}-total`}>{absent ? 'ABS' : `${Number(mark?.written || 0) + Number(mark?.oral || 0)} / ${totalMaximum}`}</td>,
+                    ]
+                  })}
+                  <td><strong>{result.total} / {result.maximum}</strong></td>
+                  <td><strong>{result.percentage.toFixed(2)}%</strong></td>
+                  <td><strong>{result.grade || '—'}</strong></td>
+                  <td>
+                    {result.isPassed ? (
+                      <span className="font-bold text-emerald-700">PASS</span>
+                    ) : result.isAllAbsent ? (
+                      <span className="inline-block px-1.5 py-0.5 rounded text-xs font-bold bg-slate-200 text-slate-700">ABS</span>
+                    ) : (
+                      <span className="inline-block px-1.5 py-0.5 rounded text-xs font-black bg-rose-100 text-rose-800 border border-rose-300">FAIL</span>
+                    )}
+                  </td>
+                  <td>
+                    {result.position && result.position !== '-' ? (
+                      <strong>#{result.position}</strong>
+                    ) : '—'}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </article>
+  )
 }
 
 export default App

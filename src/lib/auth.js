@@ -1,11 +1,13 @@
-// AMS Model School — Authentication & Web Crypto PBKDF2 Password Hashing (Item 4)
+// AMS Model School — Authentication & Web Crypto PBKDF2 Password Hashing
 import { getNamespacedKey } from './storage.js'
 
 export const AUTH_STORAGE_KEY = 'ams-local-auth'
 export const LOCKOUT_STORAGE_KEY = 'ams-auth-lockout'
 export const SESSION_STORAGE_KEY = 'ams-auth-session'
+export const REMEMBER_ME_KEY = 'ams-remember-me'
 export const MAX_FAILED_ATTEMPTS = 5
 export const LOCKOUT_DURATION_MS = 60 * 1000 // 1 minute
+export const DEFAULT_TIMEOUT_MINUTES = 60
 
 export const getEffectiveAuthKey = () => getNamespacedKey(AUTH_STORAGE_KEY)
 export const getEffectiveLockoutKey = () => getNamespacedKey(LOCKOUT_STORAGE_KEY)
@@ -148,7 +150,7 @@ export function clearLockoutState() {
   }
 }
 
-export async function initializeFirstRunPasswords({ ownerPassword, adminPassword }) {
+export async function initializeFirstRunPasswords({ ownerPassword, adminPassword, ownerName = 'Muhammad Tariq', adminName = 'Ayesha Khan' }) {
   if (!ownerPassword || String(ownerPassword).trim().length < 4) {
     throw new Error('Owner password must be at least 4 characters long.')
   }
@@ -163,15 +165,21 @@ export async function initializeFirstRunPasswords({ ownerPassword, adminPassword
     initialized: true,
     users: {
       Owner: {
+        id: 'owner-1',
         role: 'Owner',
-        name: 'School Owner',
+        name: ownerName || 'Muhammad Tariq',
         passwordHash: ownerHash,
+        active: true,
+        lastLogin: null,
         updatedAt: new Date().toISOString(),
       },
       Admin: {
+        id: 'admin-1',
         role: 'Admin',
-        name: 'School Administrator',
+        name: adminName || 'Ayesha Khan',
         passwordHash: adminHash,
+        active: true,
+        lastLogin: null,
         updatedAt: new Date().toISOString(),
       },
     },
@@ -182,7 +190,7 @@ export async function initializeFirstRunPasswords({ ownerPassword, adminPassword
   return authData
 }
 
-export async function authenticateLocalUser(role, password) {
+export async function authenticateLocalUser(targetIdentifier, password) {
   const lockout = getLockoutState()
   if (lockout.isLocked) {
     throw new Error(`Too many failed attempts. Login locked for ${lockout.remainingSeconds}s.`)
@@ -193,10 +201,24 @@ export async function authenticateLocalUser(role, password) {
     throw new Error('First run setup required: set Owner and Admin passwords first.')
   }
 
-  const user = authData.users?.[role]
+  const usersObj = authData.users || {}
+  // Find by key (e.g. 'Owner'), by id, by name, or by role
+  let userKey = Object.keys(usersObj).find((k) => k.toLowerCase() === String(targetIdentifier).toLowerCase())
+  if (!userKey) {
+    userKey = Object.keys(usersObj).find((k) => usersObj[k]?.id === targetIdentifier || usersObj[k]?.name === targetIdentifier)
+  }
+  if (!userKey) {
+    userKey = Object.keys(usersObj).find((k) => usersObj[k]?.role?.toLowerCase() === String(targetIdentifier).toLowerCase())
+  }
+
+  const user = userKey ? usersObj[userKey] : null
   if (!user || !user.passwordHash) {
     recordFailedAttempt()
-    throw new Error(`No account found for role "${role}".`)
+    throw new Error(`No account found for "${targetIdentifier}".`)
+  }
+
+  if (user.active === false) {
+    throw new Error(`Account "${user.name || user.role}" is deactivated. Contact the School Owner.`)
   }
 
   const valid = await verifyPassword(password, user.passwordHash)
@@ -206,17 +228,23 @@ export async function authenticateLocalUser(role, password) {
       throw new Error(`Incorrect password. 5 failed attempts reached. Locked for 60s.`)
     }
     const remaining = MAX_FAILED_ATTEMPTS - nextLock.failedAttempts
-    throw new Error(`Incorrect password for ${role}. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`)
+    throw new Error(`Incorrect password for ${user.role}. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`)
   }
 
   clearLockoutState()
+
+  // Update lastLogin
+  user.lastLogin = new Date().toISOString()
+  saveLocalAuth(authData)
+
   return {
+    id: user.id || userKey,
     role: user.role,
     name: user.name || (user.role === 'Owner' ? 'School Owner' : 'School Administrator'),
   }
 }
 
-export async function updateLocalPassword({ actorRole, targetRole, currentPassword, newPassword }) {
+export async function updateLocalPassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {
   if (!newPassword || String(newPassword).trim().length < 4) {
     throw new Error('New password must be at least 4 characters long.')
   }
@@ -230,12 +258,13 @@ export async function updateLocalPassword({ actorRole, targetRole, currentPasswo
     throw new Error('Only the school Owner can change other user passwords.')
   }
 
-  // If user is changing their own password, verify current password
-  if (actorRole === targetRole) {
-    const user = authData.users[targetRole]
-    if (!user || !user.passwordHash) {
-      throw new Error('Target user account not found.')
-    }
+  // Find user
+  const user = authData.users[targetRole] || Object.values(authData.users).find((u) => u.role === targetRole || u.id === targetRole)
+  if (!user || !user.passwordHash) {
+    throw new Error('Target user account not found.')
+  }
+
+  if (actorRole === user.role) {
     const valid = await verifyPassword(currentPassword, user.passwordHash)
     if (!valid) {
       throw new Error('Current password is incorrect.')
@@ -243,19 +272,89 @@ export async function updateLocalPassword({ actorRole, targetRole, currentPasswo
   }
 
   const newHash = await hashPassword(newPassword.trim())
-  authData.users[targetRole] = {
-    ...authData.users[targetRole],
-    role: targetRole,
-    passwordHash: newHash,
-    updatedAt: new Date().toISOString(),
-  }
+  user.passwordHash = newHash
+  user.updatedAt = new Date().toISOString()
 
   saveLocalAuth(authData)
   return true
 }
 
-export const REMEMBER_ME_KEY = 'ams-remember-me'
-export const DEFAULT_TIMEOUT_MINUTES = 60
+export function listLocalUsers() {
+  const authData = getLocalAuth()
+  if (!authData.initialized) return []
+  return Object.entries(authData.users || {}).map(([key, u]) => ({
+    key,
+    id: u.id || key,
+    role: u.role || key,
+    name: u.name || (u.role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan'),
+    active: u.active !== false,
+    lastLogin: u.lastLogin || null,
+    updatedAt: u.updatedAt || null,
+  }))
+}
+
+export async function saveLocalUser({ key, id, name, role = 'Admin', password, active = true }, actorRole = 'Owner') {
+  if (actorRole !== 'Owner') {
+    throw new Error('Only the School Owner can manage user accounts.')
+  }
+
+  const authData = getLocalAuth()
+  if (!authData.initialized) {
+    throw new Error('System credentials are not yet initialized.')
+  }
+
+  const lookupKey = key || id
+  let existing = lookupKey ? (authData.users[lookupKey] || Object.values(authData.users).find((u) => u.id === lookupKey)) : null
+
+  if (existing) {
+    if (name) existing.name = name.trim()
+    if (active !== undefined) {
+      if (existing.role === 'Owner' && active === false) {
+        throw new Error('Cannot deactivate the primary School Owner account.')
+      }
+      existing.active = Boolean(active)
+    }
+    if (password && String(password).trim().length >= 4) {
+      existing.passwordHash = await hashPassword(password.trim())
+    }
+    existing.updatedAt = new Date().toISOString()
+  } else {
+    if (!password || String(password).trim().length < 4) {
+      throw new Error('Password must be at least 4 characters long.')
+    }
+    if (!name || !name.trim()) {
+      throw new Error('User display name is required.')
+    }
+    const newKey = `admin_${Date.now()}`
+    const passwordHash = await hashPassword(password.trim())
+    authData.users[newKey] = {
+      id: newKey,
+      role: role || 'Admin',
+      name: name.trim(),
+      passwordHash,
+      active: true,
+      lastLogin: null,
+      updatedAt: new Date().toISOString(),
+    }
+  }
+
+  saveLocalAuth(authData)
+  return listLocalUsers()
+}
+
+export function deactivateLocalUser(userIdOrKey, actorRole = 'Owner') {
+  if (actorRole !== 'Owner') {
+    throw new Error('Only the School Owner can deactivate users.')
+  }
+  const authData = getLocalAuth()
+  const user = authData.users[userIdOrKey] || Object.values(authData.users).find((u) => u.id === userIdOrKey)
+  if (!user) throw new Error('User account not found.')
+  if (user.role === 'Owner') throw new Error('Cannot deactivate the School Owner.')
+  user.active = false
+  user.updatedAt = new Date().toISOString()
+  saveLocalAuth(authData)
+  return listLocalUsers()
+}
 
 function getSessionStorage() {
   if (typeof globalThis !== 'undefined' && globalThis.sessionStorage) {

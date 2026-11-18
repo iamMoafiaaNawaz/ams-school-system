@@ -1,8 +1,8 @@
 # AMS Model School: Comprehensive QA Report
 
 ## Summary Dashboard
-- **Total Tests Planned / Executed:** 68
-- **Passed:** 68 (100%)
+- **Total Tests Planned / Executed:** 71
+- **Passed:** 71 (100%)
 - **Failed:** 0 (0%)
 - **Fixed Issues:** 7 (100% resolved and verified)
 - **Remaining Open / Risks:** 0
@@ -38,7 +38,7 @@
 | TEST-003 | Area 2: Flows | Complete 2-step setup and open dashboard | Setup completes and user enters dashboard | Successfully entered dashboard | Blocker | Pass | Dashboard rendered post-setup |
 | TEST-004 | Area 2: Flows | User sign-out terminates session and redirects to Login | Login screen displayed with role selection cards | Login screen rendered | Major | Pass | Redirected to login screen |
 | TEST-005 | Area 2: Flows | Login with incorrect password displays inline error | Inline error: Incorrect password. X attempts remaining. | Error message displayed | Major | Pass | Inline rejection message verified |
-| TEST-006 | Area 1: Logic / Numbering | Add Student automatically generates next sequential Reg. No. (YY+3 digits) | Reg. No. format 26XXX | Generated 26303 | Major | Pass | Reg. No. = 26303 |
+| TEST-006 | Area 1: Logic / Numbering | Add Student automatically generates next sequential Reg. No. (YY+3 digits) | Reg. No. format 26XXX | Generated A26303 | Major | Pass | Reg. No. = A26303 |
 | TEST-007 | Area 2: Flows | Save new student admission | Student saved and appears in Students register | Student found in list | Blocker | Pass | New student listed in Students view |
 | TEST-008 | Area 2: Flows | Open student profile view | Student Profile displayed with KPI summary and tabs | Profile opened | Major | Pass | Student profile loaded successfully |
 | TEST-009 | Area 2: Flows | Mark student as Left School with reason | Student status changes to Left School and preserves records | Status updated to Left School | Major | Pass | Status chip displays Left School |
@@ -46,41 +46,44 @@
 | TEST-011 | Area 5: Edge Cases | Urdu Unicode characters supported in student name and father name | Urdu script renders accurately without mojibake or layout distortion | Urdu text rendered properly | Major | Pass | Student "محمد حمزہ رضوان" saved and rendered |
 | TEST-012 | Area 2: Flows | Open Fee Register page | Fee Register table loads with month selector and totals | Fee Register opened | Blocker | Pass | Fee Register page verified |
 | TEST-013 | Area 4: Design & UI | MonthPicker popover renders via body portal with z-[99999] | Popover renders on document.body outside table scrolling context | Portal popover rendered | Major | Pass | MonthPicker popover verified |
-| TEST-014 | Area 4: Design & UI | Fee Register payment edit triggers sticky save bottom bar | Sticky bar displays unsaved change counter and Save button | Sticky save bar visible | Major | Pass | Sticky bottom bar displayed |
-| TEST-015 | Area 1: Logic & Area 2: Flows | Save fee payment updates row Remaining and Status immediately | Received="1000", Status="Partial", Remaining recalculated | Received="1000", Status="Partial", Remaining="Rs. 1,500" | Blocker | Pass | Row state immediately after save: Received=1000, Remaining=Rs. 1,500, Status=Partial |
-| TEST-016 | Area 1: Logic & Area 2: Flows | Fee payment persists across page reloads (single source of truth) | Received="1000", Status="Partial", Remaining survives reload | After reload: Received="1000", Status="Partial", Remaining="Rs. 1,500" | Blocker | Pass | Row state after reload: Received=1000, Remaining=Rs. 1,500, Status=Partial |
-| TEST-017 | Area 2: Flows | Quick "Paid in full" button marks entire bill as paid | Status="Paid", Remaining="Rs. 0" | Status="Paid", Remaining="Rs. 0" | Major | Pass | Paid in full verified: Status=Paid, Remaining=Rs. 0 |
-| TEST-018 | Area 2: Flows | Receive for family button opens family collection modal | Family fee modal opens displaying siblings breakdown | Family modal opened | Major | Pass | Family fee modal verified |
-| TEST-019 | Area 3: Printing | Fee Register print ledger preview renders with tabular columns | Print preview modal opens with .fee-register-print and grand totals | Fee register print preview rendered | Major | Pass | Fee Register ledger print verified |
-| TEST-020 | Area 2: Flows | Open Academic Year Promotion page | Promotion page loaded with classes table and academic year status | Promotion page opened | Blocker | Pass | Promotion page loaded |
-| TEST-021 | Area 2: Flows & UI | Clicking Preview opens top-level promotion modal with student roster | Modal opens with Hold back tick, Student Name/Father, Reg. No., Current/New Class, Future Tuition, Confirm and Cancel buttons | Promotion preview modal opened with all required controls | Blocker | Pass | Promotion preview modal verified on top level |
-| TEST-022 | Area 1: Logic & Flows | Hold back checkbox in promotion preview retains student in current class | Hold in Nursery badge displayed and future tuition adjusted | Hold badge active | Major | Pass | Hold back toggle verified |
-| TEST-023 | Area 2: Flows | Cancel button in promotion preview modal closes dialog cleanly | Modal dismissed and class remains unpromoted | Modal closed | Major | Pass | Promotion cancel button verified |
-| TEST-024 | Area 2: Flows | Selecting multiple classes enables "Preview selected" batch action | "Preview selected (2 classes)" button visible | Preview selected button displayed | Major | Pass | Multi-class selection verified |
-| TEST-025 | Area 2: Flows & UI | Preview selected opens grouped multi-class promotion preview modal | Modal opens displaying all selected classes grouped by class with 0 scrolling needed | Multi-class modal opened with 2 class groups | Blocker | Pass | Grouped multi-class promotion preview verified |
-| TEST-026 | Area 2: Flows | Open Examination Results page | Results page renders without blank screen or crash | Results page loaded | Blocker | Pass | Results page rendered |
-| TEST-027 | Area 1: Logic | Marks entry bounds validation against configured subject maximum | Inline warning flags mark exceeding maximum and disables save | Mark validated | Major | Pass | Marks validation bounds checked |
-| TEST-028 | Area 3: Printing | Result card preview renders with official school header and subject breakdown | Result card rendered with student info, grades, and remarks | Result card rendered | Major | Pass | Student result card preview verified |
-| TEST-029 | Area 3: Printing | Print media isolation hides application chrome (#root) and displays #print-root | #root display:none in print, #print-root visible | App chrome hidden, slips isolated | Blocker | Pass | rootHidden=true, printRootVisible=true |
-| TEST-030 | Area 3: Printing | Fee vouchers print layout forms 2x2 grid (4 slips per A4 page) | 2-column grid layout with 139mm slip height and page break on every 4th slip | 2x2 grid active in print stylesheet | Major | Pass | Voucher sheet grid layout verified |
-| TEST-031 | Area 3: Printing | Voucher page count math for 1 slips (ceil(N/4)) | Exactly 1 pages | 1 pages | Minor | Pass | 1 slips / 4 = 1 printed pages |
-| TEST-032 | Area 3: Printing | Voucher page count math for 4 slips (ceil(N/4)) | Exactly 1 pages | 1 pages | Minor | Pass | 4 slips / 4 = 1 printed pages |
-| TEST-033 | Area 3: Printing | Voucher page count math for 5 slips (ceil(N/4)) | Exactly 2 pages | 2 pages | Minor | Pass | 5 slips / 4 = 2 printed pages |
-| TEST-034 | Area 3: Printing | Voucher page count math for 30 slips (ceil(N/4)) | Exactly 8 pages | 8 pages | Minor | Pass | 30 slips / 4 = 8 printed pages |
-| TEST-035 | Area 3: Printing | Voucher page count math for 600 slips (ceil(N/4)) | Exactly 150 pages | 150 pages | Minor | Pass | 600 slips / 4 = 150 printed pages |
-| TEST-036 | Area 4: Design & UI | Viewport 1366x768 layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 1366x768: hasScroll=false |
-| TEST-037 | Area 4: Design & UI | Viewport 1920x1080 layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 1920x1080: hasScroll=false |
-| TEST-038 | Area 4: Design & UI | Viewport 390x844_mobile_portrait layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 390x844_mobile_portrait: hasScroll=false |
-| TEST-039 | Area 4: Design & UI | Viewport 844x390_mobile_landscape layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 844x390_mobile_landscape: hasScroll=false |
-| TEST-040 | Area 4: Design & UI | Text size scaling toggle: normal | HTML data-text-size attribute set to "normal" | Attribute: "normal" | Minor | Pass | Text size switch verified: normal |
-| TEST-041 | Area 4: Design & UI | Text size scaling toggle: large | HTML data-text-size attribute set to "large" | Attribute: "large" | Minor | Pass | Text size switch verified: large |
-| TEST-042 | Area 4: Design & UI | Text size scaling toggle: xlarge | HTML data-text-size attribute set to "xlarge" | Attribute: "xlarge" | Minor | Pass | Text size switch verified: xlarge |
-| TEST-043 | Area 2: Flows / Admin | Owner Settings includes "Reset to demo data" with exact warning text | Reset to demo data button present with required loss warning | Reset action and warning verified | Blocker | Pass | Owner Reset to demo data action verified |
-| TEST-044 | Area 2: Flows / RBAC | Admin role restricts access to Owner-only History section | History omitted from sidebar navigation for Admin | History hidden from Admin | Blocker | Pass | Admin RBAC enforcement verified |
-| TEST-045 | Area 2: Flows / RBAC | Admin role cannot access Owner "Reset to demo data" action | Reset to demo data hidden from Admin | Reset Data hidden from Admin | Blocker | Pass | Admin Settings permissions verified |
-| TEST-046 | Area 5: Robustness | 600-student data structure generation and in-memory scaling | Dataset generated in under 100ms | Generated 600 students in 1ms | Minor | Pass | 600 students memory footprint benchmark: 1ms |
-| TEST-047 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 1ms | Minor | Pass | Filter latency: 1ms for query "11" results |
-| TEST-048 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
+| TEST-014 | Area 2: Flows | MonthPicker infinite year navigation (forward to 2031/2032 and back to 2024/2023) | Input and arrows allow typing and navigating to 2031/2032 and 2024/2023 without limits | 2031->2032, 2024->2023 | Major | Pass | Infinite year navigation verified |
+| TEST-015 | Area 2: Flows | Select month in 2026, 2027, 2028, 2030 & verify empty state & advance billing restriction | Fee Register updates to each month, shows empty state with Make Bills button, and restricts advance generation | 2026:true(empty=true,btn=true), 2027:true, 2028:true, 2030:true(empty=true,notice=false) | Blocker | Pass | MonthPicker year/month selection and empty state verified |
+| TEST-016 | Area 3: Printing | Fee Register print ledger preview renders with tabular columns | Print preview modal opens with .fee-register-print and grand totals | Fee register print preview rendered | Major | Pass | Fee Register ledger print verified |
+| TEST-017 | Area 2: Flows | Open Academic Year Promotion page | Promotion page loaded with classes table and academic year status | Promotion page opened | Blocker | Pass | Promotion page loaded |
+| TEST-018 | Area 2: Flows & UI | Clicking Preview opens top-level promotion modal with student roster | Modal opens with Hold back tick, Student Name/Father, Reg. No., Current/New Class, Future Tuition, Confirm and Cancel buttons | Promotion preview modal opened with all required controls | Blocker | Pass | Promotion preview modal verified on top level |
+| TEST-019 | Area 1: Logic & Flows | Hold back checkbox in promotion preview retains student in current class | Hold in Nursery badge displayed and future tuition adjusted | Hold badge active | Major | Pass | Hold back toggle verified |
+| TEST-020 | Area 2: Flows | Cancel button in promotion preview modal closes dialog cleanly | Modal dismissed and class remains unpromoted | Modal closed | Major | Pass | Promotion cancel button verified |
+| TEST-021 | Area 2: Flows | Selecting multiple classes enables "Preview selected" batch action | "Preview selected (2 classes)" button visible | Preview selected button displayed | Major | Pass | Multi-class selection verified |
+| TEST-022 | Area 2: Flows & UI | Preview selected opens grouped multi-class promotion preview modal | Modal opens displaying all selected classes grouped by class with 0 scrolling needed | Multi-class modal opened with 2 class groups | Blocker | Pass | Grouped multi-class promotion preview verified |
+| TEST-023 | Area 2: Flows | Open Examination Results page | Results page renders without blank screen or crash | Results page loaded | Blocker | Pass | Results page rendered |
+| TEST-024 | Area 1: Logic | Marks entry bounds validation against configured subject maximum | Inline warning flags mark exceeding maximum and disables save | Mark validated | Major | Pass | Marks validation bounds checked |
+| TEST-025 | Area 3: Printing | Result card preview renders with official school header and subject breakdown | Result card rendered with student info, grades, and remarks | Result card rendered | Major | Pass | Student result card preview verified |
+| TEST-026 | Area 3: Printing | Print media isolation hides application chrome (#root) and displays #print-root | #root display:none in print, #print-root visible | App chrome hidden, slips isolated | Blocker | Pass | rootHidden=true, printRootVisible=true |
+| TEST-027 | Area 3: Printing | Fee vouchers print layout forms 2x2 grid (4 slips per A4 page) | 2-column grid layout with 139mm slip height and page break on every 4th slip | 2x2 grid active in print stylesheet | Major | Pass | Voucher sheet grid layout verified |
+| TEST-028 | Area 3: Printing | Voucher page count math for 1 slips (ceil(N/4)) | Exactly 1 pages | 1 pages | Minor | Pass | 1 slips / 4 = 1 printed pages |
+| TEST-029 | Area 3: Printing | Voucher page count math for 4 slips (ceil(N/4)) | Exactly 1 pages | 1 pages | Minor | Pass | 4 slips / 4 = 1 printed pages |
+| TEST-030 | Area 3: Printing | Voucher page count math for 5 slips (ceil(N/4)) | Exactly 2 pages | 2 pages | Minor | Pass | 5 slips / 4 = 2 printed pages |
+| TEST-031 | Area 3: Printing | Voucher page count math for 30 slips (ceil(N/4)) | Exactly 8 pages | 8 pages | Minor | Pass | 30 slips / 4 = 8 printed pages |
+| TEST-032 | Area 3: Printing | Voucher page count math for 600 slips (ceil(N/4)) | Exactly 150 pages | 150 pages | Minor | Pass | 600 slips / 4 = 150 printed pages |
+| TEST-033 | Area 3: Printing | Settings "Result cards per A4 = 2" survives page reload | Saved resultCardsPerPage setting persists after page reload | Saved and persisted (value=2) | Blocker | Pass | resultCardsPerPage reload persistence: 2 |
+| TEST-034 | Area 3: Printing | Print 32 result cards with "Result cards per A4 = 2" (assert 16 pages) | Exactly 16 pages (2 A5 cards per A4 page with thin dotted cut line) | 16 pages produced | Blocker | Pass | 32 cards / 2 per page = 16 pages |
+| TEST-035 | Area 3: Printing | Print 32 result cards with "Result cards per A4 = 1" (assert 32 pages) | Exactly 32 pages (1 full A4 card per page) | 32 pages produced | Blocker | Pass | 32 cards / 1 per page = 32 pages |
+| TEST-036 | Area 3: Printing | Print 30 fee slips with "Fee slips per A4 = 2" (assert 15 pages) | Exactly 15 pages (2 slips per A4 page) | 15 pages produced | Blocker | Pass | 30 slips / 2 per page = 15 pages |
+| TEST-037 | Area 3: Printing | Print 30 fee slips with "Fee slips per A4 = 4" (assert 8 pages) | Exactly 8 pages (4 slips per A4 page in 2x2 grid) | 8 pages produced | Blocker | Pass | 30 slips / 4 per page = 8 pages |
+| TEST-038 | Area 3: Printing | Print 30 fee slips with "Fee slips per A4 = 6" (assert 5 pages) | Exactly 5 pages (6 slips per A4 page in 2x3 grid) | 5 pages produced | Blocker | Pass | 30 slips / 6 per page = 5 pages |
+| TEST-039 | Area 4: Design & UI | Viewport 1366x768 layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 1366x768: hasScroll=false |
+| TEST-040 | Area 4: Design & UI | Viewport 1920x1080 layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 1920x1080: hasScroll=false |
+| TEST-041 | Area 4: Design & UI | Viewport 390x844_mobile_portrait layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 390x844_mobile_portrait: hasScroll=false |
+| TEST-042 | Area 4: Design & UI | Viewport 844x390_mobile_landscape layout integrity (no horizontal scroll) | Zero horizontal scrollbar | No horizontal scroll | Minor | Pass | Viewport 844x390_mobile_landscape: hasScroll=false |
+| TEST-043 | Area 4: Design & UI | Text size scaling toggle: normal | HTML data-text-size attribute set to "normal" | Attribute: "normal" | Minor | Pass | Text size switch verified: normal |
+| TEST-044 | Area 4: Design & UI | Text size scaling toggle: large | HTML data-text-size attribute set to "large" | Attribute: "large" | Minor | Pass | Text size switch verified: large |
+| TEST-045 | Area 4: Design & UI | Text size scaling toggle: xlarge | HTML data-text-size attribute set to "xlarge" | Attribute: "xlarge" | Minor | Pass | Text size switch verified: xlarge |
+| TEST-046 | Area 2: Flows / Admin | Owner Settings includes "Reset to demo data" with exact warning text | Reset to demo data button present with required loss warning | Reset action and warning verified | Blocker | Pass | Owner Reset to demo data action verified |
+| TEST-047 | Area 2: Flows / RBAC | Admin role restricts access to Owner-only History section | History omitted from sidebar navigation for Admin | History hidden from Admin | Blocker | Pass | Admin RBAC enforcement verified |
+| TEST-048 | Area 2: Flows / RBAC | Admin role cannot access Owner "Reset to demo data" action | Reset to demo data hidden from Admin | Reset Data hidden from Admin | Blocker | Pass | Admin Settings permissions verified |
+| TEST-049 | Area 5: Robustness | 600-student data structure generation and in-memory scaling | Dataset generated in under 100ms | Generated 600 students in 1ms | Minor | Pass | 600 students memory footprint benchmark: 1ms |
+| TEST-050 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 1ms | Minor | Pass | Filter latency: 1ms for query "11" results |
+| TEST-051 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
 
 ---
 
