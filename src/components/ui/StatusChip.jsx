@@ -54,3 +54,5 @@ export function Badge({ children, variant = 'neutral', className = '' }) {
     </span>
   )
 }
+
+export { FeeStatusChip, FeeRowTint } from './FeeStatus.jsx'

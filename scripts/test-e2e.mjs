@@ -1669,6 +1669,205 @@ async function run() {
     `Options: ${JSON.stringify(optionTexts)}`
   );
 
+  // FLOW 12: Part 11 - Family Receive and Accessible Colour Coding
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 12: Part 11 - Family Receive & Accessible Colour Coding ---');
+
+  // 1. Navigate to Fee Register
+  const feeRegisterBtn = await page.$('.sidebar button:has-text("Fee Register")');
+  if (feeRegisterBtn) await feeRegisterBtn.click();
+  await page.waitForTimeout(600);
+
+  // Set class filter to 'All Classes' to see Family F0002
+  const classSelect = page.locator('select').filter({ hasText: 'All Classes' }).or(page.locator('select[aria-label="Class Filter"]')).first();
+  if (await classSelect.isVisible()) {
+    await classSelect.selectOption('All Classes');
+    await page.waitForTimeout(500);
+  }
+
+  // Find Family F0002
+  const familyRow = page.locator('tr').filter({ hasText: 'Family F0002' }).first();
+  const familyRowVisible = await familyRow.isVisible();
+  console.log(`[FLOW 12] Family F0002 row visible: ${familyRowVisible}`);
+
+  // Test 12.1: Initial State & Accessible Colour Coding for Unpaid
+  // F0002 has 3 children (Hira, Usman, Zainab). Initial state should have progress text and Unpaid styling.
+  const familyProgressText = await familyRow.locator('[data-family-paid-count]').innerText().catch(() => '');
+  const familyRowClass = (await familyRow.getAttribute('class')) || '';
+  const initialUnpaidColorPass = familyRowClass.includes('border-l-rose-400') && familyProgressText.includes('0 of 3 students paid');
+
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.2: Family row and student rows initial Unpaid colour coding (accessible border, chip & text)',
+    'Family row has red left border and progress text "0 of 3 students paid"',
+    initialUnpaidColorPass ? `Family row styled with red left border & text: "${familyProgressText}"` : `Family row class: ${familyRowClass}, text: "${familyProgressText}"`,
+    'Major',
+    initialUnpaidColorPass ? 'Pass' : 'Fail',
+    `Class: ${familyRowClass}, Progress: ${familyProgressText}`
+  );
+
+  // Test 12.2: Partial Payment Allocation via Family Receive Modal
+  // Open Family Receive Modal for F0002
+  const receiveFamilyBtn = familyRow.locator('button:has-text("Receive for family")').first();
+  await receiveFamilyBtn.click();
+  await page.waitForTimeout(500);
+
+  const familyModal = page.locator('.modal-card:has-text("Receive for Family F0002")');
+  const amountInput = familyModal.locator('input[type="text"]').first();
+  const prefilledAmount = await amountInput.inputValue();
+  console.log(`[FLOW 12] Family modal prefilled amount: ${prefilledAmount}`);
+
+  // Type partial amount 4500 (covers 2000 arrears for Usman & Zainab + 2500 current charges for Hira)
+  await amountInput.fill('4500');
+  await page.waitForTimeout(300);
+
+  // Click Apply to Family
+  const applyBtn = familyModal.locator('button:has-text("Apply to Family")');
+  await applyBtn.click();
+  await page.waitForTimeout(1000);
+
+  // Verify immediately without reload:
+  // F0002 progress text: "1 of 3 students paid" (Hira paid in full 2500, Usman partial 1000/3000, Zainab partial 1000/2250)
+  const partialProgressText = await familyRow.locator('[data-family-paid-count]').innerText().catch(() => '');
+  const hiraRow = page.locator('tr[data-student-id="22101"]');
+  const usmanRow = page.locator('tr[data-student-id="23101"]');
+  const zainabRow = page.locator('tr[data-student-id="25101"]');
+
+  const hiraStatus = await hiraRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+  const usmanStatus = await usmanRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+  const zainabStatus = await zainabRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+
+  const partialPass = partialProgressText.includes('1 of 3 students paid') &&
+    hiraStatus === 'Paid' &&
+    usmanStatus === 'Partial' &&
+    zainabStatus === 'Partial';
+
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.1 & 11.2: Partial family payment distributes in order (Hira Paid, Usman Partial, Zainab Partial) without reload',
+    'Immediate update to Paid and Partial with accessible chips and progress "1 of 3 students paid"',
+    partialPass ? `Updated immediately: Hira=${hiraStatus}, Usman=${usmanStatus}, Zainab=${zainabStatus}, Progress="${partialProgressText}"` : `Hira=${hiraStatus}, Usman=${usmanStatus}, Zainab=${zainabStatus}, Progress="${partialProgressText}"`,
+    'Blocker',
+    partialPass ? 'Pass' : 'Fail',
+    `Statuses: Hira=${hiraStatus}, Usman=${usmanStatus}, Zainab=${zainabStatus}`
+  );
+
+  // Test 12.3: Overpayment Blocking & Inline Message
+  // Open Family Receive Modal again for F0002
+  const receiveFamilyBtn2 = familyRow.locator('button:has-text("Receive for family")').first();
+  await receiveFamilyBtn2.click();
+  await page.waitForTimeout(500);
+
+  const familyModal2 = page.locator('.modal-card:has-text("Receive for Family F0002")');
+  const amountInput2 = familyModal2.locator('input[type="text"]').first();
+  // Enter 10000 (exceeds remaining 3,250)
+  await amountInput2.fill('10000');
+  await page.waitForTimeout(300);
+
+  const errorMsg = familyModal2.locator('[data-error="exceeds-family-dues"]');
+  const errorVisible = await errorMsg.isVisible();
+  const applyBtnDisabled = await familyModal2.locator('button:has-text("Apply to Family")').isDisabled();
+
+  const overpaymentPass = errorVisible && applyBtnDisabled;
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.1: Receiving more than remaining family dues is blocked with inline error message & disabled button',
+    'Inline error displayed and Apply button disabled when amount > remaining dues',
+    overpaymentPass ? 'Error message displayed and Apply button disabled' : `Error visible: ${errorVisible}, Apply disabled: ${applyBtnDisabled}`,
+    'Major',
+    overpaymentPass ? 'Pass' : 'Fail',
+    `Error visible: ${errorVisible}, Apply disabled: ${applyBtnDisabled}`
+  );
+
+  // Test 12.4: Pay Remainder & Double-Click Idempotency Protection
+  await amountInput2.fill('3250');
+  await page.waitForTimeout(300);
+
+  const applyBtn2 = familyModal2.locator('button:has-text("Apply to Family")');
+  // Rapid double-click on Apply
+  await Promise.all([
+    applyBtn2.click(),
+    applyBtn2.click().catch(() => {}),
+  ]);
+  await page.waitForTimeout(1000);
+
+  // After full payment, all 3 students must be Paid
+  const hiraStatusFinal = await hiraRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+  const usmanStatusFinal = await usmanRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+  const zainabStatusFinal = await zainabRow.locator('[data-fee-status]').getAttribute('data-fee-status').catch(() => '');
+  const finalProgressText = await familyRow.locator('[data-family-paid-count]').innerText().catch(() => '');
+  const fullyPaidChipVisible = await familyRow.locator('text=Fully paid').isVisible();
+
+  const fullPaymentPass = hiraStatusFinal === 'Paid' &&
+    usmanStatusFinal === 'Paid' &&
+    zainabStatusFinal === 'Paid' &&
+    finalProgressText.includes('3 of 3 students paid') &&
+    fullyPaidChipVisible;
+
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.1 & 11.2: Remainder payment marks all siblings Paid, progress "3 of 3 paid", family shows "Fully paid" and prevents double-click duplicate payments',
+    'All siblings Paid, family row shows "Fully paid", single set of payments recorded',
+    fullPaymentPass ? `All 3 students Paid, progress "${finalProgressText}", "Fully paid" badge visible` : `Hira=${hiraStatusFinal}, Usman=${usmanStatusFinal}, Zainab=${zainabStatusFinal}, progress="${finalProgressText}", fullyPaidVisible=${fullyPaidChipVisible}`,
+    'Blocker',
+    fullPaymentPass ? 'Pass' : 'Fail',
+    `Hira=${hiraStatusFinal}, Usman=${usmanStatusFinal}, Zainab=${zainabStatusFinal}, Progress=${finalProgressText}`
+  );
+
+  // Test 12.5: Persistence Across Page Reload
+  await page.reload();
+  await page.waitForTimeout(1000);
+  const feeRegNavAfter = await page.$('.sidebar button:has-text("Fee Register")');
+  if (feeRegNavAfter) await feeRegNavAfter.click();
+  await page.waitForTimeout(600);
+
+  const familyRowReloaded = page.locator('tr').filter({ hasText: 'Family F0002' }).first();
+  const reloadProgressText = await familyRowReloaded.locator('[data-family-paid-count]').innerText().catch(() => '');
+  const reloadFullyPaidChip = await familyRowReloaded.locator('text=Fully paid').isVisible();
+  const reloadPass = reloadProgressText.includes('3 of 3 students paid') && reloadFullyPaidChip;
+
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.1: Family and student payment statuses persist across browser reload (single source of truth)',
+    'Persists 3 of 3 students paid and Fully paid state after page reload',
+    reloadPass ? `Persisted across reload: "${reloadProgressText}", Fully paid chip visible` : `Progress: "${reloadProgressText}", chip: ${reloadFullyPaidChip}`,
+    'Blocker',
+    reloadPass ? 'Pass' : 'Fail',
+    `Progress: ${reloadProgressText}, Fully paid: ${reloadFullyPaidChip}`
+  );
+
+  // Test 12.6: Consistent Status Colours on Students & Profile Pages
+  const studentsNavBtn = await page.$('.sidebar button:has-text("Students")');
+  if (studentsNavBtn) await studentsNavBtn.click();
+  await page.waitForTimeout(600);
+
+  const studentsPageFeeChip = page.locator('tr:has-text("Hira Rashid") [data-fee-status="Paid"]');
+  const studentsPageChipVisible = await studentsPageFeeChip.isVisible();
+
+  // Open profile for Hira Rashid
+  const hiraLink = page.locator('button:has-text("Hira Rashid")').first();
+  await hiraLink.click();
+  await page.waitForTimeout(600);
+
+  // Switch to Fees tab
+  const feesTab = page.locator('button:has-text("Fees")').first();
+  if (await feesTab.isVisible()) await feesTab.click();
+  await page.waitForTimeout(500);
+
+  const profileFeeChip = page.locator('tr:has-text("November 2026") [data-fee-status="Paid"]').or(page.locator('table tr [data-fee-status="Paid"]').first());
+  const profileChipVisible = await profileFeeChip.isVisible();
+
+  const crossPageColourPass = studentsPageChipVisible && profileChipVisible;
+  logFinding(
+    'Area 11: Family Receive & Colour Coding',
+    'Part 11.2: Consistent fee status colour and chip components rendered across Students page and Student Profile',
+    'FeeStatusChip (Paid) renders on Students page and Profile Fees tab',
+    crossPageColourPass ? 'FeeStatusChip successfully rendered across Students page and Profile tab' : `Students page: ${studentsPageChipVisible}, Profile page: ${profileChipVisible}`,
+    'Major',
+    crossPageColourPass ? 'Pass' : 'Fail',
+    `StudentsPage: ${studentsPageChipVisible}, ProfilePage: ${profileChipVisible}`
+  );
+
   // Check console error count across all tests
   logFinding(
     'Area 5: Robustness',

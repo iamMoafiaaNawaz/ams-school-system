@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom'
 import * as XLSX from 'xlsx'
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
-  Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign,
+  Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign, CircleDot,
   ClipboardList, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
-  Info, Key, Lock, LogOut, Medal, Menu, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
+  Info, Key, Lock, LogOut, Medal, Menu, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapter.js'
@@ -47,6 +47,7 @@ import {
   PageHeader, SectionTitle, Input, Select, Switch, Checkbox, StatusChip, Badge, StatCard, Tabs,
   DataTable, TableHead, TableBody, TableRow, TableHeaderCell, TableCell,
   Modal, Drawer, EmptyState, Skeleton, InlineMessage, MonthPicker, ErrorBoundary,
+  FeeStatusChip, FeeRowTint,
 } from './components/ui/index.js'
 
 const NAVIGATION_MAIN = [
@@ -691,7 +692,7 @@ function App() {
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
-            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} />}
+            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
@@ -1231,7 +1232,19 @@ export function Dashboard({ students, bills, expected, received, waived, setting
   </div>
 }
 
-export function StudentsPage({ students, classes, classFilter, setClassFilter, onProfile, onNavigate, onAdd }) {
+export function StudentsPage({
+  students,
+  classes,
+  classFilter,
+  setClassFilter,
+  onProfile,
+  onNavigate,
+  onAdd,
+  bills = null,
+  payments = [],
+  month = '',
+  settings = DEFAULT_SETTINGS,
+}) {
   const [sort, setSort] = useState('name')
   const [statusFilter, setStatusFilter] = useState('Active')
   const filteredStudents = students.filter((student) => {
@@ -1279,25 +1292,47 @@ export function StudentsPage({ students, classes, classFilter, setClassFilter, o
                   {[['name', 'Student name'], ['regNo', 'Reg. No.'], ['fatherName', 'Father / family'], ['className', 'Class'], ['familyId', 'Family ID']].map(([key, title]) => (
                     <th key={key} onClick={() => setSort(key)}>{title} <ChevronDown size={13} /></th>
                   ))}
-                  <th>Status</th>
+                  <th>Enrolment</th>
+                  <th>Fee Status</th>
                 </tr>
               </thead>
               <tbody>
-                {sorted.map((student) => (
-                  <tr key={student.id} onDoubleClick={() => onProfile(student)}>
-                    <td>
-                      <button className="student-name-link" onClick={() => onProfile(student)}>
-                        <img src={student.photoLink || (student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" />
-                        <span>{student.name}<small>Reg. No. {student.regNo}</small></span>
-                      </button>
-                    </td>
-                    <td className="mono-cell">{student.regNo}</td>
-                    <td>{student.fatherName || '—'}</td>
-                    <td><span className="class-tag">{student.className || '—'}</span></td>
-                    <td className="mono-cell">{student.familyId || '—'}</td>
-                    <td><span className={`status-chip ${(student.status || 'Active') === 'Active' ? 'status-paid' : 'status-no-fee'}`}>{student.status || 'Active'}</span></td>
-                  </tr>
-                ))}
+                {sorted.map((student) => {
+                  const studentBill = bills ? (bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}) : {}
+                  const isNoFee = isNoFeeStudent(student, settings) || Boolean(studentBill.noFee)
+                  const studentPayments = (payments || []).filter((p) =>
+                    (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
+                     String(p.studentId) === String(student.regNo) || String(p.regNo) === String(student.regNo)) &&
+                    (!month || p.month === month)
+                  )
+                  const total = isNoFee ? 0 : Number(studentBill.totalPayable || 0)
+                  const received = isNoFee ? 0 : studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+                  const remaining = isNoFee ? 0 : Math.max(0, total - received)
+                  const feeStatus = isNoFee
+                    ? 'No Fee'
+                    : remaining === 0 && (total > 0 || received > 0)
+                    ? 'Paid'
+                    : received > 0
+                    ? 'Partial'
+                    : 'Unpaid'
+
+                  return (
+                    <tr key={student.id} className={FeeRowTint(feeStatus)} onDoubleClick={() => onProfile(student)}>
+                      <td>
+                        <button className="student-name-link" onClick={() => onProfile(student)}>
+                          <img src={student.photoLink || (student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" />
+                          <span>{student.name}<small>Reg. No. {student.regNo}</small></span>
+                        </button>
+                      </td>
+                      <td className="mono-cell">{student.regNo}</td>
+                      <td>{student.fatherName || '—'}</td>
+                      <td><span className="class-tag">{student.className || '—'}</span></td>
+                      <td className="mono-cell">{student.familyId || '—'}</td>
+                      <td><span className={`status-chip ${(student.status || 'Active') === 'Active' ? 'status-paid' : 'status-no-fee'}`}>{student.status || 'Active'}</span></td>
+                      <td><FeeStatusChip status={feeStatus} remaining={remaining} /></td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -2287,15 +2322,17 @@ export function ProfilePage({
                     {[...bills]
                       .sort((a, b) => new Date(`${b.month} 1`) - new Date(`${a.month} 1`))
                       .map((bill, i) => (
-                        <TableRow key={bill.id} isZebra={i % 2 === 1}>
+                        <TableRow key={bill.id} className={FeeRowTint(bill.paymentStatus)}>
                           <TableCell className="font-bold text-slate-800">{bill.month}</TableCell>
                           <TableCell className="text-right">{formatMoney(bill.tuition)}</TableCell>
                           <TableCell className="text-right text-slate-500">{formatMoney(bill.arrears)}</TableCell>
                           <TableCell className="text-right font-bold text-slate-900">{formatMoney(bill.totalPayable)}</TableCell>
-                          <TableCell className="text-right text-emerald-700 font-bold">{formatMoney(bill.received)}</TableCell>
+                          <TableCell className={`text-right font-bold ${bill.paymentStatus === 'Paid' ? 'text-emerald-700 font-extrabold' : bill.paymentStatus === 'Partial' ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
+                            {formatMoney(bill.received)}
+                          </TableCell>
                           <TableCell className="text-right text-rose-700 font-bold">{formatMoney(bill.remaining)}</TableCell>
                           <TableCell className="text-center">
-                            <StatusChip status={bill.paymentStatus} label={bill.paymentStatus} />
+                            <FeeStatusChip status={bill.paymentStatus} remaining={bill.remaining} date={bill.paymentDate} />
                           </TableCell>
                           <TableCell className="text-right">
                             <Button
@@ -2620,9 +2657,18 @@ export function ProfilePage({
   )
 }
 
-function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClose, onApply, settings = DEFAULT_SETTINGS }) {
-  const [amount, setAmount] = useState('')
-  const [date, setDate] = useState(() => toDisplayDate(new Date().toISOString().slice(0, 10)))
+function FamilyPaymentModal({
+  familyId,
+  fatherName,
+  familyStudents,
+  bills,
+  payments = [],
+  month = '',
+  onClose,
+  onApply,
+  settings = DEFAULT_SETTINGS,
+}) {
+  const [applying, setApplying] = useState(false)
 
   // Exclude No Fee students from payment collection
   const payingStudents = useMemo(() => {
@@ -2633,50 +2679,109 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
     return familyStudents.filter((s) => isNoFeeStudent(s, settings))
   }, [familyStudents, settings])
 
+  // Compute student-by-student live bill snapshot
+  const studentBillsSnapshot = useMemo(() => {
+    return payingStudents.map((s) => {
+      const sid = String(s.id)
+      const sreg = String(s.regNo || '')
+      const bill = bills.get(sid) || bills.get(sreg) || {}
+      const sPayments = (payments || []).filter(
+        (p) => (String(p.studentId) === sid || String(p.regNo) === sid || String(p.studentId) === sreg || String(p.regNo) === sreg) &&
+               (!month || p.month === month)
+      )
+      const totalPayable = Math.max(0, Number(bill.totalPayable || 0))
+      const arrears = Math.max(0, Number(bill.arrears || 0))
+      const alreadyReceived = sPayments.length > 0
+        ? sPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+        : Math.max(0, Number(bill.received || 0))
+      const remainingDues = Math.max(0, totalPayable - alreadyReceived)
+
+      return {
+        student: s,
+        bill,
+        totalPayable,
+        arrears,
+        alreadyReceived,
+        remainingDues,
+      }
+    })
+  }, [payingStudents, bills, payments, month])
+
+  const totalFamilyPayable = useMemo(() => {
+    return studentBillsSnapshot.reduce((sum, item) => sum + item.totalPayable, 0)
+  }, [studentBillsSnapshot])
+
+  const totalFamilyArrears = useMemo(() => {
+    return studentBillsSnapshot.reduce((sum, item) => sum + item.arrears, 0)
+  }, [studentBillsSnapshot])
+
+  const totalFamilyAlreadyReceived = useMemo(() => {
+    return studentBillsSnapshot.reduce((sum, item) => sum + item.alreadyReceived, 0)
+  }, [studentBillsSnapshot])
+
+  const remainingFamilyDues = useMemo(() => {
+    return Math.max(0, totalFamilyPayable - totalFamilyAlreadyReceived)
+  }, [totalFamilyPayable, totalFamilyAlreadyReceived])
+
+  const isFullyPaid = remainingFamilyDues === 0
+  const [amount, setAmount] = useState(() => (remainingFamilyDues > 0 ? String(remainingFamilyDues) : '0'))
+  const [date, setDate] = useState(() => toDisplayDate(new Date().toISOString().slice(0, 10)))
+
+  const numAmount = Number(amount || 0)
+  const isOverpaying = numAmount > remainingFamilyDues
+
+  let amountErrorMessage = ''
+  if (isFullyPaid) {
+    amountErrorMessage = 'All children in this family are already fully paid.'
+  } else if (isOverpaying) {
+    amountErrorMessage = `Payment amount (Rs. ${numAmount.toLocaleString('en-PK')}) cannot exceed remaining family dues (Rs. ${remainingFamilyDues.toLocaleString('en-PK')}).`
+  }
+
   const distribution = useMemo(() => {
-    let unallocated = Math.max(0, Number(amount || 0))
+    let unallocated = Math.min(Math.max(0, numAmount), remainingFamilyDues)
     const result = {}
-    for (const student of payingStudents) {
-      result[student.id] = { arrearsPaid: 0, currentPaid: 0, totalPaid: 0 }
+    for (const item of studentBillsSnapshot) {
+      result[item.student.id] = { arrearsPaid: 0, currentPaid: 0, totalPaid: 0 }
     }
 
     // 1. Arrears first across siblings in admission order
-    for (const student of payingStudents) {
-      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-      const arrears = Math.max(0, Number(bill.arrears || 0))
-      if (arrears > 0 && unallocated > 0) {
-        const pay = Math.min(unallocated, arrears)
-        result[student.id].arrearsPaid = pay
-        result[student.id].totalPaid += pay
+    for (const item of studentBillsSnapshot) {
+      const arrearsRemaining = Math.max(0, item.arrears - Math.min(item.arrears, item.alreadyReceived))
+      if (arrearsRemaining > 0 && unallocated > 0) {
+        const pay = Math.min(unallocated, arrearsRemaining)
+        result[item.student.id].arrearsPaid += pay
+        result[item.student.id].totalPaid += pay
         unallocated -= pay
       }
     }
 
     // 2. Current month charges next in admission order
-    for (const student of payingStudents) {
-      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-      const totalPayable = Math.max(0, Number(bill.totalPayable || 0))
-      const arrears = Math.max(0, Number(bill.arrears || 0))
-      const currentCharges = Math.max(0, totalPayable - arrears)
-      if (currentCharges > 0 && unallocated > 0) {
-        const pay = Math.min(unallocated, currentCharges)
-        result[student.id].currentPaid = pay
-        result[student.id].totalPaid += pay
+    for (const item of studentBillsSnapshot) {
+      const currentRemaining = Math.max(0, item.remainingDues - result[item.student.id].totalPaid)
+      if (currentRemaining > 0 && unallocated > 0) {
+        const pay = Math.min(unallocated, currentRemaining)
+        result[item.student.id].currentPaid += pay
+        result[item.student.id].totalPaid += pay
         unallocated -= pay
       }
     }
 
-    return { result, leftover: unallocated }
-  }, [amount, payingStudents, bills])
+    const totalAllocated = Object.values(result).reduce((sum, r) => sum + r.totalPaid, 0)
+    const remainingAfter = Math.max(0, remainingFamilyDues - totalAllocated)
 
-  const totalFamilyPayable = payingStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.totalPayable || 0), 0)
-  const totalFamilyArrears = payingStudents.reduce((sum, s) => sum + (bills.get(String(s.id))?.arrears || 0), 0)
-  const totalAllocated = Object.values(distribution.result).reduce((sum, r) => sum + r.totalPaid, 0)
-  const remainingFamilyDues = Math.max(0, totalFamilyPayable - totalAllocated)
+    return { result, leftover: Math.max(0, numAmount - remainingFamilyDues), remainingAfter }
+  }, [numAmount, remainingFamilyDues, studentBillsSnapshot])
 
-  const handleApply = () => {
-    onApply(Number(amount || 0), toIsoDate(date))
-    onClose()
+  const handleApply = async () => {
+    if (applying || !numAmount || isOverpaying || isFullyPaid) return
+    try {
+      setApplying(true)
+      const idempotencyKey = `fam-${familyId}-${month || ''}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      await onApply(numAmount, toIsoDate(date), idempotencyKey)
+      onClose()
+    } finally {
+      setApplying(false)
+    }
   }
 
   return (
@@ -2703,9 +2808,18 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
             </div>
             <div>
               <span className="text-slate-500 block font-medium">Remaining After Payment:</span>
-              <strong className="text-amber-700 text-sm">{formatMoney(remainingFamilyDues)}</strong>
+              <strong className={`text-sm font-bold ${distribution.remainingAfter === 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {formatMoney(distribution.remainingAfter)}
+              </strong>
             </div>
           </div>
+
+          {isFullyPaid && (
+            <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs font-bold flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+              <span>Fully paid · All billable students in this family have cleared dues for {month || 'this month'}.</span>
+            </div>
+          )}
 
           {skippedStudents.length > 0 && (
             <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-lg">
@@ -2718,11 +2832,14 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
               Total Amount Received (Rs.) *
               <input
                 type="text"
-                className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white font-mono font-bold"
+                className={`w-full mt-1 h-10 px-3 border rounded-lg text-sm bg-white font-mono font-bold ${
+                  isOverpaying ? 'border-rose-500 text-rose-700 ring-1 ring-rose-500' : 'border-slate-300'
+                }`}
                 placeholder="e.g. 5000"
                 value={amount}
+                disabled={isFullyPaid}
                 onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ''))}
-                autoFocus
+                autoFocus={!isFullyPaid}
               />
             </label>
             <label className="block text-xs font-bold text-slate-700">
@@ -2731,10 +2848,21 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
                 type="text"
                 className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white"
                 value={date}
+                disabled={isFullyPaid}
                 onChange={(e) => setDate(e.target.value)}
               />
             </label>
           </div>
+
+          {amountErrorMessage && (
+            <div
+              data-error="exceeds-family-dues"
+              className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-lg flex items-center gap-2"
+            >
+              <AlertTriangle size={15} className="text-rose-600 shrink-0" />
+              <span>{amountErrorMessage}</span>
+            </div>
+          )}
 
           <div className="text-xs text-slate-500 font-medium bg-blue-50/70 p-2.5 rounded-lg border border-blue-200">
             Payment distributes automatically: <strong>1. Oldest arrears first</strong>, then <strong>2. Current month charges in admission order</strong>.
@@ -2747,22 +2875,25 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
                   <th className="p-2.5">Student</th>
                   <th className="p-2.5">Class</th>
                   <th className="p-2.5 text-right">Total Due</th>
+                  <th className="p-2.5 text-right">Already Paid</th>
                   <th className="p-2.5 text-right text-emerald-700">Allocated (Received)</th>
                   <th className="p-2.5 text-right">Remaining</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {payingStudents.map((s) => {
-                  const bill = bills.get(String(s.id)) || bills.get(String(s.regNo)) || {}
-                  const allocated = distribution.result[s.id]?.totalPaid || 0
-                  const remaining = Math.max(0, Number(bill.totalPayable || 0) - allocated)
+                {studentBillsSnapshot.map((item) => {
+                  const allocated = distribution.result[item.student.id]?.totalPaid || 0
+                  const finalRemaining = Math.max(0, item.remainingDues - allocated)
                   return (
-                    <tr key={s.id} className="hover:bg-slate-50">
-                      <td className="p-2.5 font-bold text-slate-800">{s.name}</td>
-                      <td className="p-2.5 text-slate-500">{s.className}</td>
-                      <td className="p-2.5 text-right font-medium">{formatMoney(bill.totalPayable || 0)}</td>
+                    <tr key={item.student.id} className="hover:bg-slate-50">
+                      <td className="p-2.5 font-bold text-slate-800">{item.student.name}</td>
+                      <td className="p-2.5 text-slate-500">{item.student.className}</td>
+                      <td className="p-2.5 text-right font-medium">{formatMoney(item.totalPayable)}</td>
+                      <td className="p-2.5 text-right font-semibold text-slate-600">{formatMoney(item.alreadyReceived)}</td>
                       <td className="p-2.5 text-right font-bold text-emerald-700">{formatMoney(allocated)}</td>
-                      <td className="p-2.5 text-right font-bold text-slate-900">{formatMoney(remaining)}</td>
+                      <td className={`p-2.5 text-right font-bold ${finalRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
+                        {formatMoney(finalRemaining)}
+                      </td>
                     </tr>
                   )
                 })}
@@ -2770,21 +2901,15 @@ function FamilyPaymentModal({ familyId, fatherName, familyStudents, bills, onClo
             </table>
           </div>
 
-          {distribution.leftover > 0 && (
-            <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-lg">
-              Note: {formatMoney(distribution.leftover)} exceeds the total payable for all students in this family.
-            </div>
-          )}
-
           <div className="modal-footer pt-3">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
             <button
               type="button"
-              className="primary-button"
-              disabled={!Number(amount || 0)}
+              className={`primary-button ${isFullyPaid ? 'opacity-50 cursor-not-allowed bg-slate-400' : ''}`}
+              disabled={applying || !numAmount || isOverpaying || isFullyPaid}
               onClick={handleApply}
             >
-              Apply to Family
+              {applying ? 'Applying...' : isFullyPaid ? 'Fully paid' : 'Apply to Family'}
             </button>
           </div>
         </div>
@@ -3039,6 +3164,8 @@ export function FeeRegister({
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
+  const [sortBy, setSortBy] = useState('default')
+  const [justSavedIds, setJustSavedIds] = useState(() => new Set())
   const [familyModal, setFamilyModal] = useState(null)
   const [paymentHistoryModal, setPaymentHistoryModal] = useState(null)
   const [recalculateModal, setRecalculateModal] = useState(null)
@@ -3133,14 +3260,17 @@ export function FeeRegister({
         if (!nameMatch && !fatherMatch && !regMatch && !famMatch) return false
       }
 
-      if (statusFilter === 'Unpaid') {
+      if (statusFilter === 'Unpaid' || statusFilter === 'Not received') {
         return !acc.isNoFee && acc.alreadyReceived + acc.enteredNow === 0 && acc.liveRemaining > 0
       }
       if (statusFilter === 'Partial') {
         return !acc.isNoFee && acc.alreadyReceived + acc.enteredNow > 0 && acc.liveRemaining > 0
       }
-      if (statusFilter === 'Paid') {
+      if (statusFilter === 'Paid' || statusFilter === 'Received') {
         return !acc.isNoFee && acc.liveRemaining === 0
+      }
+      if (statusFilter === 'No Fee') {
+        return acc.isNoFee
       }
 
       return true
@@ -3148,6 +3278,25 @@ export function FeeRegister({
   }, [students, studentAccountData, searchQuery, statusFilter])
 
   const visibleIds = useMemo(() => new Set(visibleStudents.map((s) => String(s.id))), [visibleStudents])
+
+  const sortedFamilyGroups = useMemo(() => {
+    const entries = [...familyGroups.entries()]
+    if (sortBy === 'unpaid-first') {
+      const getScore = (group) => {
+        let score = 3
+        for (const s of group) {
+          const acc = studentAccountData.get(s.id)
+          if (!acc || acc.isNoFee) continue
+          if (acc.status === 'Unpaid') return 0
+          if (acc.status === 'Partial') score = Math.min(score, 1)
+          if (acc.status === 'Paid') score = Math.min(score, 2)
+        }
+        return score
+      }
+      return entries.sort((a, b) => getScore(a[1]) - getScore(b[1]))
+    }
+    return entries
+  }, [familyGroups, studentAccountData, sortBy])
 
   const dirtyCount = useMemo(() => {
     return allStudents.filter((student) => {
@@ -3196,26 +3345,32 @@ export function FeeRegister({
   }
 
   const savePayments = async () => {
-    if (hasErrors) return
+    if (hasErrors || saving) return
     try {
       setSaving(true)
       let count = 0
+      const savedIds = new Set()
       const todayIso = new Date().toISOString().slice(0, 10)
       for (const student of allStudents) {
         const draft = drafts[student.id]
         const amount = Number(draft?.receiveNow || 0)
         if (amount > 0) {
+          const idempotencyKey = `single-${student.id}-${month}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
           await dataAdapter.recordStudentPayment({
             studentId: student.id,
             month,
             amount,
             date: todayIso,
+            idempotencyKey,
           }, state?.user || 'Admin')
+          savedIds.add(student.id)
           count++
         }
       }
       setDrafts({})
       await refresh()
+      setJustSavedIds(savedIds)
+      setTimeout(() => setJustSavedIds(new Set()), 2000)
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 3000)
       if (flash) flash(`${count} payment record${count === 1 ? '' : 's'} saved successfully.`)
@@ -3377,14 +3532,14 @@ export function FeeRegister({
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
-            <div className="pt-6 flex items-center gap-1.5">
-              {['All', 'Unpaid', 'Partial', 'Paid'].map((chip) => (
+            <div className="pt-6 flex flex-wrap items-center gap-1.5">
+              {['All', 'Received', 'Partial', 'Not received', 'No Fee'].map((chip) => (
                 <button
                   key={chip}
                   type="button"
                   onClick={() => setStatusFilter(chip)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    statusFilter === chip
+                    statusFilter === chip || (chip === 'Received' && statusFilter === 'Paid') || (chip === 'Not received' && statusFilter === 'Unpaid')
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
@@ -3467,50 +3622,141 @@ export function FeeRegister({
         </Card>
       ) : (
         <>
-          {/* Summary Cards */}
+          {/* Summary Cards with Click-to-filter */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              title="Expected Billing"
-              value={formatMoney(summary.totalExpected)}
-              caption={`${students.length} students enrolled`}
-              icon={CircleDollarSign}
-              color="blue"
-            />
-            <StatCard
-              title="Received Total"
-              value={formatMoney(summary.totalReceived)}
-              caption={`${summary.paidCount + summary.partialCount} payments recorded`}
-              icon={CheckCircle2}
-              color="emerald"
-            />
-            <StatCard
-              title="Remaining Dues"
-              value={formatMoney(summary.totalRemaining)}
-              caption={`${summary.unpaidCount + summary.partialCount} students pending`}
-              icon={Activity}
-              color={summary.totalRemaining > 0 ? "red" : "slate"}
-            />
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setStatusFilter('All')}
+              className="cursor-pointer transition-transform active:scale-[0.98]"
+              title="Click to show all students"
+            >
+              <StatCard
+                title="Expected Billing"
+                value={formatMoney(summary.totalExpected)}
+                caption={`${students.length} students enrolled`}
+                icon={CircleDollarSign}
+                color="blue"
+              />
+            </div>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setStatusFilter(statusFilter === 'Received' || statusFilter === 'Paid' ? 'All' : 'Received')}
+              className="cursor-pointer transition-transform active:scale-[0.98]"
+              title="Click to filter Paid students"
+            >
+              <StatCard
+                title="Received Total"
+                value={formatMoney(summary.totalReceived)}
+                caption={`${summary.paidCount + summary.partialCount} payments recorded`}
+                icon={CheckCircle2}
+                color="emerald"
+              />
+            </div>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setStatusFilter(statusFilter === 'Not received' || statusFilter === 'Unpaid' ? 'All' : 'Not received')}
+              className="cursor-pointer transition-transform active:scale-[0.98]"
+              title="Click to filter Unpaid students"
+            >
+              <StatCard
+                title="Remaining Dues"
+                value={formatMoney(summary.totalRemaining)}
+                caption={`${summary.unpaidCount + summary.partialCount} students pending`}
+                icon={Activity}
+                color={summary.totalRemaining > 0 ? "red" : "slate"}
+              />
+            </div>
             <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs flex flex-col justify-between">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Account Counts</span>
               <div className="grid grid-cols-2 gap-2 mt-2">
-                <span className="px-2 py-1 bg-emerald-50 text-emerald-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter(statusFilter === 'Paid' || statusFilter === 'Received' ? 'All' : 'Paid')}
+                  className={`px-2 py-1 rounded-lg text-xs font-bold flex items-center justify-between transition-all ${
+                    statusFilter === 'Paid' || statusFilter === 'Received'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                  title="Filter Paid"
+                >
                   Paid <span>{summary.paidCount}</span>
-                </span>
-                <span className="px-2 py-1 bg-amber-50 text-amber-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter(statusFilter === 'Partial' ? 'All' : 'Partial')}
+                  className={`px-2 py-1 rounded-lg text-xs font-bold flex items-center justify-between transition-all ${
+                    statusFilter === 'Partial'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  }`}
+                  title="Filter Partial"
+                >
                   Partial <span>{summary.partialCount}</span>
-                </span>
-                <span className="px-2 py-1 bg-rose-50 text-rose-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter(statusFilter === 'Not received' || statusFilter === 'Unpaid' ? 'All' : 'Not received')}
+                  className={`px-2 py-1 rounded-lg text-xs font-bold flex items-center justify-between transition-all ${
+                    statusFilter === 'Not received' || statusFilter === 'Unpaid'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'bg-rose-50 text-rose-800 hover:bg-rose-100'
+                  }`}
+                  title="Filter Not received"
+                >
                   Unpaid <span>{summary.unpaidCount}</span>
-                </span>
-                <span className="px-2 py-1 bg-blue-50 text-blue-800 rounded-lg text-xs font-bold flex items-center justify-between">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter(statusFilter === 'No Fee' ? 'All' : 'No Fee')}
+                  className={`px-2 py-1 rounded-lg text-xs font-bold flex items-center justify-between transition-all ${
+                    statusFilter === 'No Fee'
+                      ? 'bg-slate-700 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                  }`}
+                  title="Filter No Fee"
+                >
                   No Fee <span>{summary.noFeeCount}</span>
-                </span>
+                </button>
               </div>
             </div>
           </div>
 
+          {/* Legend & Filter Sort Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-t-2xl text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-extrabold text-slate-500 uppercase tracking-wider text-[11px]">Legend:</span>
+              <span className="inline-flex items-center gap-1 text-emerald-800 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                <CheckCircle2 size={13} className="text-emerald-600" /> Fully received (Paid)
+              </span>
+              <span className="inline-flex items-center gap-1 text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                <CircleDot size={13} className="text-amber-600" /> Partially received
+              </span>
+              <span className="inline-flex items-center gap-1 text-rose-800 font-bold bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
+                <span className="w-2 h-2 rounded-full bg-rose-600 inline-block" /> Not received (Unpaid)
+              </span>
+              <span className="inline-flex items-center gap-1 text-slate-700 font-semibold bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                <MinusCircle size={13} className="text-slate-500" /> No Fee
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <label htmlFor="fee-register-sort" className="font-bold text-slate-700">Sort by:</label>
+              <select
+                id="fee-register-sort"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="h-8 px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-blue-500"
+              >
+                <option value="default">Default (Class / Family)</option>
+                <option value="unpaid-first">Not received first</option>
+              </select>
+            </div>
+          </div>
+
           {/* Fee Register Redesigned Row (9 Columns) */}
-          <Card className="p-0 overflow-hidden shadow-sm">
+          <Card className="p-0 overflow-hidden shadow-sm rounded-t-none border-t-0">
             <DataTable wrapClassName="border-0 shadow-none rounded-none">
               <TableHead>
                 <TableRow>
@@ -3533,7 +3779,7 @@ export function FeeRegister({
                 </TableRow>
               </TableHead>
               <TableBody>
-                {[...familyGroups.entries()].map(([familyId, group]) => {
+                {sortedFamilyGroups.map(([familyId, group]) => {
                   const visibleGroup = group.filter((s) => visibleIds.has(String(s.id)))
                   if (!visibleGroup.length) return null
 
@@ -3541,71 +3787,121 @@ export function FeeRegister({
 
                   if (!isSingleStudent) {
                     const familyOpen = expanded[familyId] !== false
-                    const familyTotalPayable = group.reduce(
+                    const billableChildren = group.filter((s) => !studentAccountData.get(s.id)?.isNoFee)
+                    const totalBillable = billableChildren.length
+                    const paidCount = billableChildren.filter((s) => studentAccountData.get(s.id)?.status === 'Paid').length
+                    const familyTotalPayable = billableChildren.reduce(
                       (sum, s) => sum + (studentAccountData.get(s.id)?.totalPayable || 0),
                       0
                     )
-                    const familyCharges = group.reduce(
+                    const familyCharges = billableChildren.reduce(
                       (sum, s) => sum + (studentAccountData.get(s.id)?.chargesThisMonth || 0),
                       0
                     )
-                    const familyArrears = group.reduce(
+                    const familyArrears = billableChildren.reduce(
                       (sum, s) => sum + (studentAccountData.get(s.id)?.arrears || 0),
                       0
                     )
-                    const familyAlreadyReceived = group.reduce(
-                      (sum, s) => sum + (studentAccountData.get(s.id)?.alreadyReceived || 0),
+                    const familyAlreadyReceived = billableChildren.reduce(
+                      (sum, s) => sum + (studentAccountData.get(s.id)?.alreadyReceived || 0) + (studentAccountData.get(s.id)?.enteredNow || 0),
                       0
                     )
                     const familyRemaining = Math.max(0, familyTotalPayable - familyAlreadyReceived)
+                    const allPaid = totalBillable > 0 && paidCount === totalBillable && familyRemaining === 0
+                    const somePaid = (paidCount > 0 || familyAlreadyReceived > 0) && !allPaid
+                    const progressPercent = familyTotalPayable > 0 ? Math.min(100, Math.round((familyAlreadyReceived / familyTotalPayable) * 100)) : 100
+                    const progressBarColor = allPaid ? 'bg-emerald-500' : somePaid ? 'bg-amber-500' : 'bg-rose-400'
 
                     return (
                       <Fragment key={familyId}>
                         <TableRow
-                          className="bg-slate-50/90 font-bold border-t border-b border-slate-200 cursor-pointer hover:bg-slate-100 transition-colors"
+                          className={`font-bold border-t border-b border-slate-200 cursor-pointer transition-colors ${
+                            allPaid
+                              ? 'bg-emerald-50/60 hover:bg-emerald-100/70 border-l-4 border-l-emerald-600'
+                              : somePaid
+                              ? 'bg-amber-50/50 hover:bg-amber-100/60 border-l-4 border-l-amber-500'
+                              : 'bg-slate-50/90 hover:bg-slate-100 border-l-4 border-l-rose-400'
+                          }`}
                           onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
                         >
                           <TableCell>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                className="flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-700 text-left"
-                              >
-                                {familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                                <span>{group[0].fatherName || 'Family'}</span>
-                              </button>
-                              <Badge variant="neutral" className="text-[11px] font-mono">
-                                Family {group[0].familyId || familyId}
-                              </Badge>
-                              <span className="text-[11px] text-slate-500 font-normal">
-                                ({group.length} children)
-                              </span>
+                            <div className="flex flex-col">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  className="flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-700 text-left"
+                                >
+                                  {familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                  <span>{group[0].fatherName || 'Family'}</span>
+                                </button>
+                                <Badge variant="neutral" className="text-[11px] font-mono">
+                                  Family {group[0].familyId || familyId}
+                                </Badge>
+                                <span className="text-[11px] text-slate-500 font-normal">
+                                  ({group.length} children)
+                                </span>
+                              </div>
+                              <div className="mt-1.5 w-full max-w-xs space-y-1">
+                                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                                  <span data-family-paid-count={paidCount}>{paidCount} of {totalBillable} students paid</span>
+                                  <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}>
+                                    {formatMoney(familyRemaining)} remaining
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full ${progressBarColor} transition-all duration-300`}
+                                    style={{ width: `${progressPercent}%` }}
+                                  />
+                                </div>
+                              </div>
                             </div>
                           </TableCell>
                           <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyCharges)}</TableCell>
                           <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyArrears)}</TableCell>
                           <TableCell className="text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
-                          <TableCell className="text-right text-emerald-700 font-bold">{formatMoney(familyAlreadyReceived)}</TableCell>
-                          <TableCell colSpan={2} className="text-right font-black text-slate-900">
+                          <TableCell className={`text-right font-bold ${allPaid ? 'text-emerald-700 font-extrabold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
+                            {formatMoney(familyAlreadyReceived)}
+                          </TableCell>
+                          <TableCell colSpan={2} className={`text-right font-black ${familyRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
                             {formatMoney(familyRemaining)}
                           </TableCell>
-                          <TableCell className="text-center font-bold text-slate-500 text-xs">Family</TableCell>
+                          <TableCell className="text-center font-bold text-slate-500 text-xs">
+                            <FeeStatusChip status={allPaid ? 'Paid' : somePaid ? 'Partial' : 'Unpaid'} remaining={familyRemaining} />
+                          </TableCell>
                           <TableCell className="text-center">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon={CircleDollarSign}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setFamilyModal({
-                                  familyId: group[0].familyId || familyId,
-                                  fatherName: group[0].fatherName || 'Family',
-                                  familyStudents: group,
-                                })
-                              }}
-                            >
-                              Receive for family
-                            </Button>
+                            {familyRemaining === 0 ? (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg border border-emerald-300">
+                                  <CheckCircle2 size={13} className="text-emerald-600" /> Fully paid
+                                </span>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  icon={CircleDollarSign}
+                                  disabled
+                                  className="opacity-50 cursor-not-allowed"
+                                >
+                                  Receive
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={CircleDollarSign}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setFamilyModal({
+                                    familyId: group[0].familyId || familyId,
+                                    fatherName: group[0].fatherName || 'Family',
+                                    familyStudents: group,
+                                  })
+                                }}
+                              >
+                                Receive for family
+                              </Button>
+                            )}
                           </TableCell>
                         </TableRow>
 
@@ -3628,8 +3924,16 @@ export function FeeRegister({
                               studentPayments,
                             } = acc
 
+                            const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
+                            const paymentDate = latestPayment?.date || bill.paymentDate
+
                             return (
-                              <TableRow key={student.id} className="hover:bg-blue-50/40">
+                              <TableRow
+                                key={student.id}
+                                data-student-id={student.id}
+                                data-student-status={status}
+                                className={`${FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                              >
                                 <TableCell className="pl-8">
                                   <div className="flex flex-col">
                                     <button
@@ -3680,7 +3984,19 @@ export function FeeRegister({
 
                                 <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
                                 <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                                <TableCell className="text-right font-bold text-slate-700">{formatMoney(alreadyReceived)}</TableCell>
+                                <TableCell className="text-right">
+                                  <span className={`font-bold ${
+                                    isNoFee
+                                      ? 'text-slate-400 font-medium'
+                                      : status === 'Paid'
+                                      ? 'text-emerald-700 font-extrabold'
+                                      : status === 'Partial'
+                                      ? 'text-amber-700 font-bold'
+                                      : 'text-rose-700 font-bold'
+                                  }`}>
+                                    {formatMoney(alreadyReceived)}
+                                  </span>
+                                </TableCell>
 
                                 <TableCell>
                                   <div className="space-y-1">
@@ -3697,12 +4013,17 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className="text-right font-black text-slate-900">
+                                <TableCell className={`text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
                                   {formatMoney(liveRemaining)}
                                 </TableCell>
 
                                 <TableCell className="text-center">
-                                  <StatusChip status={status} label={status} />
+                                  <FeeStatusChip
+                                    status={status}
+                                    remaining={liveRemaining}
+                                    date={paymentDate}
+                                    isJustSaved={justSavedIds.has(student.id)}
+                                  />
                                 </TableCell>
 
                                 <TableCell className="text-center">
@@ -3756,10 +4077,19 @@ export function FeeRegister({
                     liveRemaining,
                     status,
                     draft,
+                    studentPayments,
                   } = acc
 
+                  const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
+                  const paymentDate = latestPayment?.date || bill.paymentDate
+
                   return (
-                    <TableRow key={student.id} className="hover:bg-blue-50/40">
+                    <TableRow
+                      key={student.id}
+                      data-student-id={student.id}
+                      data-student-status={status}
+                      className={`${FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                    >
                       <TableCell>
                         <div className="flex flex-col">
                           <div className="flex items-center gap-1.5">
@@ -3815,7 +4145,19 @@ export function FeeRegister({
 
                       <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
                       <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                      <TableCell className="text-right font-bold text-slate-700">{formatMoney(alreadyReceived)}</TableCell>
+                      <TableCell className="text-right">
+                        <span className={`font-bold ${
+                          isNoFee
+                            ? 'text-slate-400 font-medium'
+                            : status === 'Paid'
+                            ? 'text-emerald-700 font-extrabold'
+                            : status === 'Partial'
+                            ? 'text-amber-700 font-bold'
+                            : 'text-rose-700 font-bold'
+                        }`}>
+                          {formatMoney(alreadyReceived)}
+                        </span>
+                      </TableCell>
 
                       <TableCell>
                         <div className="space-y-1">
@@ -3832,12 +4174,17 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className="text-right font-black text-slate-900">
+                      <TableCell className={`text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
                         {formatMoney(liveRemaining)}
                       </TableCell>
 
                       <TableCell className="text-center">
-                        <StatusChip status={status} label={status} />
+                        <FeeStatusChip
+                          status={status}
+                          remaining={liveRemaining}
+                          date={paymentDate}
+                          isJustSaved={justSavedIds.has(student.id)}
+                        />
                       </TableCell>
 
                       <TableCell className="text-center">
@@ -3925,17 +4272,24 @@ export function FeeRegister({
           fatherName={familyModal.fatherName}
           familyStudents={familyModal.familyStudents}
           bills={bills}
+          payments={state?.payments || []}
+          month={month}
           settings={state?.settings}
           onClose={() => setFamilyModal(null)}
-          onApply={async (amount, paymentDate) => {
+          onApply={async (amount, paymentDate, idempotencyKey) => {
             try {
               await dataAdapter.receiveFamilyPayment({
                 familyId: familyModal.familyId,
                 amount,
                 date: paymentDate,
+                month,
                 user: state?.user || 'Admin',
+                idempotencyKey,
               })
               await refresh()
+              const justSaved = new Set(familyModal.familyStudents.map((s) => s.id))
+              setJustSavedIds(justSaved)
+              setTimeout(() => setJustSavedIds(new Set()), 2000)
               if (flash) flash(`Family payment of Rs. ${formatMoney(amount)} successfully distributed and saved.`)
             } catch (err) {
               if (flash) flash(`Could not apply family payment: ${err.message}`, 'error')
@@ -4111,9 +4465,7 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
                     <small>{student.className} · {student.regNo} {isNoFee ? `· ${student.exemptionStatus || 'No Fee'}` : ''}</small>
                   </span>
                   <strong>{formatMoney(bill.totalPayable || 0)}</strong>
-                  <span className={`status-chip ${!isNoFee ? 'status-unpaid' : 'status-no-fee'}`}>
-                    {!isNoFee ? 'Ready' : 'Skipped'}
-                  </span>
+                  <FeeStatusChip status={isNoFee ? 'No Fee' : 'Unpaid'} />
                 </label>
               )
             })}
@@ -5801,7 +6153,42 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
         </section>
         <section className="panel grid-panel">
           <div className="panel-heading"><div><h3>Fee defaulters</h3><p>Students whose {month} bill still has a balance.</p></div><button className="print-button" onClick={() => onPreview({ type: 'defaulters', students: defaulters, title: 'Fee defaulters report', summary: `${defaulters.length} students with outstanding balances` })}><Printer size={16} />Print report</button></div>
-          {defaulters.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Student</th><th>Father</th><th>Class</th><th>Reg. No.</th><th>Remaining</th></tr></thead><tbody>{defaulters.map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.fatherName}</td><td>{student.className}</td><td>{student.regNo}</td><td className="amount-red">{formatMoney(bills.get(String(student.id)).remaining)}</td></tr>)}</tbody></table></div> : <EmptyState title="No fee defaulters" message={`Every active student is up to date for ${month}.`} />}
+          {defaulters.length ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Father</th>
+                    <th>Class</th>
+                    <th>Reg. No.</th>
+                    <th>Fee Status</th>
+                    <th>Remaining</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {defaulters.map((student) => {
+                    const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
+                    const remaining = Number(bill.remaining || 0)
+                    const received = Number(bill.received || 0)
+                    const status = received > 0 ? 'Partial' : 'Unpaid'
+                    return (
+                      <tr key={student.id} className={FeeRowTint(status)}>
+                        <td>{student.name}</td>
+                        <td>{student.fatherName}</td>
+                        <td>{student.className}</td>
+                        <td>{student.regNo}</td>
+                        <td><FeeStatusChip status={status} remaining={remaining} /></td>
+                        <td className="amount-red font-bold">{formatMoney(remaining)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState title="No fee defaulters" message={`Every active student is up to date for ${month}.`} />
+          )}
         </section>
       </div>
     </div>

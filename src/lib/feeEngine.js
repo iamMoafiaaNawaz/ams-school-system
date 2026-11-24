@@ -374,7 +374,14 @@ export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmou
   const sorted = sortSiblingsByAdmission(payingMembers.map((m) => m.student))
     .map((student) => payingMembers.find((m) => String(m.student.id || m.student.regNo) === String(student.id || student.regNo)))
 
-  const totalDues = sorted.reduce((sum, item) => sum + money(item.bill?.remaining ?? item.bill?.totalPayable), 0)
+  const totalDues = sorted.reduce((sum, item) => {
+    const b = item.bill || {}
+    const rem = b.remaining !== undefined
+      ? money(b.remaining)
+      : Math.max(0, money(b.totalPayable) - money(b.alreadyReceived ?? b.received ?? 0))
+    return sum + rem
+  }, 0)
+
   if (amountToDistribute > totalDues) {
     throw new Error(`Payment of Rs. ${amountToDistribute.toLocaleString()} exceeds family total remaining dues of Rs. ${totalDues.toLocaleString()}.`)
   }
@@ -384,8 +391,10 @@ export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmou
     const student = item.student
     const bill = item.bill || {}
     const arrears = money(bill.arrears)
-    const charges = money(bill.charges)
-    const alreadyReceived = money(bill.alreadyReceived)
+    const alreadyReceived = money(bill.alreadyReceived ?? bill.received ?? 0)
+    const totalPayable = money(bill.totalPayable)
+    // Derive current month charges: bill.charges if present, otherwise totalPayable minus arrears
+    const charges = money(bill.charges ?? Math.max(0, totalPayable - arrears))
 
     // How much of arrears is already paid vs remaining
     const arrearsPaidAlready = Math.min(arrears, alreadyReceived)
@@ -394,6 +403,8 @@ export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmou
     // How much of charges is already paid vs remaining
     const chargesPaidAlready = Math.max(0, alreadyReceived - arrears)
     const chargesUnpaid = Math.max(0, charges - chargesPaidAlready)
+
+    const remainingDues = Math.max(0, totalPayable - alreadyReceived)
 
     return {
       studentId: String(student.id || student.regNo),
@@ -404,13 +415,13 @@ export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmou
       charges,
       arrearsUnpaid,
       chargesUnpaid,
-      totalPayable: money(bill.totalPayable),
+      totalPayable,
       alreadyReceived,
       allocatedArrears: 0,
       allocatedCharges: 0,
       allocatedTotal: 0,
       finalReceived: alreadyReceived,
-      remainingDues: money(bill.remaining),
+      remainingDues,
     }
   })
 

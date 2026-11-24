@@ -846,8 +846,11 @@ export class LocalAdapter {
     }
   }
 
-  async recordStudentPayment({ studentId, month, amount, date }, user = 'Admin') {
+  async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '' }, user = 'Admin') {
     if (!this.memory) await this.initialize()
+    if (idempotencyKey && this.memory.processedIdempotencyKeys?.[idempotencyKey]) {
+      return this.memory.processedIdempotencyKeys[idempotencyKey]
+    }
     const paymentAmount = Number(amount || 0)
     if (paymentAmount <= 0) return null
     if (paymentAmount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.')
@@ -865,9 +868,17 @@ export class LocalAdapter {
     const actualRegNo = String(student.regNo || student.id)
     const paymentDate = date || new Date().toISOString().slice(0, 10)
 
-    const currentBill = this.memory.bills.find(
+    let currentBill = this.memory.bills.find(
       (b) => (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === month
     )
+    if (!currentBill) {
+      currentBill = calculateStudentBill(student, {
+        month,
+        feeRates: this.memory.settings?.feeRates || DEFAULT_FEE_RATES,
+        settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+      })
+      this.memory.bills.push(currentBill)
+    }
     const totalPayable = Number(currentBill?.totalPayable ?? 0)
 
     const existingPayments = this.memory.payments.filter(
@@ -915,6 +926,12 @@ export class LocalAdapter {
       currentBill.receiptNo = receiptNo
     }
 
+    const result = { payment: newPayment, bill: currentBill }
+    if (idempotencyKey) {
+      this.memory.processedIdempotencyKeys = this.memory.processedIdempotencyKeys || {}
+      this.memory.processedIdempotencyKeys[idempotencyKey] = result
+    }
+
     this.recordHistory({
       user,
       action: 'Payment received',
@@ -924,7 +941,7 @@ export class LocalAdapter {
     })
 
     await this.persist()
-    return { payment: newPayment, bill: currentBill }
+    return result
   }
 
   async deletePayment(paymentId, user = 'Admin', role = 'Admin', reason = '') {
@@ -1012,14 +1029,17 @@ export class LocalAdapter {
     return payment
   }
 
-  async receiveFamilyPayment({ familyId, amount, date, user = 'Admin' }) {
+  async receiveFamilyPayment({ familyId, amount, date, month, user = 'Admin', idempotencyKey = '' }) {
     if (!this.memory) await this.initialize()
+    if (idempotencyKey && this.memory.processedIdempotencyKeys?.[idempotencyKey]) {
+      return this.memory.processedIdempotencyKeys[idempotencyKey]
+    }
     const paymentAmount = Number(amount || 0)
-    if (paymentAmount <= 0) return null
+    if (paymentAmount <= 0) throw new Error('Enter a payment amount greater than zero.')
     if (paymentAmount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.')
     const todayIso = new Date().toISOString().slice(0, 10)
     const paymentDate = date || todayIso
-    const currentMonthLabel = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(new Date())
+    const targetMonth = month || new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(new Date())
 
     const familyStudents = this.memory.students.filter(
       (s) => s.familyId === familyId && (s.status || 'Active') === 'Active'
@@ -1034,23 +1054,61 @@ export class LocalAdapter {
     }
 
     const familyMembersWithBills = payingStudents.map((s) => {
+      const sid = String(s.id)
+      const sreg = String(s.regNo || '')
       let bill = this.memory.bills.find(
-        (b) => (String(b.studentId) === String(s.id) || String(b.studentId) === String(s.regNo)) && b.month === currentMonthLabel
+        (b) => (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === targetMonth
       )
       if (!bill) {
         bill = calculateStudentBill(s, {
-          month: currentMonthLabel,
-          feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
+          month: targetMonth,
+          feeRates: this.memory.settings?.feeRates || DEFAULT_FEE_RATES,
           settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
         })
+        this.memory.bills.push(bill)
       }
-      return { student: s, bill }
+
+      const studentPayments = (this.memory.payments || []).filter(
+        (p) => (String(p.studentId) === sid || String(p.regNo) === sid || String(p.studentId) === sreg || String(p.regNo) === sreg) &&
+               p.month === targetMonth
+      )
+      const alreadyReceived = studentPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+      const totalPayable = Number(bill.totalPayable || 0)
+      const arrears = Number(bill.arrears || 0)
+      const charges = Number(bill.charges ?? Math.max(0, totalPayable - arrears))
+      const remaining = Math.max(0, totalPayable - alreadyReceived)
+
+      return {
+        student: s,
+        bill: {
+          ...bill,
+          totalPayable,
+          arrears,
+          charges,
+          alreadyReceived,
+          received: alreadyReceived,
+          remaining,
+        },
+      }
     })
 
-    const distributed = distributeFamilyPayment(familyMembersWithBills, amount, {
+    const totalRemainingFamilyDues = familyMembersWithBills.reduce((sum, item) => sum + item.bill.remaining, 0)
+    if (totalRemainingFamilyDues <= 0) {
+      throw new Error('This family is already fully paid for this month.')
+    }
+    if (paymentAmount > totalRemainingFamilyDues) {
+      throw new Error(`Payment amount (Rs. ${paymentAmount.toLocaleString()}) cannot exceed remaining family dues (Rs. ${totalRemainingFamilyDues.toLocaleString()}).`)
+    }
+
+    const distributed = distributeFamilyPayment(familyMembersWithBills, paymentAmount, {
       settings: this.memory.settings,
     })
 
+    const receiptCounter = Number(this.memory.settings?.receiptCounter || 1)
+    const receiptNo = `R-${String(receiptCounter).padStart(5, '0')}`
+    if (this.memory.settings) {
+      this.memory.settings.receiptCounter = receiptCounter + 1
+    }
     const receiptId = `family-${familyId}-${Date.now()}`
     const results = []
 
@@ -1062,28 +1120,39 @@ export class LocalAdapter {
           regNo: alloc.regNo,
           familyId,
           familyReceiptId: receiptId,
-          month: currentMonthLabel,
+          month: targetMonth,
           amount: alloc.allocatedTotal,
           date: paymentDate,
-          receiptNumber: this.memory.settings.receiptCounter,
+          receiptNo,
           user: user || 'Admin',
         }
         this.memory.payments.push(payment)
 
+        const sid = String(alloc.studentId)
+        const sreg = String(alloc.regNo)
         const bill = this.memory.bills.find(
-          (b) => (String(b.studentId) === alloc.studentId || String(b.studentId) === alloc.regNo) && b.month === currentMonthLabel
+          (b) => (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === targetMonth
         )
         if (bill) {
           const paymentsForChild = this.memory.payments.filter(
-            (p) => (String(p.studentId) === alloc.studentId || String(p.regNo) === alloc.regNo) && p.month === currentMonthLabel
+            (p) => (String(p.studentId) === sid || String(p.regNo) === sid || String(p.studentId) === sreg || String(p.regNo) === sreg) &&
+                   p.month === targetMonth
           )
           const derived = deriveStudentAccount(bill, paymentsForChild)
           bill.received = derived.alreadyReceived
           bill.remaining = derived.remaining
           bill.paymentStatus = derived.status
+          bill.paymentDate = paymentDate
+          bill.receiptNo = receiptNo
         }
         results.push(payment)
       }
+    }
+
+    const response = { distributed, payments: results, receiptNo }
+    if (idempotencyKey) {
+      this.memory.processedIdempotencyKeys = this.memory.processedIdempotencyKeys || {}
+      this.memory.processedIdempotencyKeys[idempotencyKey] = response
     }
 
     this.recordHistory({
@@ -1091,11 +1160,11 @@ export class LocalAdapter {
       action: 'Family payment received',
       record: `families/${familyId}`,
       oldValue: null,
-      newValue: { familyId, amount, distributed: distributed.allocations },
+      newValue: { familyId, month: targetMonth, amount: paymentAmount, receiptNo, distributed: distributed.allocations },
     })
 
     await this.persist()
-    return { distributed, payments: results }
+    return response
   }
 
   async previewRecalculateBills({ month }) {
