@@ -4,11 +4,15 @@ import { sanitizeNumberInput } from './lib/inputBehavior.js'
 export default function NumberField({
   label,
   helperText,
-  error,
+  error: propError,
   id,
   className = '',
   required = false,
   allowDecimal = false,
+  min,
+  max,
+  suffix,
+  prefix,
   onChange,
   value,
   defaultValue,
@@ -22,23 +26,53 @@ export default function NumberField({
   }, [controlled, value])
 
   const handleChange = (event) => {
-    const value = sanitizeNumberInput(event.currentTarget.value, allowDecimal)
+    // Preserve digits and dot so that decimal check can trigger and display inline error
+    const value = sanitizeNumberInput(event.currentTarget.value, true)
     event.currentTarget.value = value
     setDisplayValue(value)
     onChange?.(event)
   }
 
+  // Range validation
+  let rangeError = ''
+  const trimmed = displayValue.trim()
+  if (trimmed !== '') {
+    if (!allowDecimal && trimmed.includes('.')) {
+      rangeError = 'Decimals are not allowed (whole numbers only)'
+    } else {
+      const num = Number(trimmed)
+      if (Number.isNaN(num)) {
+        rangeError = 'Please enter a valid number'
+      } else if (min !== undefined && max !== undefined && (num < min || num > max)) {
+        rangeError = `Must be between ${min} and ${max}`
+      } else if (min !== undefined && num < min) {
+        rangeError = `Must be at least ${min}`
+      } else if (max !== undefined && num > max) {
+        rangeError = `Must be at most ${max}`
+      }
+    }
+  } else if (required) {
+    rangeError = 'This field is required'
+  }
+
+  const activeError = propError || rangeError
   const inputId = id || (label ? `input-${label.toLowerCase().replace(/[^a-z0-9]/g, '-')}` : undefined)
+
+  const isBoxed = Boolean(label || helperText || activeError || suffix || prefix)
 
   const inputEl = (
     <input
       id={inputId}
       required={required}
-      className={label || helperText ? `w-full min-h-[44px] px-3.5 py-2 bg-white text-slate-900 border rounded-xl text-sm transition-colors duration-150 focus:outline-none focus:ring-2 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed ${
-        error
+      aria-label={props['aria-label'] || label || (props.placeholder ? props.placeholder : undefined)}
+      aria-invalid={Boolean(activeError)}
+      className={`${isBoxed ? 'w-full min-h-[44px] px-3.5 py-2 bg-white text-slate-900 border rounded-xl text-sm transition-colors duration-150 focus:outline-none focus:ring-2 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed ' : ''}${
+        prefix ? 'pl-8 ' : ''
+      }${suffix ? 'pr-9 ' : ''}${
+        activeError
           ? 'border-red-400 focus:ring-red-400 focus:border-red-500'
           : 'border-slate-300 focus:ring-blue-600 focus:border-transparent'
-      } ${className}` : className}
+      } ${className}`}
       {...props}
       type="text"
       inputMode={allowDecimal ? 'decimal' : 'numeric'}
@@ -48,8 +82,26 @@ export default function NumberField({
     />
   )
 
-  if (!label && !helperText && !error) {
-    return inputEl
+  const fieldControl = prefix || suffix ? (
+    <div className="relative w-full">
+      {prefix && (
+        <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-xs md:text-sm font-bold text-slate-400 select-none">
+          {prefix}
+        </span>
+      )}
+      {inputEl}
+      {suffix && (
+        <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-xs md:text-sm font-bold text-slate-400 select-none">
+          {suffix}
+        </span>
+      )}
+    </div>
+  ) : (
+    inputEl
+  )
+
+  if (!label && !helperText && !activeError) {
+    return fieldControl
   }
 
   return (
@@ -59,9 +111,9 @@ export default function NumberField({
           {label} {required && <span className="text-red-500">*</span>}
         </label>
       )}
-      {inputEl}
-      {error && <span className="text-xs text-red-600 font-medium" role="alert">{error}</span>}
-      {!error && helperText && <span className="text-xs text-slate-500">{helperText}</span>}
+      {fieldControl}
+      {activeError && <span className="text-xs text-red-600 font-medium" role="alert">{activeError}</span>}
+      {!activeError && helperText && <span className="text-xs text-slate-500">{helperText}</span>}
     </div>
   )
 }

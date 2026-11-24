@@ -119,7 +119,7 @@ export const DEFAULT_SETTINGS = {
   familyIdFormat: 'F####',
   slipsPerPage: 4,
   resultCardsPerPage: 1,
-  dueDateDay: 10,
+  dueDateDay: 18,
   sessionTimeoutMinutes: 60,
   rememberMe: false,
   showUrduSlipNote: true,
@@ -301,6 +301,88 @@ export function calculateGrade(percentage, gradeBands = DEFAULT_SETTINGS.grades)
   const score = Number(percentage)
   if (!Number.isFinite(score)) return ''
   return [...gradeBands].sort((a, b) => b.minimum - a.minimum).find((band) => score >= band.minimum)?.grade || ''
+}
+
+/**
+ * Calculates a valid due date string (e.g. "18 Nov 2026") from a configured day (1-31) and a month.
+ * It clamps to the month's maximum days so that 30 Feb becomes 28 Feb (or 29 Feb in leap year),
+ * and 31 Apr becomes 30 Apr.
+ */
+export function calculateDueDate(dayInput, monthInput) {
+  const parsed = Number(dayInput)
+  const fallback = (dayInput === null || dayInput === undefined || dayInput === '' || Number.isNaN(parsed)) ? 18 : parsed
+  const day = Math.max(1, Math.min(31, Math.floor(fallback)))
+  let year = new Date().getFullYear()
+  let monthIndex = new Date().getMonth()
+
+  if (monthInput instanceof Date) {
+    year = monthInput.getFullYear()
+    monthIndex = monthInput.getMonth()
+  } else if (typeof monthInput === 'string') {
+    const yyyymm = monthInput.match(/^(\d{4})-(\d{1,2})/)
+    if (yyyymm) {
+      year = parseInt(yyyymm[1], 10)
+      monthIndex = parseInt(yyyymm[2], 10) - 1
+    } else {
+      const parts = monthInput.trim().split(/[\s-]+/)
+      const monthNames = ['january','february','march','april','may','june','july','august','september','october','november','december']
+      const shortNames = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
+      for (const part of parts) {
+        const lower = part.toLowerCase()
+        const idx = monthNames.indexOf(lower) !== -1 ? monthNames.indexOf(lower) : shortNames.indexOf(lower)
+        if (idx !== -1) monthIndex = idx
+        const yMatch = part.match(/^\d{4}$/)
+        if (yMatch) year = parseInt(yMatch[0], 10)
+      }
+    }
+  }
+
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate()
+  const actualDay = Math.min(day, daysInMonth)
+  const dateObj = new Date(year, monthIndex, actualDay)
+  const shortMonth = new Intl.DateTimeFormat('en', { month: 'short' }).format(dateObj)
+  return `${actualDay} ${shortMonth} ${year}`
+}
+
+/**
+ * Validates grade bands:
+ * - Rows must have minimums that strictly decrease from top to bottom.
+ * - The lowest grade must start at 0 (minimum === 0).
+ * - Grade names must be non-empty and unique.
+ * Returns { valid: boolean, error?: string }
+ */
+export function validateGradeBands(grades) {
+  if (!Array.isArray(grades) || grades.length < 2) {
+    return { valid: false, error: 'At least two grade bands are required.' }
+  }
+  const seenNames = new Set()
+  for (let i = 0; i < grades.length; i++) {
+    const band = grades[i]
+    const name = String(band.grade || '').trim()
+    if (!name) {
+      return { valid: false, error: `Grade at row ${i + 1} must have a name.` }
+    }
+    if (seenNames.has(name.toLowerCase())) {
+      return { valid: false, error: `Duplicate grade name "${name}".` }
+    }
+    seenNames.add(name.toLowerCase())
+
+    const min = Number(band.minimum)
+    if (Number.isNaN(min) || min < 0 || min > 100) {
+      return { valid: false, error: `Minimum percentage for ${name} must be between 0 and 100.` }
+    }
+    if (i > 0) {
+      const prevMin = Number(grades[i - 1].minimum)
+      if (min >= prevMin) {
+        return { valid: false, error: `Minimums must strictly decrease: "${grades[i - 1].grade}" (${prevMin}%) must be higher than "${name}" (${min}%).` }
+      }
+    }
+  }
+  const lowest = grades[grades.length - 1]
+  if (Number(lowest.minimum) !== 0) {
+    return { valid: false, error: `The lowest grade ("${lowest.grade}") must start at 0%.` }
+  }
+  return { valid: true }
 }
 
 /**

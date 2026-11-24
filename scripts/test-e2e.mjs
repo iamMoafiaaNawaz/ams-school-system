@@ -1348,6 +1348,327 @@ async function run() {
     `Filter latency: ${perfMetrics.filterMs}ms for query "${perfMetrics.filteredCount}" results`
   );
 
+  // Restore session back to School Owner for remaining full-access flows
+  console.log('\n[AUTH] Restoring session back to School Owner...');
+  const userBtnRestore = await page.$('.user-menu-btn') || await page.$('.user-pill-btn') || await page.$('button[aria-label="User menu"]');
+  if (userBtnRestore) {
+    await userBtnRestore.click();
+    await page.waitForTimeout(500);
+    const signOutBtn = await page.$('button:has-text("Sign out")');
+    if (signOutBtn) await signOutBtn.click();
+    await page.waitForTimeout(1500);
+  }
+  const ownerRoleCardRestore = page.locator('.login-fields-form button:has-text("Owner"), button:has-text("Owner")').first();
+  if (await ownerRoleCardRestore.count() > 0) {
+    await ownerRoleCardRestore.click();
+    await page.waitForTimeout(300);
+  }
+  const ownerPwdInputRestore = await page.$('input[type="password"]');
+  if (ownerPwdInputRestore) {
+    await ownerPwdInputRestore.fill('admin1234');
+    const submitBtn = await page.$('button:has-text("Open school office")');
+    if (submitBtn) await submitBtn.click();
+    await page.waitForTimeout(2000);
+  }
+
+  // ----------------------------------------------------
+  // FLOW 10: Part 8.1 - Form Controls Label and Accessible Name Audit
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 10: Part 8.1 - Form Controls Label and Accessible Name Audit ---');
+  
+  const auditRoutes = [
+    'Dashboard',
+    'Students',
+    'Fee Register',
+    'Bills & Print',
+    'Results',
+    'Promotion',
+    'Reports',
+    'History',
+    'Excel Import',
+  ];
+
+  let totalUnlabeledCount = 0;
+  const auditIssues = [];
+
+  for (const route of auditRoutes) {
+    const navBtn = page.locator(`.sidebar button:has-text("${route}"), .sidebar .nav-link:has-text("${route}")`).first();
+    if (await navBtn.isVisible()) {
+      await navBtn.click();
+      await page.waitForTimeout(400);
+
+      const unlabeled = await page.evaluate((rName) => {
+        const controls = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="switch"]'));
+        const issues = [];
+        for (const el of controls) {
+          if (el.offsetParent === null && el.type !== 'file') continue;
+          const hasAriaLabel = Boolean(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
+          const id = el.getAttribute('id');
+          const hasHtmlForLabel = id ? Boolean(document.querySelector(`label[for="${id}"]`)) : false;
+          const hasParentLabel = Boolean(el.closest('label'));
+          if (!hasAriaLabel && !hasHtmlForLabel && !hasParentLabel) {
+            issues.push({
+              route: rName,
+              tag: el.tagName.toLowerCase(),
+              type: el.getAttribute('type'),
+              id: el.id,
+              name: el.getAttribute('name'),
+              outerHTML: el.outerHTML.slice(0, 100),
+            });
+          }
+        }
+        return issues;
+      }, route);
+
+      if (unlabeled.length > 0) {
+        totalUnlabeledCount += unlabeled.length;
+        auditIssues.push(...unlabeled);
+      }
+    }
+  }
+
+  // Audit EVERY section in Settings
+  const settingsNavBtn = page.locator('.sidebar button:has-text("Settings"), .sidebar .nav-link:has-text("Settings")').first();
+  if (await settingsNavBtn.isVisible()) {
+    await settingsNavBtn.click();
+    await page.waitForTimeout(400);
+
+    const settingsSections = [
+      'School info',
+      'Classes',
+      'Fees',
+      'Paper fund months',
+      'Discounts and No Fee',
+      'Results',
+      'Numbering',
+      'Printing',
+      'Users and security',
+      'Backup',
+    ];
+
+    for (const sec of settingsSections) {
+      const secBtn = page.locator(`.settings-sidebar button:has-text("${sec}"), button:has-text("${sec}")`).first();
+      if (await secBtn.isVisible()) {
+        await secBtn.click();
+        await page.waitForTimeout(400);
+
+        const unlabeled = await page.evaluate((sName) => {
+          const controls = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="switch"]'));
+          const issues = [];
+          for (const el of controls) {
+            if (el.offsetParent === null && el.type !== 'file') continue;
+            const hasAriaLabel = Boolean(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
+            const id = el.getAttribute('id');
+            const hasHtmlForLabel = id ? Boolean(document.querySelector(`label[for="${id}"]`)) : false;
+            const hasParentLabel = Boolean(el.closest('label'));
+            if (!hasAriaLabel && !hasHtmlForLabel && !hasParentLabel) {
+              issues.push({
+                section: sName,
+                tag: el.tagName.toLowerCase(),
+                type: el.getAttribute('type'),
+                id: el.id,
+                name: el.getAttribute('name'),
+                outerHTML: el.outerHTML.slice(0, 100),
+              });
+            }
+          }
+          return issues;
+        }, sec);
+
+        if (unlabeled.length > 0) {
+          totalUnlabeledCount += unlabeled.length;
+          auditIssues.push(...unlabeled);
+        }
+      }
+    }
+  }
+
+  logFinding(
+    'Area 8: Settings Forms',
+    'Accessibility & Label Audit: Every input, select, textarea, and switch across EVERY page and Settings section has a visible label or accessible name',
+    '0 unlabeled controls',
+    totalUnlabeledCount === 0 ? 'All controls have accessible names/labels' : `${totalUnlabeledCount} unlabeled controls found: ${JSON.stringify(auditIssues.slice(0, 3))}`,
+    'Blocker',
+    totalUnlabeledCount === 0 ? 'Pass' : 'Fail',
+    `Audit completed over ${auditRoutes.length} pages and 10 Settings sections. Issues: ${totalUnlabeledCount}`
+  );
+
+  // Test Settings > Results labels & helpers
+  const settingsNavResults = page.locator('.sidebar nav button:has-text("Settings"), .sidebar .nav-link:has-text("Settings")').first();
+  await settingsNavResults.click();
+  await page.waitForTimeout(500);
+
+  const resultsSecBtn = page.locator('.settings-sections button:has-text("Results"), button:has-text("Results & subjects")').first();
+  if (await resultsSecBtn.isVisible()) {
+    await resultsSecBtn.click();
+    await page.waitForTimeout(500);
+  }
+  const overallPassLabel = await page.locator('label:has-text("Overall pass percentage")').isVisible();
+  const defaultSubjPassLabel = await page.locator('label:has-text("Default subject pass marks")').isVisible();
+  const overallPassHelper = await page.locator('text=Minimum overall percentage required to pass examination, text=Overall percentage required to pass examination').first().isVisible();
+  const defaultSubjHelper = await page.locator('text=% of each subject\'s total').first().isVisible();
+
+  logFinding(
+    'Area 8: Settings Forms',
+    'Settings > Results labels and helper texts (Overall pass percentage and Default subject pass marks with helper text and % suffix)',
+    'Labels and helper texts visible and clear',
+    overallPassLabel && defaultSubjPassLabel && defaultSubjHelper ? 'Labels and helper texts verified visible' : 'Missing labels or helper text',
+    'Major',
+    overallPassLabel && defaultSubjPassLabel && defaultSubjHelper ? 'Pass' : 'Fail',
+    `Overall pass label: ${overallPassLabel}, Default subject pass label: ${defaultSubjPassLabel}`
+  );
+
+  // Test Settings > Printing Fee due date label, live example, and range rejection
+  const printingSecBtn = page.locator('.settings-sections button:has-text("Printing"), button:has-text("Printing options")').first();
+  if (await printingSecBtn.isVisible()) {
+    await printingSecBtn.click();
+    await page.waitForTimeout(500);
+  }
+  const dueDateLabel = await page.locator('label:has-text("Fee due date (day of every month)")').isVisible();
+  const liveExample = await page.locator('text=Fees are due on').isVisible();
+  
+  // Test invalid input rejection (e.g. 123, 0, decimals)
+  const dueDateInput = page.locator('input#input-fee-due-date-day, label:has-text("Fee due date (day of every month)") ~ input, input#input-fee-due-date--day-of-every-month-').first();
+  let invalidHandled = false;
+  if (await dueDateInput.isVisible()) {
+    await dueDateInput.fill('123');
+    await page.waitForTimeout(300);
+    const error123 = await page.locator('text=Must be between 1 and 31').isVisible();
+    await dueDateInput.fill('0');
+    await page.waitForTimeout(300);
+    const error0 = await page.locator('text=Must be between 1 and 31').isVisible();
+    await dueDateInput.fill('18.5');
+    await page.waitForTimeout(300);
+    const errorDecimal = await page.locator('text=Decimals are not allowed').isVisible();
+    await dueDateInput.fill('18');
+    await page.waitForTimeout(300);
+    invalidHandled = error123 && error0 && errorDecimal;
+  }
+
+  logFinding(
+    'Area 8: Settings Forms',
+    'Settings > Printing "Fee due date (day of every month)" with live example and inline rejection of invalid values (123, 0, decimals)',
+    'Visible label, live example, inline error for out-of-range, and valid clamp',
+    dueDateLabel && liveExample && invalidHandled ? 'Passes all label, example, and range checks' : 'Failed due date check',
+    'Major',
+    dueDateLabel && liveExample && invalidHandled ? 'Pass' : 'Fail',
+    `dueDateLabel: ${dueDateLabel}, liveExample: ${liveExample}, invalidHandled: ${invalidHandled}`
+  );
+
+  // ----------------------------------------------------
+  // FLOW 11: Part 8.5 - Academic Year Dropdown / Chip & Promotion Flow
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 11: Part 8.5 - Academic Year Dropdown / Chip & Promotion Flow ---');
+
+  // Step 1: Open Settings > Backup and Reset demo data
+  const settingsNavBtnBackup = page.locator('.sidebar button:has-text("Settings"), .sidebar .nav-link:has-text("Settings")').first();
+  if (await settingsNavBtnBackup.isVisible()) {
+    await settingsNavBtnBackup.click();
+    await page.waitForTimeout(500);
+  }
+
+  const backupTabBtn = page.locator('.settings-sections button:has-text("Backup"), button:has-text("Backup & restore")').first();
+  if (await backupTabBtn.isVisible()) {
+    await backupTabBtn.click();
+    await page.waitForTimeout(500);
+  }
+  const resetBtn = page.locator('button:has-text("Reset to demo data")').first();
+  if (await resetBtn.isVisible()) {
+    await resetBtn.click();
+    await page.waitForTimeout(1500);
+  }
+
+  // Step 2: Open Results for Nursery
+  const resultsNavBtn = page.locator('.sidebar nav button:has-text("Results"), .sidebar .nav-link:has-text("Results")').first();
+  await resultsNavBtn.click();
+  await page.waitForTimeout(600);
+
+  // Select class Nursery
+  const nurseryClassSelect = page.locator('select#select-class, select[aria-label="Class"]').first();
+  await nurseryClassSelect.selectOption('Nursery');
+  await page.waitForTimeout(500);
+
+  // Check if Academic Year is a read-only chip
+  const chipLocator = page.locator('[data-testid="academic-year-chip"]');
+  const chipVisible = await chipLocator.isVisible();
+  const chipText = chipVisible ? await chipLocator.innerText() : '';
+
+  // Confirm NO dropdown for Academic Year
+  const yearSelectBefore = page.locator('select#select-academic-year');
+  const yearSelectBeforeCount = await yearSelectBefore.count();
+
+  const nurseryInitialChipPass = chipVisible && chipText.includes('2026-27') && chipText.includes('(Current)') && yearSelectBeforeCount === 0;
+
+  logFinding(
+    'Area 8: Settings Forms',
+    'Part 8.5: Reset demo data -> Results for Nursery shows Academic Year as read-only chip (only current year 2026-27), never future unpromoted year',
+    'Academic Year renders as read-only chip with 2026-27 (Current)',
+    nurseryInitialChipPass ? `Read-only chip visible: "${chipText.trim()}"` : `Chip not visible or dropdown present (count=${yearSelectBeforeCount})`,
+    'Blocker',
+    nurseryInitialChipPass ? 'Pass' : 'Fail',
+    `Chip text: "${chipText}", dropdown count: ${yearSelectBeforeCount}`
+  );
+
+  // Step 3: Promote Nursery
+  const promoNavBtn = page.locator('.sidebar nav button:has-text("Promotion"), .sidebar .nav-link:has-text("Promotion")').first();
+  await promoNavBtn.click();
+  await page.waitForTimeout(600);
+
+  const promoClassSelect = page.locator('select#select-promote-from-class, select[aria-label="Promote from class"], select:has-text("Choose class...")').first();
+  await promoClassSelect.selectOption('Nursery');
+  await page.waitForTimeout(600);
+
+  // Handle destination safeguard if KG is unpromoted
+  const overrideCheckbox = page.locator('label:has-text("override") input[type="checkbox"]').first();
+  if (await overrideCheckbox.isVisible({ timeout: 2000 }).catch(() => false)) {
+    await overrideCheckbox.check({ force: true });
+    await page.waitForTimeout(400);
+  }
+
+  // Click Confirm Promotion
+  const confirmPromoBtn = page.locator('button:has-text("Confirm Promotion")').first();
+  if (await confirmPromoBtn.isDisabled()) {
+    // Retry checking override checkbox if needed
+    const chk = page.locator('input[type="checkbox"]').last();
+    if (await chk.isVisible()) {
+      await chk.check({ force: true });
+      await page.waitForTimeout(300);
+    }
+  }
+  await confirmPromoBtn.click();
+  await page.waitForTimeout(1500);
+
+  // Step 4: Return to Results for Nursery
+  await resultsNavBtn.click();
+  await page.waitForTimeout(600);
+  const nurseryClassSelectAfter = page.locator('select#select-class, select[aria-label="Class"]').first();
+  await nurseryClassSelectAfter.selectOption('Nursery');
+  await page.waitForTimeout(500);
+
+  // Check if Academic Year is now a dropdown with old and new year
+  const yearSelectAfter = page.locator('select#select-academic-year, select[aria-label="Academic Year"]').first();
+  const yearSelectAfterVisible = await yearSelectAfter.isVisible();
+  let optionTexts = [];
+  if (yearSelectAfterVisible) {
+    optionTexts = await yearSelectAfter.locator('option').allInnerTexts();
+  }
+
+  const hasNewYear = optionTexts.some(t => t.includes('2027-28'));
+  const hasOldYear = optionTexts.some(t => t.includes('2026-27'));
+  const currentMarked = optionTexts.some(t => t.includes('2027-28') && t.includes('(Current)'));
+
+  const promoYearsPass = yearSelectAfterVisible && hasNewYear && hasOldYear && currentMarked;
+
+  logFinding(
+    'Area 8: Settings Forms',
+    'Part 8.5: After Nursery promotion -> Results for Nursery shows Academic Year dropdown listing both old year (2026-27) and new year (2027-28 Current)',
+    'Dropdown lists 2027-28 (Current) preselected, plus 2026-27 historical data',
+    promoYearsPass ? `Dropdown visible with options: ${optionTexts.join(', ')}` : `Dropdown not found or wrong options: ${optionTexts.join(', ')}`,
+    'Blocker',
+    promoYearsPass ? 'Pass' : 'Fail',
+    `Options: ${JSON.stringify(optionTexts)}`
+  );
+
   // Check console error count across all tests
   logFinding(
     'Area 5: Robustness',

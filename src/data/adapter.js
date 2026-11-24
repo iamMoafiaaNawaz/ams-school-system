@@ -15,6 +15,7 @@ import {
   distributeFamilyPayment,
   auditBills,
   naturalCompare,
+  validateGradeBands,
 } from '../lib/fees.js'
 import {
   authenticateLocalUser,
@@ -537,6 +538,19 @@ export class LocalAdapter {
     if (!name || !regNo || !fatherName || !className || !sex) {
       throw new Error('Enter the student name, Reg. No., father’s name, class and sex.')
     }
+    if (name.length > 100) throw new Error('Student name cannot exceed 100 characters.')
+    if (fatherName.length > 100) throw new Error('Father name cannot exceed 100 characters.')
+    if (regNo.length > 20) throw new Error('Registration number cannot exceed 20 characters.')
+    if (student.rollNo && String(student.rollNo).length > 10) throw new Error('Roll number cannot exceed 10 characters.')
+    const discountVal = student.discountPercent !== undefined ? student.discountPercent : student.discount
+    if (discountVal !== undefined && discountVal !== null && discountVal !== '') {
+      const d = Number(discountVal)
+      if (isNaN(d) || d < 0 || d > 100) throw new Error('Discount percentage must be between 0 and 100.')
+    }
+    if (student.other !== undefined && student.other !== null && student.other !== '') {
+      const o = Number(student.other)
+      if (isNaN(o) || o < 0 || o > 1000000) throw new Error('Other charges must be between 0 and 1,000,000.')
+    }
     const existing = this.memory.students.find((item) => String(item.regNo || item.id) === regNo)
     if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.')
     const normalizedFather = fatherName.toLocaleLowerCase()
@@ -836,6 +850,7 @@ export class LocalAdapter {
     if (!this.memory) await this.initialize()
     const paymentAmount = Number(amount || 0)
     if (paymentAmount <= 0) return null
+    if (paymentAmount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.')
 
     const student = this.memory.students.find(
       (s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId)
@@ -999,6 +1014,9 @@ export class LocalAdapter {
 
   async receiveFamilyPayment({ familyId, amount, date, user = 'Admin' }) {
     if (!this.memory) await this.initialize()
+    const paymentAmount = Number(amount || 0)
+    if (paymentAmount <= 0) return null
+    if (paymentAmount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.')
     const todayIso = new Date().toISOString().slice(0, 10)
     const paymentDate = date || todayIso
     const currentMonthLabel = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(new Date())
@@ -1485,6 +1503,66 @@ export class LocalAdapter {
   async updateSettings(settings, user = 'Owner') {
     const oldValue = this.memory.settings
     const { effectiveFromMonth, ...persistedSettings } = settings
+
+    // Validate settings ranges
+    if (persistedSettings.passPercentage !== undefined && persistedSettings.passPercentage !== '') {
+      const p = Number(persistedSettings.passPercentage)
+      if (isNaN(p) || p < 0 || p > 100) throw new Error('Overall pass percentage must be between 0 and 100.')
+    }
+    if (persistedSettings.subjectPassPercentage !== undefined && persistedSettings.subjectPassPercentage !== '') {
+      const p = Number(persistedSettings.subjectPassPercentage)
+      if (isNaN(p) || p < 0 || p > 100) throw new Error('Default subject pass percentage must be between 0 and 100.')
+    }
+    if (persistedSettings.siblingDiscountPercent !== undefined && persistedSettings.siblingDiscountPercent !== '') {
+      const p = Number(persistedSettings.siblingDiscountPercent)
+      if (isNaN(p) || p < 0 || p > 100) throw new Error('Sibling discount percentage must be between 0 and 100.')
+    }
+    if (persistedSettings.maxDiscountPercent !== undefined && persistedSettings.maxDiscountPercent !== '') {
+      const p = Number(persistedSettings.maxDiscountPercent)
+      if (isNaN(p) || p < 0 || p > 100) throw new Error('Maximum allowed discount percentage must be between 0 and 100.')
+    }
+    if (persistedSettings.dueDateDay !== undefined && persistedSettings.dueDateDay !== '') {
+      const d = Number(persistedSettings.dueDateDay)
+      if (isNaN(d) || !Number.isInteger(d) || d < 1 || d > 31) {
+        throw new Error('Fee due date day must be an integer between 1 and 31.')
+      }
+    }
+    if (persistedSettings.slipsPerPage !== undefined) {
+      if (![2, 4, 6].includes(Number(persistedSettings.slipsPerPage))) {
+        throw new Error('Fee slips per page must be 2, 4, or 6.')
+      }
+    }
+    if (persistedSettings.resultCardsPerPage !== undefined) {
+      if (![1, 2].includes(Number(persistedSettings.resultCardsPerPage))) {
+        throw new Error('Result cards per page must be 1 or 2.')
+      }
+    }
+    for (const rateKey of ['feeRates', 'paperFundRates', 'examFeeRates']) {
+      if (persistedSettings[rateKey]) {
+        for (const [cls, val] of Object.entries(persistedSettings[rateKey])) {
+          const num = Number(val)
+          if (isNaN(num) || num < 0 || num > 1000000) {
+            throw new Error(`${rateKey} for class ${cls} must be between 0 and 1,000,000.`)
+          }
+        }
+      }
+    }
+    if (persistedSettings.grades) {
+      const gradeRes = validateGradeBands(persistedSettings.grades)
+      if (!gradeRes.valid) throw new Error(gradeRes.error)
+    }
+    if (persistedSettings.schoolName && String(persistedSettings.schoolName).length > 120) {
+      throw new Error('School name cannot exceed 120 characters.')
+    }
+    if (persistedSettings.schoolHeaderText && String(persistedSettings.schoolHeaderText).length > 120) {
+      throw new Error('School header text cannot exceed 120 characters.')
+    }
+    if (persistedSettings.schoolAddress && String(persistedSettings.schoolAddress).length > 200) {
+      throw new Error('School address cannot exceed 200 characters.')
+    }
+    if (persistedSettings.urduSlipNote && String(persistedSettings.urduSlipNote).length > 300) {
+      throw new Error('Urdu slip note cannot exceed 300 characters.')
+    }
     const feeScheduleChanged = ['feeRates', 'paperFundRates', 'examFeeRates'].some((key) =>
       persistedSettings[key] && JSON.stringify(persistedSettings[key]) !== JSON.stringify(oldValue[key]),
     )

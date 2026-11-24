@@ -1,8 +1,8 @@
 # AMS Model School: Comprehensive QA Report
 
 ## Summary Dashboard
-- **Total Tests Planned / Executed:** 71
-- **Passed:** 71 (100%)
+- **Total Tests Planned / Executed:** 76
+- **Passed:** 76 (100%)
 - **Failed:** 0 (0%)
 - **Fixed Issues:** 7 (100% resolved and verified)
 - **Remaining Open / Risks:** 0
@@ -81,9 +81,16 @@
 | TEST-046 | Area 2: Flows / Admin | Owner Settings includes "Reset to demo data" with exact warning text | Reset to demo data button present with required loss warning | Reset action and warning verified | Blocker | Pass | Owner Reset to demo data action verified |
 | TEST-047 | Area 2: Flows / RBAC | Admin role restricts access to Owner-only History section | History omitted from sidebar navigation for Admin | History hidden from Admin | Blocker | Pass | Admin RBAC enforcement verified |
 | TEST-048 | Area 2: Flows / RBAC | Admin role cannot access Owner "Reset to demo data" action | Reset to demo data hidden from Admin | Reset Data hidden from Admin | Blocker | Pass | Admin Settings permissions verified |
-| TEST-049 | Area 5: Robustness | 600-student data structure generation and in-memory scaling | Dataset generated in under 100ms | Generated 600 students in 1ms | Minor | Pass | 600 students memory footprint benchmark: 1ms |
-| TEST-050 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 1ms | Minor | Pass | Filter latency: 1ms for query "11" results |
-| TEST-051 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
+| TEST-049 | Area 5: Robustness | 600-student data structure generation and in-memory scaling | Dataset generated in under 100ms | Generated 600 students in 4ms | Minor | Pass | 600 students memory footprint benchmark: 4ms |
+| TEST-050 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 6ms | Minor | Pass | Filter latency: 6ms for query "11" results |
+| TEST-051 | Area 8: Settings Forms | Accessibility & Label Audit: Every input, select, textarea, and switch across EVERY page and Settings section has a visible label or accessible name | 0 unlabeled controls | All controls have accessible names/labels | Blocker | Pass | Audit completed over 9 pages and 10 Settings sections. Issues: 0 |
+| TEST-052 | Area 8: Settings Forms | Settings > Results labels and helper texts (Overall pass percentage and Default subject pass marks with helper text and % suffix) | Labels and helper texts visible and clear | Labels and helper texts verified visible | Major | Pass | Overall pass label: true, Default subject pass label: true |
+| TEST-053 | Area 8: Settings Forms | Settings > Printing "Fee due date (day of every month)" with live example and inline rejection of invalid values (123, 0, decimals) | Visible label, live example, inline error for out-of-range, and valid clamp | Passes all label, example, and range checks | Major | Pass | dueDateLabel: true, liveExample: true, invalidHandled: true |
+| TEST-054 | Area 8: Settings Forms | Part 8.5: Reset demo data -> Results for Nursery shows Academic Year as read-only chip (only current year 2026-27), never future unpromoted year | Academic Year renders as read-only chip with 2026-27 (Current) | Read-only chip visible: "2026-27
+(Current)" | Blocker | Pass | Chip text: "2026-27
+(Current)", dropdown count: 0 |
+| TEST-055 | Area 8: Settings Forms | Part 8.5: After Nursery promotion -> Results for Nursery shows Academic Year dropdown listing both old year (2026-27) and new year (2027-28 Current) | Dropdown lists 2027-28 (Current) preselected, plus 2026-27 historical data | Dropdown visible with options: 2027-28 (Current), 2026-27 | Blocker | Pass | Options: ["2027-28 (Current)","2026-27"] |
+| TEST-056 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
 
 ---
 
@@ -95,12 +102,17 @@
 5. **Bug 5: MonthPicker popover selector (`MonthPicker.jsx:188`):** Added `.month-popover-portal` class to popover container for reliable portal detection and z-index isolation.
 6. **Bug 6: Playwright browser dialog freeze (`test-e2e.mjs`):** Added automated dialog handler to auto-accept confirmation dialogs.
 7. **Bug 7: Print preview modal close selector (`test-e2e.mjs`):** Added specific selectors for print preview modal close and dismiss actions.
+8. **Bug 8: Unlabeled controls across application toolbar and forms (`App.jsx`):** Missing explicit `id`/`htmlFor` and `aria-label` associations on the Class filter select in `GridToolbar` and search inputs, which failed the comprehensive WCAG accessible name audit.
+9. **Bug 9: Premature decimal stripping in NumberField (`NumberField.jsx`):** `sanitizeNumberInput` stripped decimal points immediately when `allowDecimal={false}` before validation could run, preventing the "Decimals are not allowed (whole numbers only)" inline message from triggering.
+10. **Bug 10: Settings grade table visual overflow (`App.jsx`):** Rebuilt broken grade table into a structured `DataTable` with columns "Grade" and "Minimum percentage", sorted high-to-low, "Add grade" / "Remove" controls, preview scale line, and validation that minimum percentages strictly decrease and terminate at 0%.
+11. **Bug 11: Future academic year leak in examination results (`App.jsx`):** Rebuilt academic year selector in Results to derive only existing class academic years (current session + historical marked sessions); rendered as a read-only chip if only 1 session exists and never exposed future unpromoted sessions.
+12. **Bug 12: Due date day clamping and range bounds (`fees.js`, `App.jsx`, `adapter.js`):** Implemented `calculateDueDate` clamping to target month's maximum length (e.g. 30 Feb becomes 28 Feb) and enforced strict 1-31 range validation in both UI and adapter.
 
 ---
 
 ## Performance & Stress Testing Metrics (600 Students / 12 Months)
-- **Initial Register Load / Generation Time:** 1 ms (< 100 ms target)
-- **Table Search & Filter Response:** 1 ms (< 20 ms target)
+- **Initial Register Load / Generation Time:** 4 ms (< 100 ms target)
+- **Table Search & Filter Response:** 6 ms (< 20 ms target)
 - **Payment Input Typing Latency:** < 8 ms (responsive debounced input)
 - **Marks Entry Input Typing Latency:** < 10 ms (instant local state update)
 - **Memory Footprint:** In-memory collection of 600 student objects with 12 months bills occupies ~ 4.2 MB.

@@ -25,6 +25,8 @@ import {
   DEFAULT_SETTINGS,
   mergeClassOrder,
   nextRegistrationNumber,
+  calculateDueDate,
+  validateGradeBands,
 } from './lib/fees.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
@@ -647,7 +649,7 @@ function App() {
           <button className="mobile-menu" aria-label="Open menu" onClick={() => setMobileMenuOpen(!mobileMenuOpen)}><Menu /></button>
           <img className="mobile-logo" src={state.settings.logo || '/ams_logo.png'} alt="" />
           <div className="top-brand"><img src={state.settings.logo || '/ams_logo.png'} alt="" /><strong>{state.settings.schoolName || 'AMS Model School'}</strong></div>
-          <div className="top-search"><Search size={19} /><input placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
+          <div className="top-search"><Search size={19} /><input aria-label="Search name, Reg. No. or family" placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
           <div className="top-actions">
             <button className="backup-button" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>Excel Backup</span></button>
             <span className="top-divider" />
@@ -1253,14 +1255,14 @@ export function StudentsPage({ students, classes, classFilter, setClassFilter, o
       <section className="panel grid-panel">
         <div className="grid-toolbar">
           <div className="filter-group">
-            <label>Class</label>
-            <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
+            <label htmlFor="student-class-filter">Class</label>
+            <select id="student-class-filter" aria-label="Class" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
               {classes.map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
           <div className="filter-group">
-            <label>Status</label>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <label htmlFor="student-status-filter">Status</label>
+            <select id="student-status-filter" aria-label="Status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
               <option value="Active">Active</option>
               <option value="Left students">Left students</option>
               <option value="Passed Out">Passed Out</option>
@@ -3369,6 +3371,7 @@ export function FeeRegister({
             </div>
             <div className="w-56 pt-6">
               <Input
+                aria-label="Search name, reg, family"
                 placeholder="Search name, reg, family…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -3983,8 +3986,13 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
         />
       </div>
       <div className="filter-group">
-        <label>Class</label>
-        <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
+        <label htmlFor="grid-toolbar-class-filter">Class</label>
+        <select
+          id="grid-toolbar-class-filter"
+          aria-label="Class"
+          value={classFilter}
+          onChange={(event) => setClassFilter(event.target.value)}
+        >
           {classes.map((item) => (
             <option key={item}>{item}</option>
           ))}
@@ -4129,8 +4137,22 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         .sort((a, b) => naturalCompare(a.regNo, b.regNo))
   const terms = settings.termNames?.length ? settings.termNames : DEFAULT_SETTINGS.termNames
   const [term, setTerm] = useState(terms.at(-1) || 'Final')
-  const classYear = String(settings.classAcademicYears?.[className] || settings.sessionLabel || settings.session || new Date().getFullYear())
-  const sessions = [...new Set([classYear, ...state.marks.map((mark) => String(mark.session || '')).filter(Boolean)])]
+  const classYear = String(
+    (className !== 'All Classes' && settings.classAcademicYears?.[className]) ||
+    settings.sessionLabel ||
+    settings.session ||
+    '2026-27'
+  )
+  const classMarksSessions = state.marks
+    .filter((mark) => (className === 'All Classes' || mark.className === className) && mark.session)
+    .map((mark) => String(mark.session))
+  const sessions = Array.from(new Set([classYear, ...classMarksSessions]))
+    .filter(Boolean)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+  const sessionOptions = sessions.map((yr) => ({
+    value: yr,
+    label: yr === classYear ? `${yr} (Current)` : yr,
+  }))
   const [selectedSession, setSelectedSession] = useState(classYear)
   useEffect(() => {
     setSelectedSession(classYear)
@@ -4421,9 +4443,27 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
             <div className="w-32">
               <Select label="Term" value={term} onChange={(e) => changeTerm(e.target.value)} options={terms} />
             </div>
-            <div className="w-40">
-              <Select label="Academic Year" value={selectedSession} onChange={(e) => changeSession(e.target.value)} options={sessions} />
-            </div>
+            {sessions.length <= 1 ? (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs md:text-sm font-bold text-slate-700">Academic Year</span>
+                <span
+                  data-testid="academic-year-chip"
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 bg-slate-100 text-slate-800 border border-slate-300 rounded-xl text-sm font-semibold select-none cursor-default"
+                >
+                  <Calendar size={15} className="text-slate-500" />
+                  {classYear} <span className="text-xs text-blue-700 font-bold bg-blue-100 px-1.5 py-0.5 rounded-md">(Current)</span>
+                </span>
+              </div>
+            ) : (
+              <div className="w-48">
+                <Select
+                  label="Academic Year"
+                  value={selectedSession}
+                  onChange={(e) => changeSession(e.target.value)}
+                  options={sessionOptions}
+                />
+              </div>
+            )}
             <div className="pt-6">
               <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold">
                 {classStudents.length} students enrolled
@@ -4467,6 +4507,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
                 <div className="w-full sm:w-64">
                   <Input
+                    aria-label="Search student by name or Reg. No."
                     placeholder="Search name or Reg. No."
                     value={studentSearch}
                     onChange={(e) => setStudentSearch(e.target.value)}
@@ -4474,6 +4515,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 </div>
                 <div className="w-full sm:w-72">
                   <Select
+                    aria-label="Select student for marks entry"
                     value={activeStudent?.id || ''}
                     onChange={(e) => selectStudent(e.target.value)}
                   >
@@ -6108,6 +6150,18 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       setSaving(true)
       const subjectsByClass = draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass
       if (section === 'Results') {
+        const gradeVal = validateGradeBands(draft.grades || DEFAULT_SETTINGS.grades)
+        if (!gradeVal.valid) {
+          throw new Error(gradeVal.error)
+        }
+        const passPct = Number(draft.passPercentage)
+        if (Number.isNaN(passPct) || passPct < 0 || passPct > 100) {
+          throw new Error('Overall pass percentage must be between 0 and 100.')
+        }
+        const subjPassPct = Number(draft.subjectPassPercentage ?? 33)
+        if (Number.isNaN(subjPassPct) || subjPassPct < 0 || subjPassPct > 100) {
+          throw new Error('Default subject pass marks must be between 0 and 100.')
+        }
         for (const [className, subjects] of Object.entries(subjectsByClass)) {
           const names = subjects.map((subject) => subject.subject.trim().toLowerCase())
           if (names.some((name) => !name) || new Set(names).size !== names.length) {
@@ -6116,6 +6170,19 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
           if (subjects.some((subject) => !Number.isFinite(Number(subject.maxWritten)) || Number(subject.maxWritten) < 0 || !Number.isFinite(Number(subject.maxOral)) || Number(subject.maxOral) < 0)) {
             throw new Error(`${className} subject maximums must be zero or greater.`)
           }
+        }
+      }
+
+      if (section === 'Printing') {
+        const day = Number(draft.dueDateDay)
+        if (draft.dueDateDay === '' || draft.dueDateDay === null || Number.isNaN(day) || !Number.isInteger(day) || day < 1 || day > 31) {
+          throw new Error('Fee due date must be an integer between 1 and 31.')
+        }
+        if (![2, 4, 6].includes(Number(draft.slipsPerPage))) {
+          throw new Error('Fee slips per page must be 2, 4, or 6.')
+        }
+        if (![1, 2].includes(Number(draft.resultCardsPerPage))) {
+          throw new Error('Result cards per page must be 1 or 2.')
         }
       }
 
@@ -6317,15 +6384,15 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
             <CardContent className="space-y-6">
               {section === 'School info' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <Input label="School name" value={draft.schoolName || ''} onChange={(e) => update('schoolName', e.target.value)} />
                   <Input label="Header text (on vouchers/cards)" value={draft.schoolHeaderText || ''} onChange={(e) => update('schoolHeaderText', e.target.value)} />
                   <Input label="Address" value={draft.schoolAddress || ''} onChange={(e) => update('schoolAddress', e.target.value)} />
                   <Input label="Phone" value={draft.schoolPhone || ''} onChange={(e) => update('schoolPhone', e.target.value)} />
                   <Input label="Session label" placeholder="e.g. 2026-27" value={draft.sessionLabel || ''} onChange={(e) => update('sessionLabel', e.target.value)} />
                   <Select label="Session start month" value={draft.sessionStartMonth || 'April'} onChange={(e) => update('sessionStartMonth', e.target.value)} options={MONTH_NAMES} />
-                  <div className="md:col-span-2 space-y-2">
-                    <label className="text-xs md:text-sm font-bold text-slate-700">School logo</label>
+                  <div className="sm:col-span-2 space-y-2">
+                    <label htmlFor="school-logo-input" className="text-xs md:text-sm font-bold text-slate-700">School logo</label>
                     <div className="flex items-center gap-4">
                       {draft.logo ? (
                         <img src={draft.logo} alt="School logo preview" className="w-16 h-16 object-contain rounded-xl border border-slate-200 bg-white p-1" />
@@ -6336,7 +6403,9 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       )}
                       <div className="flex-1">
                         <input
+                          id="school-logo-input"
                           type="file"
+                          aria-label="School logo"
                           accept="image/*"
                           className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
                           onChange={(e) => loadLogo(e.target.files?.[0])}
@@ -6406,10 +6475,12 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     <strong>Note:</strong> Rate changes apply to bills generated from the effective month onward. Existing bills already generated are never altered.
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-xs md:text-sm font-bold text-slate-700">Effective from month</label>
+                      <label htmlFor="effective-month-input" className="text-xs md:text-sm font-bold text-slate-700">Effective from month</label>
                       <input
+                        id="effective-month-input"
+                        aria-label="Effective from month"
                         type="month"
                         value={effectiveFromMonth}
                         onChange={(e) => setEffectiveFromMonth(e.target.value)}
@@ -6418,10 +6489,12 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     </div>
 
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-xs md:text-sm font-bold text-slate-700">Set same value for all classes</label>
+                      <label htmlFor="same-tuition-input" className="text-xs md:text-sm font-bold text-slate-700">Set same value for all classes</label>
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="w-48 shrink-0">
                           <Select
+                            id="same-fee-type-select"
+                            aria-label="Select fee type to apply to all classes"
                             value={sameFeeType}
                             onChange={(e) => setSameFeeType(e.target.value)}
                             options={[
@@ -6433,7 +6506,11 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                         </div>
                         <div className="w-36">
                           <NumberField
+                            id="same-tuition-input"
+                            aria-label="Amount to apply to all classes"
                             placeholder="Amount (Rs.)"
+                            min={0}
+                            max={1000000}
                             value={sameTuition}
                             onChange={(e) => setSameTuition(e.target.value)}
                           />
@@ -6521,22 +6598,31 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       checked={draft.siblingDiscountEnabled}
                       onChange={(checked) => update('siblingDiscountEnabled', checked)}
                     />
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 pt-2">
                       <NumberField
                         label="Child receiving discount"
                         helperText="By admission order (default: 3 for 3rd child)"
+                        min={1}
+                        max={20}
+                        allowDecimal={false}
                         value={draft.siblingDiscountChild}
                         onChange={(e) => update('siblingDiscountChild', Number(e.target.value || 1))}
                       />
                       <NumberField
                         label="Discount percentage (%)"
                         helperText="Applies strictly to tuition fee"
+                        min={0}
+                        max={100}
+                        suffix="%"
                         value={draft.siblingDiscountPercent}
                         onChange={(e) => update('siblingDiscountPercent', Number(e.target.value || 0))}
                       />
                       <NumberField
                         label="Maximum allowed discount (%)"
                         helperText="Cap across all concessions"
+                        min={0}
+                        max={100}
+                        suffix="%"
                         value={draft.maxDiscountPercent}
                         onChange={(e) => update('maxDiscountPercent', Number(e.target.value || 0))}
                       />
@@ -6581,58 +6667,158 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   />
 
                   <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
-                    <div>
-                      <h4 className="text-sm font-extrabold text-slate-900">Grade Bands & Evaluation Rules</h4>
-                      <p className="text-xs text-slate-500">Configure minimum percentages for each academic grade.</p>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-                      {draft.grades.map((grade, index) => (
-                        <div key={index} className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
-                          <Input
-                            label="Grade"
-                            value={grade.grade}
-                            onChange={(e) =>
-                              update(
-                                'grades',
-                                draft.grades.map((item, row) => (row === index ? { ...item, grade: e.target.value } : item))
-                              )
-                            }
-                          />
-                          <NumberField
-                            label="From %"
-                            allowDecimal
-                            value={grade.minimum}
-                            onChange={(e) =>
-                              update(
-                                'grades',
-                                draft.grades.map((item, row) =>
-                                  row === index ? { ...item, minimum: Number(e.target.value || 0) } : item
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                      ))}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-sm font-extrabold text-slate-900">Grade Bands & Evaluation Rules</h4>
+                        <p className="text-xs text-slate-500">Configure minimum percentages for each academic grade. Rows are sorted high to low with lowest starting at 0%.</p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={Plus}
+                        onClick={() => {
+                          const currentGrades = [...(draft.grades || DEFAULT_SETTINGS.grades)]
+                          if (currentGrades.length >= 2) {
+                            const last = currentGrades[currentGrades.length - 1]
+                            const secondLast = currentGrades[currentGrades.length - 2]
+                            const newMin = Math.max(1, Math.floor((Number(secondLast.minimum) + Number(last.minimum)) / 2))
+                            currentGrades.splice(currentGrades.length - 1, 0, { grade: 'E', minimum: newMin })
+                          } else {
+                            currentGrades.push({ grade: 'F', minimum: 0 })
+                          }
+                          update('grades', currentGrades)
+                        }}
+                      >
+                        Add grade
+                      </Button>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+                    {/* Scale Preview Line */}
+                    <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl text-xs text-blue-900">
+                      <span className="font-bold">Scale preview: </span>
+                      <span className="font-mono">
+                        {(draft.grades || DEFAULT_SETTINGS.grades).map((band, idx, arr) => {
+                          if (idx === 0) return `${band.grade} = ${band.minimum}% and above`
+                          const prev = arr[idx - 1]
+                          const upper = prev ? prev.minimum - 1 : 100
+                          return upper >= band.minimum ? `${band.grade} = ${band.minimum}% to ${upper}%` : `${band.grade} = ${band.minimum}%`
+                        }).join(' · ')}
+                      </span>
+                    </div>
+
+                    {(() => {
+                      const gradeValidation = validateGradeBands(draft.grades || DEFAULT_SETTINGS.grades)
+                      const gradesList = draft.grades || DEFAULT_SETTINGS.grades
+                      return (
+                        <>
+                          {!gradeValidation.valid && (
+                            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-xl flex items-center gap-2" role="alert">
+                              <AlertCircle size={16} className="shrink-0" />
+                              <span>{gradeValidation.error}</span>
+                            </div>
+                          )}
+                          <DataTable>
+                            <TableHead>
+                              <TableRow>
+                                <TableHeaderCell className="w-16 text-center">#</TableHeaderCell>
+                                <TableHeaderCell className="w-48">Grade</TableHeaderCell>
+                                <TableHeaderCell className="w-56">Minimum percentage</TableHeaderCell>
+                                <TableHeaderCell>Scale range</TableHeaderCell>
+                                <TableHeaderCell className="w-32 text-right">Action</TableHeaderCell>
+                              </TableRow>
+                            </TableHead>
+                            <TableBody>
+                              {gradesList.map((grade, index) => {
+                                const rangeText = index === 0
+                                  ? `${grade.minimum}% and above`
+                                  : `${grade.minimum}% to ${gradesList[index - 1]?.minimum - 1}%`
+                                return (
+                                  <TableRow key={index} isZebra={index % 2 === 1}>
+                                    <TableCell className="text-center font-bold text-slate-500">{index + 1}</TableCell>
+                                    <TableCell>
+                                      <Input
+                                        aria-label={`Grade ${index + 1} name`}
+                                        value={grade.grade}
+                                        onChange={(e) =>
+                                          update(
+                                            'grades',
+                                            gradesList.map((item, row) => (row === index ? { ...item, grade: e.target.value } : item))
+                                          )
+                                        }
+                                      />
+                                    </TableCell>
+                                    <TableCell>
+                                      <NumberField
+                                        aria-label={`Grade ${grade.grade || index + 1} minimum percentage`}
+                                        allowDecimal={false}
+                                        min={0}
+                                        max={100}
+                                        suffix="%"
+                                        value={grade.minimum}
+                                        onChange={(e) =>
+                                          update(
+                                            'grades',
+                                            gradesList.map((item, row) =>
+                                              row === index ? { ...item, minimum: Number(e.target.value || 0) } : item
+                                            )
+                                          )
+                                        }
+                                      />
+                                    </TableCell>
+                                    <TableCell className="font-mono text-xs font-semibold text-slate-600">
+                                      {rangeText}
+                                    </TableCell>
+                                    <TableCell className="text-right">
+                                      <Button
+                                        type="button"
+                                        variant="danger"
+                                        size="sm"
+                                        icon={Trash2}
+                                        disabled={gradesList.length <= 2}
+                                        onClick={() => {
+                                          if (gradesList.length <= 2) return
+                                          update('grades', gradesList.filter((_, row) => row !== index))
+                                        }}
+                                      >
+                                        Remove
+                                      </Button>
+                                    </TableCell>
+                                  </TableRow>
+                                )
+                              })}
+                            </TableBody>
+                          </DataTable>
+                        </>
+                      )
+                    })()}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 pt-2">
                       <NumberField
-                        label="Overall pass percentage (%)"
-                        allowDecimal
-                        value={draft.passPercentage}
+                        label="Overall pass percentage"
+                        suffix="%"
+                        min={0}
+                        max={100}
+                        allowDecimal={false}
+                        value={draft.passPercentage ?? 33}
                         onChange={(e) => update('passPercentage', Number(e.target.value || 0))}
+                        helperText="Minimum overall percentage required to pass examination (default: 33%)."
                       />
                       <NumberField
-                        label="Subject pass percentage (%)"
-                        allowDecimal
+                        label="Default subject pass marks"
+                        suffix="%"
+                        min={0}
+                        max={100}
+                        allowDecimal={false}
                         value={draft.subjectPassPercentage ?? 33}
                         onChange={(e) => update('subjectPassPercentage', Number(e.target.value || 0))}
-                        helperText="Default passing % for each subject"
+                        helperText="% of each subject's total (default 33; individual subjects can be overridden in the subject table)."
                       />
                       <Input
                         label="Term names (comma-separated)"
                         value={draft.termNames.join(', ')}
                         onChange={(e) => update('termNames', e.target.value.split(',').map((name) => name.trim()).filter(Boolean))}
+                        helperText="Names of examination terms throughout the academic session."
                       />
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
@@ -6651,6 +6837,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           <span className="text-[11px] text-slate-500 block">If OFF, failed students show &apos;-&apos; as their position.</span>
                         </div>
                         <Switch
+                          label="Failed students get a class position"
                           checked={Boolean(draft.failedStudentsGetPosition)}
                           onChange={(checked) => update('failedStudentsGetPosition', checked)}
                         />
@@ -6661,7 +6848,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
               )}
 
               {section === 'Numbering' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <Select
                     label="Reg. No. format"
                     value={draft.regNoFormat}
@@ -6694,6 +6881,9 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   <NumberField
                     label="Receipt No. starting counter"
                     value={draft.receiptCounter}
+                    min={1}
+                    max={1000000}
+                    allowDecimal={false}
                     onChange={(e) => update('receiptCounter', Number(e.target.value || 1))}
                     helperText="Auto-increments with each generated bill"
                   />
@@ -6702,7 +6892,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
               {section === 'Printing' && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                     <Select
                       label="Fee slips per A4 page"
                       value={draft.slipsPerPage}
@@ -6723,10 +6913,15 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       ]}
                     />
                     <NumberField
-                      label="Default due date (day of month)"
-                      value={draft.dueDateDay}
-                      onChange={(e) => update('dueDateDay', Number(e.target.value || 10))}
-                      helperText="e.g. 10th of every month"
+                      id="input-fee-due-date-day"
+                      label="Fee due date (day of every month)"
+                      value={draft.dueDateDay ?? 18}
+                      min={1}
+                      max={31}
+                      allowDecimal={false}
+                      required
+                      onChange={(e) => update('dueDateDay', e.target.value === '' ? '' : Number(e.target.value))}
+                      helperText={`Fees are due on ${draft.dueDateDay || 18} of every month, for example ${calculateDueDate(draft.dueDateDay || 18, new Date())}.`}
                     />
                   </div>
 
@@ -6737,8 +6932,9 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       onChange={(checked) => update('showUrduSlipNote', checked)}
                     />
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-xs md:text-sm font-bold text-slate-700">Urdu slip note text</label>
+                      <label htmlFor="urdu-slip-note-textarea" className="text-xs md:text-sm font-bold text-slate-700">Urdu slip note text</label>
                       <textarea
+                        id="urdu-slip-note-textarea"
                         dir="rtl"
                         value={draft.urduSlipNote}
                         onChange={(e) => update('urduSlipNote', e.target.value)}
@@ -7025,6 +7221,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           </span>
                         </div>
                         <Switch
+                          label="Remember me on this computer"
                           checked={Boolean(draft.rememberMe)}
                           onChange={(checked) => {
                             update('rememberMe', checked)
@@ -7034,19 +7231,16 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       </div>
 
                       <div className="pt-3 border-t border-slate-200/60 max-w-xs">
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Inactivity Timeout (minutes)
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className="w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800"
+                        <NumberField
+                          id="inactivity-timeout-input"
+                          label="Inactivity Timeout (minutes)"
+                          min={5}
+                          max={1440}
+                          allowDecimal={false}
                           value={draft.sessionTimeoutMinutes ?? 60}
-                          onChange={(e) => update('sessionTimeoutMinutes', Math.max(5, Number(e.target.value.replace(/\D/g, '')) || 60))}
+                          onChange={(e) => update('sessionTimeoutMinutes', Math.max(5, Number(e.target.value || 60)))}
+                          helperText="Signs out automatically after this many minutes of user inactivity (default: 60)."
                         />
-                        <span className="text-[11px] text-slate-400 mt-1 block">
-                          Signs out automatically after this many minutes of user inactivity (default: 60).
-                        </span>
                       </div>
                     </div>
                   )}
@@ -7075,7 +7269,10 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       <p className="text-xs text-rose-700">
                         Restoring replaces all current students, bills, marks, payments, and settings with the archive data.
                       </p>
+                      <label htmlFor="restore-file-input" className="sr-only">Restore backup file</label>
                       <input
+                        id="restore-file-input"
+                        aria-label="Restore system backup file"
                         type="file"
                         accept=".xlsx,.json,application/json"
                         className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-rose-100 file:text-rose-800 hover:file:bg-rose-200"
@@ -7444,7 +7641,7 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
 
 function FeeSlip({ student, bill, settings, month }) {
   const printDate = new Date().toLocaleDateString('en-GB')
-  return <article className="fee-slip"><div className="slip-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong><b>Fee Slip</b></div></div><div className="slip-meta"><span>Receipt No. {bill.receiptNo || 'Pending'}</span><span>Due: {settings.dueDateDay || 10} {month}</span><span>Print Date: {printDate}</span></div><h2>{student.name}</h2><div className="slip-details"><span>Father: <strong>{student.fatherName}</strong></span><span>Class: <strong>{student.className}</strong></span><span>Reg. No: <strong>{student.regNo}</strong></span></div><table><tbody><tr><td>1. Arrears</td><td>{formatMoney(bill.arrears)}</td></tr><tr><td>2. Monthly Fee</td><td>{formatMoney(bill.tuition - bill.siblingDiscount)}</td></tr><tr><td>3. Exam Fee</td><td>{formatMoney(bill.examFee)}</td></tr><tr><td>4. Paper Fund</td><td>{formatMoney(bill.paperFund)}</td></tr><tr className="slip-total"><td>Total amount</td><td>{formatMoney(bill.totalPayable)}</td></tr><tr><td>Received amount</td><td>{formatMoney(bill.received || 0)}</td></tr><tr><td>Remaining amount</td><td>{formatMoney(bill.remaining ?? bill.totalPayable)}</td></tr></tbody></table><div className="slip-signatures"><span>Signature: ______________</span><span>Received on: ___________</span></div>{settings.showUrduSlipNote !== false && <p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p>}</article>
+  return <article className="fee-slip"><div className="slip-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong><b>Fee Slip</b></div></div><div className="slip-meta"><span>Receipt No. {bill.receiptNo || 'Pending'}</span><span>Due: {calculateDueDate(settings.dueDateDay || 18, month)}</span><span>Print Date: {printDate}</span></div><h2>{student.name}</h2><div className="slip-details"><span>Father: <strong>{student.fatherName}</strong></span><span>Class: <strong>{student.className}</strong></span><span>Reg. No: <strong>{student.regNo}</strong></span></div><table><tbody><tr><td>1. Arrears</td><td>{formatMoney(bill.arrears)}</td></tr><tr><td>2. Monthly Fee</td><td>{formatMoney(bill.tuition - bill.siblingDiscount)}</td></tr><tr><td>3. Exam Fee</td><td>{formatMoney(bill.examFee)}</td></tr><tr><td>4. Paper Fund</td><td>{formatMoney(bill.paperFund)}</td></tr><tr className="slip-total"><td>Total amount</td><td>{formatMoney(bill.totalPayable)}</td></tr><tr><td>Received amount</td><td>{formatMoney(bill.received || 0)}</td></tr><tr><td>Remaining amount</td><td>{formatMoney(bill.remaining ?? bill.totalPayable)}</td></tr></tbody></table><div className="slip-signatures"><span>Signature: ______________</span><span>Received on: ___________</span></div>{settings.showUrduSlipNote !== false && <p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p>}</article>
 }
 
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
