@@ -150,24 +150,24 @@ describe('PART 5: User Management with Names & Roles', () => {
     await initializeFirstRunPasswords({
       ownerPassword: 'ownerPass123',
       adminPassword: 'adminPass123',
-      ownerName: 'Muhammad Tariq',
-      adminName: 'Ayesha Khan',
+      ownerName: 'Zafar Ali',
+      adminName: 'Sara Bibi',
     })
 
     const users = listLocalUsers()
     expect(users).toHaveLength(2)
-    expect(users.find((u) => u.role === 'Owner').name).toBe('Muhammad Tariq')
-    expect(users.find((u) => u.role === 'Admin').name).toBe('Ayesha Khan')
+    expect(users.find((u) => u.role === 'Owner').name).toBe('Zafar Ali')
+    expect(users.find((u) => u.role === 'Admin').name).toBe('Sara Bibi')
 
     // Login with role
     const loginRole = await authenticateLocalUser('Owner', 'ownerPass123')
-    expect(loginRole.name).toBe('Muhammad Tariq')
+    expect(loginRole.name).toBe('Zafar Ali')
 
     // Login with name
-    const loginName = await authenticateLocalUser('Muhammad Tariq', 'ownerPass123')
+    const loginName = await authenticateLocalUser('Zafar Ali', 'ownerPass123')
     expect(loginName.role).toBe('Owner')
 
-    const adminLogin = await authenticateLocalUser('Ayesha Khan', 'adminPass123')
+    const adminLogin = await authenticateLocalUser('Sara Bibi', 'adminPass123')
     expect(adminLogin.role).toBe('Admin')
   })
 

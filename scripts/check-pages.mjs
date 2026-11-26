@@ -75,19 +75,31 @@ async function run() {
   const isFirstRun = await page.$('text=Create Owner Password') || 
                      await page.$('text=First-time setup') || 
                      await page.$('text=Step 1 of 2') || 
+                     await page.$('text=Step 1 of 3') || 
+                     await page.$('text=Welcome to Your School System') || 
                      await page.$('label:has-text("Owner password")');
   if (isFirstRun) {
-    console.log('First-time setup detected. Completing initial 2-step setup...');
-    // Step 1: Owner
+    console.log('First-time setup detected. Completing initial setup...');
+    // Step 1: School Name if present
+    const step1Btn = await page.$('button:has-text("Next: Set School Owner")');
+    if (step1Btn) {
+      await step1Btn.click();
+      await page.waitForTimeout(600);
+    }
+    // Step 2: Owner
+    const ownerNameInput = await page.$('input[placeholder="Enter full name"]');
+    if (ownerNameInput) await ownerNameInput.fill('School Owner');
     const inputsStep1 = await page.$$('input[type="password"]');
     if (inputsStep1.length >= 2) {
       await inputsStep1[0].fill('admin1234');
       await inputsStep1[1].fill('admin1234');
-      const nextBtn = await page.$('button:has-text("Next: Set Admin Password"), button[type="submit"]');
+      const nextBtn = await page.$('button:has-text("Next: Set School Administrator"), button:has-text("Next: Set Admin Password"), button[type="submit"]');
       if (nextBtn) await nextBtn.click();
       await page.waitForTimeout(1000);
     }
-    // Step 2: Admin
+    // Step 3: Admin
+    const adminNameInput = await page.$('input[placeholder="Enter administrator full name"]');
+    if (adminNameInput) await adminNameInput.fill('School Admin');
     const inputsStep2 = await page.$$('input[type="password"]');
     if (inputsStep2.length >= 2) {
       await inputsStep2[0].fill('admin1234');

@@ -19,3 +19,4 @@ export { default as Skeleton, SkeletonCard, SkeletonTable } from './Skeleton.jsx
 export { default as InlineMessage } from './InlineMessage.jsx'
 export { default as MonthPicker } from './MonthPicker.jsx'
 export { default as ErrorBoundary } from './ErrorBoundary.jsx'
+export { default as UnsavedDialog } from './UnsavedDialog.jsx'

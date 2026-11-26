@@ -150,39 +150,46 @@ export function clearLockoutState() {
   }
 }
 
-export async function initializeFirstRunPasswords({ ownerPassword, adminPassword, ownerName = 'Muhammad Tariq', adminName = 'Ayesha Khan' }) {
+export async function initializeFirstRunPasswords({ ownerPassword, adminPassword, ownerName = 'Owner', adminName = 'Admin', skipAdmin = false, ownerPhone, ownerEmail }) {
   if (!ownerPassword || String(ownerPassword).trim().length < 4) {
     throw new Error('Owner password must be at least 4 characters long.')
   }
-  if (!adminPassword || String(adminPassword).trim().length < 4) {
-    throw new Error('Admin password must be at least 4 characters long.')
-  }
+  const trimmedOwnerName = String(ownerName || '').trim() || 'Owner'
 
   const ownerHash = await hashPassword(ownerPassword.trim())
-  const adminHash = await hashPassword(adminPassword.trim())
+
+  const ownerUser = {
+    id: 'owner-1',
+    role: 'Owner',
+    name: trimmedOwnerName,
+    passwordHash: ownerHash,
+    active: true,
+    lastLogin: null,
+    updatedAt: new Date().toISOString(),
+  }
+  if (ownerPhone) ownerUser.phone = String(ownerPhone).trim()
+  if (ownerEmail) ownerUser.email = String(ownerEmail).trim()
 
   const authData = {
     initialized: true,
-    users: {
-      Owner: {
-        id: 'owner-1',
-        role: 'Owner',
-        name: ownerName || 'Muhammad Tariq',
-        passwordHash: ownerHash,
-        active: true,
-        lastLogin: null,
-        updatedAt: new Date().toISOString(),
-      },
-      Admin: {
-        id: 'admin-1',
-        role: 'Admin',
-        name: adminName || 'Ayesha Khan',
-        passwordHash: adminHash,
-        active: true,
-        lastLogin: null,
-        updatedAt: new Date().toISOString(),
-      },
-    },
+    users: { Owner: ownerUser },
+  }
+
+  if (!skipAdmin) {
+    if (!adminPassword || String(adminPassword).trim().length < 4) {
+      throw new Error('Admin password must be at least 4 characters long.')
+    }
+    const trimmedAdminName = String(adminName || '').trim() || 'Admin'
+    const adminHash = await hashPassword(adminPassword.trim())
+    authData.users.Admin = {
+      id: 'admin-1',
+      role: 'Admin',
+      name: trimmedAdminName,
+      passwordHash: adminHash,
+      active: true,
+      lastLogin: null,
+      updatedAt: new Date().toISOString(),
+    }
   }
 
   saveLocalAuth(authData)
@@ -240,7 +247,7 @@ export async function authenticateLocalUser(targetIdentifier, password) {
   return {
     id: user.id || userKey,
     role: user.role,
-    name: user.name || (user.role === 'Owner' ? 'School Owner' : 'School Administrator'),
+    name: user.name,
   }
 }
 
@@ -286,7 +293,7 @@ export function listLocalUsers() {
     key,
     id: u.id || key,
     role: u.role || key,
-    name: u.name || (u.role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan'),
+    name: u.name || u.role,
     active: u.active !== false,
     lastLogin: u.lastLogin || null,
     updatedAt: u.updatedAt || null,
@@ -308,9 +315,21 @@ export async function saveLocalUser({ key, id, name, role = 'Admin', password, a
 
   if (existing) {
     if (name) existing.name = name.trim()
+    if (role && role !== existing.role) {
+      if (existing.role === 'Owner' && role !== 'Owner') {
+        const activeOwners = Object.values(authData.users).filter((u) => u.role === 'Owner' && u.active !== false && u.id !== existing.id)
+        if (activeOwners.length === 0) {
+          throw new Error('At least one active Owner account must exist.')
+        }
+      }
+      existing.role = role
+    }
     if (active !== undefined) {
       if (existing.role === 'Owner' && active === false) {
-        throw new Error('Cannot deactivate the primary School Owner account.')
+        const activeOwners = Object.values(authData.users).filter((u) => u.role === 'Owner' && u.active !== false && u.id !== existing.id)
+        if (activeOwners.length === 0) {
+          throw new Error('At least one active Owner account must exist.')
+        }
       }
       existing.active = Boolean(active)
     }
@@ -349,11 +368,64 @@ export function deactivateLocalUser(userIdOrKey, actorRole = 'Owner') {
   const authData = getLocalAuth()
   const user = authData.users[userIdOrKey] || Object.values(authData.users).find((u) => u.id === userIdOrKey)
   if (!user) throw new Error('User account not found.')
-  if (user.role === 'Owner') throw new Error('Cannot deactivate the School Owner.')
+
+  // Check if deactivating would leave no active Owners
+  const activeOwners = Object.values(authData.users).filter((u) => u.role === 'Owner' && u.active !== false)
+  if (user.role === 'Owner' && activeOwners.length <= 1) {
+    throw new Error('At least one active Owner account must exist.')
+  }
+
   user.active = false
   user.updatedAt = new Date().toISOString()
   saveLocalAuth(authData)
   return listLocalUsers()
+}
+
+export function removeLocalUser(userIdOrKey, actorRole = 'Owner') {
+  if (actorRole !== 'Owner') {
+    throw new Error('Only the School Owner can remove users.')
+  }
+  const authData = getLocalAuth()
+  const lookupKey = Object.keys(authData.users || {}).find(
+    (k) => k === userIdOrKey || authData.users[k]?.id === userIdOrKey || authData.users[k]?.name === userIdOrKey
+  )
+  if (!lookupKey) throw new Error('User account not found.')
+  const user = authData.users[lookupKey]
+  if (user.role === 'Owner') {
+    const activeOwners = Object.values(authData.users).filter(
+      (u) => u.role === 'Owner' && u.active !== false && u.id !== user.id
+    )
+    if (activeOwners.length === 0) {
+      throw new Error('At least one active Owner account must exist.')
+    }
+  }
+  delete authData.users[lookupKey]
+  saveLocalAuth(authData)
+  return listLocalUsers()
+}
+
+export function migrateFakeNames() {
+  const authData = getLocalAuth()
+  if (!authData.initialized) return { migrated: 0, affected: [] }
+
+  const fakeNames = ['Muhammad Tariq', 'Ayesha Khan', 'School Administrator']
+  const affected = []
+
+  for (const user of Object.values(authData.users || {})) {
+    if (fakeNames.includes(user.name)) {
+      const newName = user.role === 'Owner' ? 'Owner' : 'Admin'
+      affected.push({ oldName: user.name, newName, role: user.role })
+      user.name = newName
+      user.needsNameUpdate = true
+      user.updatedAt = new Date().toISOString()
+    }
+  }
+
+  if (affected.length > 0) {
+    saveLocalAuth(authData)
+  }
+
+  return { migrated: affected.length, affected }
 }
 
 function getSessionStorage() {

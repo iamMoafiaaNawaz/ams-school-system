@@ -150,7 +150,7 @@ describe('authentication and PBKDF2 password hashing', () => {
     expect(isRememberMeEnabled()).toBe(false)
 
     // Save active session
-    setActiveSession({ role: 'Admin', username: 'School Administrator' })
+    setActiveSession({ role: 'Admin', username: 'Admin' })
 
     // Session is in sessionStorage, NOT in localStorage
     expect(sessionStore.getItem(SESSION_STORAGE_KEY)).toBeTruthy()

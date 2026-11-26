@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as XLSX from 'xlsx'
 import {
@@ -40,6 +40,7 @@ import {
   listLocalUsers,
   saveLocalUser,
   deactivateLocalUser,
+  migrateFakeNames,
 } from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 import {
@@ -49,6 +50,7 @@ import {
   Modal, Drawer, EmptyState, Skeleton, InlineMessage, MonthPicker, ErrorBoundary,
   FeeStatusChip, FeeRowTint,
 } from './components/ui/index.js'
+import { DirtyProvider, useUnsavedChanges } from './hooks/useUnsavedChanges.jsx'
 
 const NAVIGATION_MAIN = [
   ['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign],
@@ -117,14 +119,27 @@ function toIsoDate(displayDate) {
   return String(displayDate)
 }
 
-function App() {
+function AppContent() {
+  const {
+    registerDirty,
+    unregisterDirty,
+    isDirty,
+    isPageDirty,
+    getDirtyCount,
+    confirmNavigation,
+    saveAll,
+    discardAll,
+    showSavedBadge,
+  } = useUnsavedChanges()
+
+  const [idleWarning, setIdleWarning] = useState(false)
   const [state, setState] = useState(null)
   const [loadError, setLoadError] = useState('')
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [page, setPage] = useState('Dashboard')
   const [authInitialized, setAuthInitialized] = useState(() => import.meta.env.VITE_DATA_MODE === 'sheets' || getLocalAuth().initialized)
   const [role, setRole] = useState(() => getActiveSession()?.role || '')
-  const [username, setUsername] = useState(() => getActiveSession()?.username || 'School Administrator')
+  const [username, setUsername] = useState(() => getActiveSession()?.username || '')
   const [textSize, setTextSize] = useState(() => localStorage.getItem('ams-text-size') || 'large')
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -146,6 +161,16 @@ function App() {
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [resultsDirty, setResultsDirty] = useState(false)
   const [settingsInitialSection, setSettingsInitialSection] = useState('')
+  const [nameBannerDismissed, setNameBannerDismissed] = useState(() => {
+    try { return sessionStorage.getItem('ams-name-banner-dismissed') === 'true' } catch { return false }
+  })
+  const [migrationCount, setMigrationCount] = useState(0)
+
+  const flash = useCallback((message, type = 'success') => {
+    const id = crypto.randomUUID()
+    setToasts((current) => [...current, { id, message, type }])
+  }, [])
+  const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-text-size', textSize)
@@ -203,23 +228,49 @@ function App() {
   useEffect(() => {
     if (!role) return undefined
     let timeout
+    let warningTimeout
     const resetTimeout = () => {
       window.clearTimeout(timeout)
+      window.clearTimeout(warningTimeout)
+      setIdleWarning(false)
       const minutes = Number(state?.settings?.sessionTimeoutMinutes) || 60
+      const totalMs = minutes * 60 * 1000
+      const warningMs = Math.max(0, totalMs - 60 * 1000)
+
+      warningTimeout = window.setTimeout(() => {
+        if (isDirty()) {
+          setIdleWarning(true)
+        }
+      }, warningMs)
+
       timeout = window.setTimeout(() => {
-        setActiveSession(null)
-        setRole('')
-        flash('Your session has expired due to inactivity. Please sign in again.', 'warning')
-      }, minutes * 60 * 1000)
+        if (isDirty()) {
+          setIdleWarning(true)
+        } else {
+          setActiveSession(null)
+          setRole('')
+          flash('Your session has expired due to inactivity. Please sign in again.', 'warning')
+        }
+      }, totalMs)
     }
     const activityEvents = ['pointerdown', 'keydown', 'touchstart', 'scroll']
     activityEvents.forEach((name) => window.addEventListener(name, resetTimeout, { passive: true }))
     resetTimeout()
     return () => {
       window.clearTimeout(timeout)
+      window.clearTimeout(warningTimeout)
       activityEvents.forEach((name) => window.removeEventListener(name, resetTimeout))
     }
-  }, [role, state?.settings?.sessionTimeoutMinutes])
+  }, [role, state?.settings?.sessionTimeoutMinutes, isDirty, flash])
+
+  // Run fake-name migration when Owner is logged in and state has loaded
+  useEffect(() => {
+    if (role !== 'Owner' || !state) return
+    try {
+      const result = migrateFakeNames()
+      if (result.migrated > 0) setMigrationCount(result.migrated)
+    } catch { /* silent */ }
+  }, [role, state])
 
   const refresh = async () => {
     const next = await dataAdapter.getState()
@@ -346,19 +397,15 @@ function App() {
   const receivedTotal = visibleStudents.reduce((sum, student) => sum + Number(billFor(student).received || 0), 0)
   const waived = visibleStudents.filter((student) => billFor(student).noFee).length
   const navigate = (nextPage) => {
-    if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return false
-    if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return false
-    setSettingsDirty(false)
-    setResultsDirty(false)
-    setPage(nextPage)
-    return true
+    if (nextPage === page) return true
+    return confirmNavigation(() => {
+      setSettingsDirty(false)
+      setResultsDirty(false)
+      setPage(nextPage)
+      setImportRows(null)
+    })
   }
 
-  const flash = useCallback((message, type = 'success') => {
-    const id = crypto.randomUUID()
-    setToasts((current) => [...current, { id, message, type }])
-  }, [])
-  const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
   const save = async (collection, record) => {
     try {
       await dataAdapter.save(collection, record, username)
@@ -563,7 +610,7 @@ function App() {
   const handleSignOut = () => {
     setActiveSession(null)
     setRole('')
-    setUsername('School Administrator')
+    setUsername('')
     setUserMenuOpen(false)
   }
 
@@ -573,11 +620,17 @@ function App() {
       return (
         <FirstRunSetup
           settings={state.settings}
-          onComplete={({ role: newRole, name: newName }) => {
+          onComplete={async ({ role: newRole, name: newName, schoolName: newSchoolName }) => {
             setAuthInitialized(true)
             setRole(newRole)
             setUsername(newName)
             setActiveSession({ role: newRole, username: newName })
+            if (newSchoolName && newSchoolName !== state.settings?.schoolName) {
+              try {
+                await dataAdapter.save('settings', { ...state.settings, schoolName: newSchoolName }, newName)
+                await refresh()
+              } catch { /* silent */ }
+            }
           }}
         />
       )
@@ -589,7 +642,7 @@ function App() {
           try {
             const account = await dataAdapter.login(name, password, selectedRole)
             const effectiveRole = account.role || selectedRole
-            const effectiveName = account.name || name || effectiveRole
+            const effectiveName = account.name || name
             setRole(effectiveRole)
             setUsername(effectiveName)
             setActiveSession({ role: effectiveRole, username: effectiveName })
@@ -605,7 +658,18 @@ function App() {
   }
 
   const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner'))
-  const openProfile = (student) => { setSelectedStudent(student); setPage('Student Profile') }
+  const openProfile = (student) => {
+    confirmNavigation(() => {
+      setSelectedStudent(student)
+      setPage('Student Profile')
+    })
+  }
+
+  const handleSignOutClick = () => {
+    confirmNavigation(() => {
+      handleSignOut()
+    })
+  }
 
   return (
     <div className="app-shell">
@@ -623,7 +687,10 @@ function App() {
               }}
             >
               <Icon size={19} />
-              {label}
+              <span>{label}</span>
+              {isPageDirty(label) && (
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 ml-auto" title="Unsaved changes on this page" />
+              )}
             </button>
           ))}
           <div className="pt-3 pb-1 px-3 mt-2 border-t border-white/10">
@@ -639,11 +706,19 @@ function App() {
               }}
             >
               <Icon size={19} />
-              {label}
+              <span>{label}</span>
+              {isPageDirty(label) && (
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 ml-auto" title="Unsaved changes on this page" />
+              )}
             </button>
           ))}
         </nav>
-        <div className="sidebar-bottom"><span className="role-pill"><Shield size={15} />{role} access</span><button className="nav-link" onClick={() => { if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return; if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return; setSettingsDirty(false); setResultsDirty(false); handleSignOut() }}><LogOut size={18} />Sign out</button></div>
+        <div className="sidebar-bottom">
+          <span className="role-pill"><Shield size={15} />{role} access</span>
+          <button className="nav-link" onClick={handleSignOutClick}>
+            <LogOut size={18} />Sign out
+          </button>
+        </div>
       </aside>
       <div className="main-column">
         <header className="topbar">
@@ -656,8 +731,8 @@ function App() {
             <span className="top-divider" />
             <div className="user-menu-wrap">
               <button className="user-menu-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-label="User menu" aria-expanded={userMenuOpen}>
-                <span className="user-avatar">{username[0]}</span>
-                <span className="user-label">{username}<small>{role}</small></span>
+                <span className="user-avatar">{(username || 'U')[0]}</span>
+                <span className="user-label">{username || 'User'}<small>{role}</small></span>
                 <ChevronDown size={14} className="text-slate-400" />
               </button>
               {userMenuOpen && (
@@ -675,25 +750,57 @@ function App() {
                     </div>
                   </div>
                   <button type="button" className="signout-item" onClick={() => {
-                    if (page === 'Settings' && settingsDirty && !window.confirm('You have unsaved settings. Leave without saving?')) return
-                    if (page === 'Results' && resultsDirty && !window.confirm('You have unsaved marks. Leave without saving?')) return
-                    setSettingsDirty(false)
-                    setResultsDirty(false)
-                    handleSignOut()
+                    setUserMenuOpen(false)
+                    handleSignOutClick()
                   }}><LogOut size={16} /> Sign out</button>
                 </div>
               )}
             </div>
           </div>
         </header>
+
+        {role === 'Owner' && !nameBannerDismissed && migrationCount > 0 && (
+          <div className="name-migration-banner bg-amber-500 text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold shadow-sm z-30">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={16} className="text-amber-100 shrink-0" />
+              <span>Please set the real names in Settings &gt; Users.</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setNameBannerDismissed(true)
+                  try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
+                  setSettingsInitialSection('Users and security')
+                  navigate('Settings')
+                }}
+                className="px-3 py-1 bg-amber-600 hover:bg-amber-700 rounded-lg text-white font-bold transition-colors"
+              >
+                Open Users
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNameBannerDismissed(true)
+                  try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
+                }}
+                className="p-1 hover:bg-amber-600 rounded-lg text-amber-100 hover:text-white"
+                aria-label="Dismiss banner"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
-            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={setPage} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
-            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={setPage} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} />}
-            {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => setPage('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
+            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
+            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} />}
+            {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
@@ -706,12 +813,99 @@ function App() {
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
       </div>
+
+      {/* Sticky Bar for Unsaved Changes */}
+      {isDirty() && (
+        <div className="unsaved-sticky-bar fixed bottom-0 left-0 right-0 z-40 bg-amber-50/95 backdrop-blur-sm border-t-2 border-amber-400 px-4 py-2.5 flex items-center justify-between shadow-lg">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={18} className="text-amber-600 shrink-0" />
+            <span className="text-xs sm:text-sm font-bold text-amber-900">
+              {getDirtyCount()} unsaved change{getDirtyCount() === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {showSavedBadge && (
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-300 px-2.5 py-1 rounded-lg">
+                ✓ Saved
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={discardAll}
+              className="btn-sticky-discard px-3 py-1.5 text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl transition-colors shadow-sm"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await saveAll()
+                  flash('All changes saved successfully.')
+                } catch (err) {
+                  flash(`Could not save: ${err.message}`, 'error')
+                }
+              }}
+              className="btn-sticky-save px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-sm"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Idle Session Warning Modal */}
+      {idleWarning && (
+        <div className="idle-warning-modal fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-amber-300 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertTriangle size={22} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Session Expiring Soon</h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  You have unsaved changes. Your session will expire in 60 seconds due to inactivity.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setIdleWarning(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Stay signed in
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await saveAll()
+                  setIdleWarning(false)
+                }}
+                className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700"
+              >
+                Save changes now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showAdmission && <AdmissionModal students={activeStudents} classOrder={state.settings.classOrder} settings={state.settings} onClose={() => setShowAdmission(false)} onSubmit={addStudent} role={role} />}
       {editingStudent && <AdmissionModal key={editingStudent.id} students={activeStudents} classOrder={state.settings.classOrder} settings={state.settings} initialStudent={editingStudent} title="Edit student" submitLabel="Save changes" onClose={() => setEditingStudent(null)} onSubmit={editStudent} role={role} />}
       {readmittingStudent && <ReadmissionModal student={readmittingStudent} students={activeStudents} classOrder={state.settings.classOrder} role={role} username={username} onClose={() => setReadmittingStudent(null)} onSubmit={handleReadmitStudent} />}
       {preview && <PrintPreview preview={preview} students={activeStudents} state={state} month={month} onClose={() => setPreview(null)} />}
       <nav className="mobile-tabs">{[['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign], ['Bills & Print', Printer]].map(([label, Icon]) => <button key={label} className={tab === label ? 'selected' : ''} onClick={() => { if (navigate(label)) setTab(label) }}><Icon size={19} /><span>{label === 'Fee Register' ? 'Fees' : label.split(' ')[0]}</span></button>)}</nav>
     </div>
+  )
+}
+
+function App() {
+  return (
+    <DirtyProvider>
+      <AppContent />
+    </DirtyProvider>
   )
 }
 
@@ -768,23 +962,40 @@ function AuthBrandPanel({ settings }) {
 }
 
 function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
-  const [step, setStep] = useState(1) // Step 1: Owner, Step 2: Admin
-  const [ownerName, setOwnerName] = useState('Muhammad Tariq')
+  const [step, setStep] = useState(1) // Step 1: School Name, Step 2: Owner, Step 3: Admin
+  const [schoolName, setSchoolName] = useState(() => settings.schoolName || 'AMS Model School')
+  const [ownerName, setOwnerName] = useState('')
+  const [ownerPhone, setOwnerPhone] = useState('')
+  const [ownerEmail, setOwnerEmail] = useState('')
   const [ownerPassword, setOwnerPassword] = useState('')
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
   const [showOwnerPassword, setShowOwnerPassword] = useState(false)
-  const [adminName, setAdminName] = useState('Ayesha Khan')
+  const [showConfirmOwnerPassword, setShowConfirmOwnerPassword] = useState(false)
+
+  const [adminName, setAdminName] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('')
   const [showAdminPassword, setShowAdminPassword] = useState(false)
+  const [showConfirmAdminPassword, setShowConfirmAdminPassword] = useState(false)
+
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const handleNext = (e) => {
+  const handleStep1Next = (e) => {
+    e.preventDefault()
+    setError('')
+    if (!schoolName.trim()) {
+      setError('Please enter your school name.')
+      return
+    }
+    setStep(2)
+  }
+
+  const handleStep2Next = (e) => {
     e.preventDefault()
     setError('')
     if (!ownerName.trim()) {
-      setError('Please enter the School Owner’s name.')
+      setError('Please enter the School Owner’s full name.')
       return
     }
     if (ownerPassword.length < 6) {
@@ -795,14 +1006,14 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
       setError('Owner passwords do not match. Please verify.')
       return
     }
-    setStep(2)
+    setStep(3)
   }
 
-  const handleFinish = async (e) => {
+  const handleFinishWithAdmin = async (e) => {
     e.preventDefault()
     setError('')
     if (!adminName.trim()) {
-      setError('Please enter the Administrator’s name.')
+      setError('Please enter the Administrator’s full name.')
       return
     }
     if (adminPassword.length < 6) {
@@ -818,10 +1029,31 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
       await initializeFirstRunPasswords({
         ownerPassword,
         adminPassword,
-        ownerName: ownerName.trim() || 'Muhammad Tariq',
-        adminName: adminName.trim() || 'Ayesha Khan',
+        ownerName: ownerName.trim(),
+        adminName: adminName.trim(),
+        ownerPhone: ownerPhone.trim(),
+        ownerEmail: ownerEmail.trim(),
+        skipAdmin: false,
       })
-      onComplete?.({ role: 'Owner', name: ownerName.trim() || 'Muhammad Tariq' })
+      onComplete?.({ role: 'Owner', name: ownerName.trim(), schoolName: schoolName.trim() })
+    } catch (err) {
+      setError(err.message)
+      setSaving(false)
+    }
+  }
+
+  const handleSkipAdmin = async () => {
+    setError('')
+    setSaving(true)
+    try {
+      await initializeFirstRunPasswords({
+        ownerPassword,
+        ownerName: ownerName.trim(),
+        ownerPhone: ownerPhone.trim(),
+        ownerEmail: ownerEmail.trim(),
+        skipAdmin: true,
+      })
+      onComplete?.({ role: 'Owner', name: ownerName.trim(), schoolName: schoolName.trim() })
     } catch (err) {
       setError(err.message)
       setSaving(false)
@@ -831,45 +1063,99 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   return (
     <div className="login-page">
       <div className="login-split-container">
-        <AuthBrandPanel settings={settings} />
+        <AuthBrandPanel settings={{ ...settings, schoolName }} />
 
         <div className="login-form-panel">
           <div className="login-card-content">
-            {/* Step Indicator */}
-            <div className="flex items-center gap-2 mb-1">
+            {/* 3-Step Indicator */}
+            <div className="flex items-center gap-2 mb-2">
               <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-                step === 1 ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
+                step === 1 ? 'bg-blue-100 text-blue-800' : step === 2 ? 'bg-indigo-100 text-indigo-800' : 'bg-emerald-100 text-emerald-800'
               }`}>
-                Step {step} of 2: {step === 1 ? 'School Owner' : 'Administrator'}
+                Step {step} of 3: {step === 1 ? 'School Name' : step === 2 ? 'School Owner' : 'Administrator'}
               </span>
               <div className="flex-1 flex gap-1.5 h-1.5 ml-2">
                 <div className={`h-full flex-1 rounded-full transition-colors ${step >= 1 ? 'bg-blue-600' : 'bg-slate-200'}`} />
                 <div className={`h-full flex-1 rounded-full transition-colors ${step >= 2 ? 'bg-blue-600' : 'bg-slate-200'}`} />
+                <div className={`h-full flex-1 rounded-full transition-colors ${step >= 3 ? 'bg-blue-600' : 'bg-slate-200'}`} />
               </div>
             </div>
 
             <div className="login-form-header">
-              <h2>{step === 1 ? 'Create Owner Password' : 'Create Admin Password'}</h2>
+              <h2>
+                {step === 1 && 'Welcome to Your School System'}
+                {step === 2 && 'Set Up School Owner'}
+                {step === 3 && 'Set Up School Administrator'}
+              </h2>
               <p>
-                {step === 1
-                  ? 'The Owner has full control over fees, settings, and staff accounts.'
-                  : 'The Administrator manages everyday tasks like students, fees, and results.'}
+                {step === 1 && 'Enter your school name to personalize fee slips, result cards, and reports.'}
+                {step === 2 && 'The Owner account holds master authority over school fees, settings, and staff.'}
+                {step === 3 && 'The Administrator manages everyday tasks like student records, fees, and results.'}
               </p>
             </div>
 
-            {step === 1 ? (
-              <form onSubmit={handleNext} className="login-fields-form">
+            {step === 1 && (
+              <form onSubmit={handleStep1Next} className="login-fields-form">
                 <label>
-                  <span>School Owner name</span>
+                  <span>School name</span>
+                  <input
+                    type="text"
+                    value={schoolName}
+                    onChange={(e) => { setSchoolName(e.target.value); setError('') }}
+                    placeholder="e.g. AMS Model School"
+                    required
+                    autoFocus
+                  />
+                  <span className="text-[11px] text-slate-500 font-normal mt-0.5">
+                    This appears at the top of all printed vouchers, results, and invoices.
+                  </span>
+                </label>
+
+                {error && <div className="form-error" role="alert">{error}</div>}
+
+                <div className="pt-2">
+                  <button type="submit" className="primary-button login-submit">
+                    <span>Next: Set School Owner</span>
+                    <ChevronRight size={18} />
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {step === 2 && (
+              <form onSubmit={handleStep2Next} className="login-fields-form">
+                <label>
+                  <span>Owner full name</span>
                   <input
                     type="text"
                     value={ownerName}
                     onChange={(e) => { setOwnerName(e.target.value); setError('') }}
-                    placeholder="e.g. Muhammad Tariq"
+                    placeholder="Enter full name"
                     required
                     autoFocus
                   />
                 </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label>
+                    <span>Phone number (optional)</span>
+                    <input
+                      type="tel"
+                      value={ownerPhone}
+                      onChange={(e) => setOwnerPhone(e.target.value)}
+                      placeholder="e.g. 0300-1234567"
+                    />
+                  </label>
+                  <label>
+                    <span>Email address (optional)</span>
+                    <input
+                      type="email"
+                      value={ownerEmail}
+                      onChange={(e) => setOwnerEmail(e.target.value)}
+                      placeholder="e.g. owner@school.pk"
+                    />
+                  </label>
+                </div>
 
                 <label>
                   <span>Owner password</span>
@@ -892,7 +1178,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                     </button>
                   </div>
                   <span className="text-[11px] text-slate-500 font-normal mt-0.5">
-                    Hint: Minimum 6 characters. Use letters and numbers.
+                    Minimum 6 characters. Use letters and numbers.
                   </span>
                 </label>
 
@@ -900,33 +1186,51 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                   <span>Confirm Owner password</span>
                   <div className="password-input-wrapper">
                     <input
-                      type={showOwnerPassword ? 'text' : 'password'}
+                      type={showConfirmOwnerPassword ? 'text' : 'password'}
                       value={confirmOwnerPassword}
                       onChange={(e) => { setConfirmOwnerPassword(e.target.value); setError('') }}
                       placeholder="Repeat Owner password"
                       required
                     />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      onClick={() => setShowConfirmOwnerPassword(!showConfirmOwnerPassword)}
+                      tabIndex={-1}
+                      aria-label={showConfirmOwnerPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showConfirmOwnerPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
                   </div>
                 </label>
 
                 {error && <div className="form-error" role="alert">{error}</div>}
 
-                <div className="pt-2">
-                  <button type="submit" className="primary-button login-submit">
-                    <span>Next: Set Admin Password</span>
+                <div className="pt-2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="secondary-button min-h-[44px] px-4"
+                    onClick={() => { setStep(1); setError('') }}
+                  >
+                    Back
+                  </button>
+                  <button type="submit" className="primary-button login-submit flex-1">
+                    <span>Next: Set Administrator</span>
                     <ChevronRight size={18} />
                   </button>
                 </div>
               </form>
-            ) : (
-              <form onSubmit={handleFinish} className="login-fields-form">
+            )}
+
+            {step === 3 && (
+              <form onSubmit={handleFinishWithAdmin} className="login-fields-form">
                 <label>
-                  <span>Administrator name</span>
+                  <span>Administrator full name</span>
                   <input
                     type="text"
                     value={adminName}
                     onChange={(e) => { setAdminName(e.target.value); setError('') }}
-                    placeholder="e.g. Ayesha Khan"
+                    placeholder="Enter administrator full name"
                     required
                     autoFocus
                   />
@@ -953,7 +1257,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                     </button>
                   </div>
                   <span className="text-[11px] text-slate-500 font-normal mt-0.5">
-                    Hint: Minimum 6 characters. For daily staff login.
+                    Minimum 6 characters. Used for daily office operations.
                   </span>
                 </label>
 
@@ -961,32 +1265,51 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                   <span>Confirm Administrator password</span>
                   <div className="password-input-wrapper">
                     <input
-                      type={showAdminPassword ? 'text' : 'password'}
+                      type={showConfirmAdminPassword ? 'text' : 'password'}
                       value={confirmAdminPassword}
                       onChange={(e) => { setConfirmAdminPassword(e.target.value); setError('') }}
                       placeholder="Repeat Administrator password"
                       required
                     />
+                    <button
+                      type="button"
+                      className="password-toggle-btn"
+                      onClick={() => setShowConfirmAdminPassword(!showConfirmAdminPassword)}
+                      tabIndex={-1}
+                      aria-label={showConfirmAdminPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showConfirmAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
                   </div>
                 </label>
 
                 {error && <div className="form-error" role="alert">{error}</div>}
 
-                <div className="pt-2 flex items-center gap-3">
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-4"
+                      onClick={() => { setStep(2); setError('') }}
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      className="primary-button login-submit flex-1"
+                      disabled={saving}
+                    >
+                      <CheckCircle2 size={18} />
+                      <span>{saving ? 'Saving...' : 'Finish & Open School'}</span>
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    className="secondary-button min-h-[44px] px-4"
-                    onClick={() => { setStep(1); setError('') }}
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="submit"
-                    className="primary-button login-submit flex-1"
+                    onClick={handleSkipAdmin}
                     disabled={saving}
+                    className="w-full text-center py-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors"
                   >
-                    <CheckCircle2 size={18} />
-                    <span>{saving ? 'Saving...' : 'Finish & Open School'}</span>
+                    Skip, I will add an Admin later
                   </button>
                 </div>
               </form>
@@ -1045,7 +1368,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     setSubmitting(true)
     setError('')
     try {
-      const targetName = effectiveSelectedUser?.name || (role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan')
+      const targetName = effectiveSelectedUser?.name || role
       await onLogin(role, targetName, password)
     } catch (loginError) {
       setError(loginError.message)
@@ -1087,7 +1410,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     type="button"
                     onClick={() => { setRole('Owner'); setError('') }}
                     disabled={lockout.isLocked}
-                    className={`p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                    className={`role-card-owner p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
                       role === 'Owner'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -1107,7 +1430,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     </div>
                     <div>
                       <strong className="block text-sm font-extrabold text-slate-900">Owner</strong>
-                      <span className="text-[11px] text-slate-500 font-medium">Muhammad Tariq</span>
+                      <span className="text-[11px] text-slate-500 font-medium">Full system access</span>
                     </div>
                   </button>
 
@@ -1115,7 +1438,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     type="button"
                     onClick={() => { setRole('Admin'); setError('') }}
                     disabled={lockout.isLocked}
-                    className={`p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                    className={`role-card-admin p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
                       role === 'Admin'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -1135,7 +1458,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     </div>
                     <div>
                       <strong className="block text-sm font-extrabold text-slate-900">Admin</strong>
-                      <span className="text-[11px] text-slate-500 font-medium">Ayesha Khan</span>
+                      <span className="text-[11px] text-slate-500 font-medium">Daily school tasks</span>
                     </div>
                   </button>
                 </div>
@@ -1143,7 +1466,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
 
               {/* Select User Name if multiple or show active name */}
               <div className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-700">Account holder name</span>
+                <span className="text-xs font-bold text-slate-700">Account holder</span>
                 {roleUsers.length > 1 ? (
                   <select
                     className="w-full h-11 px-3 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
@@ -1152,14 +1475,18 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                   >
                     {roleUsers.map((u) => (
                       <option key={u.id || u.key} value={u.name}>
-                        {u.name} ({u.role})
+                        {u.name}
                       </option>
                     ))}
                   </select>
-                ) : (
+                ) : roleUsers.length === 1 ? (
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>{effectiveSelectedUser?.name || (role === 'Owner' ? 'Muhammad Tariq' : 'Ayesha Khan')}</span>
+                    <span className="account-holder-name">{effectiveSelectedUser?.name}</span>
                     <span className="text-slate-400 font-normal">{role}</span>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-800">
+                    No active {role} account exists yet.
                   </div>
                 )}
               </div>
@@ -1170,8 +1497,8 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    placeholder={`Enter password for ${effectiveSelectedUser?.name || role}`}
-                    disabled={lockout.isLocked}
+                    placeholder="Enter password"
+                    disabled={lockout.isLocked || roleUsers.length === 0}
                     onChange={(event) => {
                       setPassword(event.target.value)
                       setError('')
@@ -1195,7 +1522,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <button
                 type="submit"
                 className="primary-button login-submit"
-                disabled={submitting || lockout.isLocked}
+                disabled={submitting || lockout.isLocked || roleUsers.length === 0}
               >
                 <span>{submitting ? 'Verifying...' : 'Open school office'}</span>
                 <ChevronRight size={18} />
@@ -1355,6 +1682,7 @@ function AdmissionModal({
   submitLabel = 'Add student',
   role = 'Admin',
 }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const isEditing = Boolean(initialStudent)
   const isOwner = role === 'Owner'
 
@@ -1366,7 +1694,7 @@ function AdmissionModal({
     return String(rolls.length ? Math.max(...rolls) + 1 : 1)
   }, [students, initialStudent])
 
-  const [form, setForm] = useState(() => {
+  const initialForm = useMemo(() => {
     if (initialStudent) {
       return {
         ...initialStudent,
@@ -1385,7 +1713,29 @@ function AdmissionModal({
       discountPercent: 0,
       familyId: '',
     }
-  })
+  }, [initialStudent, classOrder, settings.regNoFormat, computeNextRoll, students])
+
+  const [form, setForm] = useState(initialForm)
+  const isFormDirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(initialForm), [form, initialForm])
+
+  const handleClose = useCallback(() => {
+    if (isFormDirty) {
+      confirmNavigation(onClose, isEditing ? 'Edit Student' : 'Add Student')
+    } else {
+      onClose()
+    }
+  }, [isFormDirty, confirmNavigation, onClose, isEditing])
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        handleClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [handleClose])
 
   const [saving, setSaving] = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
@@ -1488,8 +1838,38 @@ function AdmissionModal({
     }
   }
 
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+  const initialFormRef = useRef(initialForm)
+  initialFormRef.current = initialForm
+
+  useEffect(() => {
+    if (isFormDirty) {
+      registerDirty('admission-modal', {
+        label: isEditing ? `Edit ${initialStudent?.name || 'student'}` : 'New Student Admission',
+        page: 'Students',
+        isDirty: () => isFormDirty,
+        count: () => 1,
+        save: async () => {
+          const fakeEvent = { preventDefault: () => {} }
+          const res = await submitRef.current(fakeEvent)
+          return res !== false
+        },
+        discard: () => {
+          setForm(initialFormRef.current)
+        },
+        focus: () => {
+          document.querySelector('form input[name="name"]')?.focus()
+        },
+      })
+    } else {
+      unregisterDirty('admission-modal')
+    }
+    return () => unregisterDirty('admission-modal')
+  }, [isFormDirty, isEditing, initialStudent?.name, registerDirty, unregisterDirty])
+
   return (
-    <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && handleClose()}>
       <section className="modal-card admission-card">
         <div className="modal-heading">
           <div>
@@ -1497,7 +1877,7 @@ function AdmissionModal({
             <h2>{title}</h2>
             <p>{isEditing ? 'Update student details.' : 'Enter student details to add them to your school register.'}</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button>
+          <button className="icon-button" onClick={handleClose} aria-label="Close"><X size={20} /></button>
         </div>
 
         <form onSubmit={submit}>
@@ -1647,7 +2027,7 @@ function AdmissionModal({
               )}
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
+              <button type="button" className="secondary-button" onClick={handleClose}>Cancel</button>
               <button className="primary-button" disabled={saving}>
                 <Plus size={17} />{saving ? 'Saving…' : submitLabel}
               </button>
@@ -1660,6 +2040,7 @@ function AdmissionModal({
 }
 
 function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_FEE_RATES), role, username, onClose, onSubmit }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const [admissionDate, setAdmissionDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [className, setClassName] = useState(() => student.className || classOrder[0] || 'Nursery')
   const [arrearsAction, setArrearsAction] = useState('keep')
@@ -1667,6 +2048,26 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
   const [error, setError] = useState('')
 
   const isOwner = role === 'Owner'
+  const isDirty = (className !== (student.className || classOrder[0] || 'Nursery')) || (arrearsAction !== 'keep')
+
+  const handleClose = useCallback(() => {
+    if (isDirty) {
+      confirmNavigation(onClose, 'Re-admission')
+    } else {
+      onClose()
+    }
+  }, [isDirty, confirmNavigation, onClose])
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        handleClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [handleClose])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -1694,7 +2095,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && handleClose()}>
       <section className="modal-card admission-card max-w-lg">
         <div className="modal-heading">
           <div>
@@ -1702,7 +2103,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
             <h2 className="text-[22px] font-bold text-slate-900">Re-admit {student.name}</h2>
             <p className="text-xs text-slate-500">Restore this student to active enrollment with previous records intact.</p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button>
+          <button className="icon-button" onClick={handleClose} aria-label="Close"><X size={20} /></button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -1772,7 +2173,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
           )}
 
           <div className="modal-footer pt-3">
-            <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Cancel</button>
+            <button type="button" className="secondary-button" onClick={handleClose} disabled={saving}>Cancel</button>
             <button type="submit" className="primary-button" disabled={saving}>
               <Check size={17} />{saving ? 'Processing…' : 'Confirm Re-admission'}
             </button>
@@ -3159,6 +3560,7 @@ export function FeeRegister({
   onMakeBills,
   role,
 }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const [drafts, setDrafts] = useState({})
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -3382,9 +3784,44 @@ export function FeeRegister({
   }
 
   const discardChanges = () => {
-    if (!window.confirm('Discard all unsaved payments in this register view?')) return
     setDrafts({})
   }
+
+  const savePaymentsRef = useRef(savePayments)
+  savePaymentsRef.current = savePayments
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+  const allStudentsRef = useRef(allStudents)
+  allStudentsRef.current = allStudents
+
+  useEffect(() => {
+    if (dirtyCount > 0) {
+      registerDirty('fee-register', {
+        label: `${dirtyCount} fee payment${dirtyCount === 1 ? '' : 's'}`,
+        page: 'Fee Register',
+        isDirty: () => dirtyCount > 0,
+        count: () => dirtyCount,
+        save: async () => {
+          await savePaymentsRef.current()
+          return true
+        },
+        discard: () => {
+          setDrafts({})
+        },
+        focus: () => {
+          const currentDrafts = draftsRef.current
+          const dirtyStudent = allStudentsRef.current.find((s) => Number(currentDrafts[s.id]?.receiveNow || 0) > 0)
+          if (dirtyStudent) {
+            const el = document.querySelector(`input[data-student-id="${dirtyStudent.id}"]`)
+            el?.focus()
+          }
+        },
+      })
+    } else {
+      unregisterDirty('fee-register')
+    }
+    return () => unregisterDirty('fee-register')
+  }, [dirtyCount, registerDirty, unregisterDirty])
 
   const handleRecalculateClick = async () => {
     try {
@@ -3506,7 +3943,10 @@ export function FeeRegister({
                 label="Billing Month"
                 value={month}
                 onChange={(nextMonth) => {
-                  if (isDirty && !window.confirm('You have unsaved payments. Change month without saving?')) return
+                  if (isDirty) {
+                    confirmNavigation(() => setMonth(nextMonth), 'Month change')
+                    return
+                  }
                   setMonth(nextMonth)
                 }}
                 bills={state?.bills || bills}
@@ -3518,8 +3958,12 @@ export function FeeRegister({
                 label="Class Filter"
                 value={classFilter}
                 onChange={(e) => {
-                  if (isDirty && !window.confirm('You have unsaved payments. Change class without saving?')) return
-                  setClassFilter(e.target.value)
+                  const nextCls = e.target.value
+                  if (isDirty) {
+                    confirmNavigation(() => setClassFilter(nextCls), 'Class filter change')
+                    return
+                  }
+                  setClassFilter(nextCls)
                 }}
                 options={classes}
               />
@@ -3932,7 +4376,7 @@ export function FeeRegister({
                                 key={student.id}
                                 data-student-id={student.id}
                                 data-student-status={status}
-                                className={`${FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                                className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
                               >
                                 <TableCell className="pl-8">
                                   <div className="flex flex-col">
@@ -4001,6 +4445,7 @@ export function FeeRegister({
                                 <TableCell>
                                   <div className="space-y-1">
                                     <NumberField
+                                      data-student-id={student.id}
                                       aria-label={`Received for ${student.name}`}
                                       disabled={isNoFee}
                                       placeholder="0"
@@ -4088,7 +4533,7 @@ export function FeeRegister({
                       key={student.id}
                       data-student-id={student.id}
                       data-student-status={status}
-                      className={`${FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                      className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
                     >
                       <TableCell>
                         <div className="flex flex-col">
@@ -4162,6 +4607,7 @@ export function FeeRegister({
                       <TableCell>
                         <div className="space-y-1">
                           <NumberField
+                            data-student-id={student.id}
                             aria-label={`Received for ${student.name}`}
                             disabled={isNoFee}
                             placeholder="0"
@@ -4479,6 +4925,7 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
 export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
   const availableClasses = ['All Classes', ...mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))]
   const [selectedClass, setSelectedClass] = useState(availableClasses[1] || 'Nursery')
@@ -4557,7 +5004,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     return () => window.removeEventListener('beforeunload', preventUnload)
   }, [dirty])
   const changeSelection = (change) => {
-    if (dirty && !window.confirm('You have unsaved marks for this student. Leave without saving?')) return false
+    if (dirty) {
+      return confirmNavigation(change, `Marks for ${activeStudent?.name || 'student'}`)
+    }
     onDirtyChange(false)
     change()
     return true
@@ -4742,6 +5191,37 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       setSaving(false)
     }
   }
+
+  const saveCurrentRef = useRef(saveCurrent)
+  saveCurrentRef.current = saveCurrent
+  const originalMarksRef = useRef(originalMarks)
+  originalMarksRef.current = originalMarks
+
+  useEffect(() => {
+    if (dirty) {
+      registerDirty('results-page', {
+        label: `Marks for ${activeStudent?.name || 'student'}`,
+        page: 'Results',
+        isDirty: () => dirty,
+        count: () => 1,
+        save: async () => {
+          const res = await saveCurrentRef.current()
+          return res !== false
+        },
+        discard: () => {
+          setDraftMarks(originalMarksRef.current)
+          setErrors({})
+        },
+        focus: () => {
+          const firstInput = document.querySelector('input[id^="score-"]')
+          firstInput?.focus()
+        },
+      })
+    } else {
+      unregisterDirty('results-page')
+    }
+    return () => unregisterDirty('results-page')
+  }, [dirty, activeStudent?.id, activeStudent?.name, registerDirty, unregisterDirty])
 
   const filteredStudents = classStudents.filter((student) =>
     `${student.name} ${student.regNo}`.toLowerCase().includes(studentSearch.toLowerCase()),
@@ -4977,8 +5457,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     {draftMarks.map((mark, index) => {
                       const total = mark.absent ? 0 : Number(mark.written || 0) + Number(mark.oral || 0)
                       const maximum = mark.maxWritten + mark.maxOral
+                      const isRowDirty = mark.written !== (originalMarks[index]?.written ?? '') || mark.oral !== (originalMarks[index]?.oral ?? '') || mark.absent !== Boolean(originalMarks[index]?.absent)
                       return (
-                        <TableRow key={mark.subject} isZebra={index % 2 === 1}>
+                        <TableRow key={mark.subject} isZebra={index % 2 === 1} className={isRowDirty ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : ''}>
                           <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
                           <TableCell>
                             <div className="space-y-1">
@@ -5402,12 +5883,29 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
 }
 
 export function PromotionPage({ students, state, onSave, refresh, flash, role = 'Admin' }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const [fromClass, setFromClass] = useState('')
   const [held, setHeld] = useState([])
   const [isPromoting, setIsPromoting] = useState(false)
   const [ownerOverride, setOwnerOverride] = useState(false)
   const [selectedClasses, setSelectedClasses] = useState([])
   const [previewClasses, setPreviewClasses] = useState(null)
+
+  useEffect(() => {
+    if (held.length > 0) {
+      registerDirty('promotion-page', {
+        label: `${held.length} held-back student${held.length === 1 ? '' : 's'}`,
+        page: 'Promotion',
+        isDirty: () => held.length > 0,
+        count: () => held.length,
+        save: async () => false,
+        discard: () => setHeld([]),
+      })
+    } else {
+      unregisterDirty('promotion-page')
+    }
+    return () => unregisterDirty('promotion-page')
+  }, [held.length, registerDirty, unregisterDirty])
 
   const configuredClasses = state.settings.classOrder || DEFAULT_SETTINGS.classOrder
   const classList = mergeClassOrder(configuredClasses, students.map((student) => student.className))
@@ -5640,6 +6138,15 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
                         size="sm"
                         icon={Eye}
                         onClick={() => {
+                          if (held.length > 0) {
+                            confirmNavigation(() => {
+                              setFromClass(clsName)
+                              setPreviewClasses([clsName])
+                              setHeld([])
+                              setOwnerOverride(false)
+                            }, 'Held students')
+                            return
+                          }
                           setFromClass(clsName)
                           setPreviewClasses([clsName])
                           setHeld([])
@@ -5666,7 +6173,16 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
                 label="Promote from class"
                 value={fromClass}
                 onChange={(e) => {
-                  setFromClass(e.target.value)
+                  const val = e.target.value
+                  if (held.length > 0) {
+                    confirmNavigation(() => {
+                      setFromClass(val)
+                      setHeld([])
+                      setOwnerOverride(false)
+                    }, 'Held students')
+                    return
+                  }
+                  setFromClass(val)
                   setHeld([])
                   setOwnerOverride(false)
                 }}
@@ -6356,6 +6872,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
 }
 
 export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSection }) {
+  const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const fromState = () => ({ ...structuredClone(DEFAULT_SETTINGS), ...state.settings })
   const [saved, setSaved] = useState(fromState)
   const [draft, setDraft] = useState(fromState)
@@ -6402,6 +6919,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const [newUserForm, setNewUserForm] = useState({ name: '', role: 'Admin', password: '', confirmPassword: '' })
   const [editingUser, setEditingUser] = useState(null)
   const [editingName, setEditingName] = useState('')
+  const [editingRole, setEditingRole] = useState('Admin')
   const [resetPasswordUser, setResetPasswordUser] = useState(null)
   const [newResetPassword, setNewResetPassword] = useState('')
 
@@ -6437,11 +6955,11 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     try {
       await dataAdapter.saveUser({
         name: newUserForm.name.trim(),
-        role: newUserForm.role,
+        role: newUserForm.role || 'Admin',
         password: newUserForm.password,
         active: true,
       }, role)
-      flash(`Administrator "${newUserForm.name.trim()}" added successfully.`)
+      flash(`User "${newUserForm.name.trim()}" added successfully.`)
       setShowAddUserModal(false)
       setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
       await refreshUsers()
@@ -6452,9 +6970,12 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   }
 
   const handleToggleUserActive = async (targetUser) => {
-    if (targetUser.role === 'Owner') {
-      flash('Cannot deactivate primary School Owner.', 'error')
-      return
+    if (targetUser.role === 'Owner' && targetUser.active) {
+      const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(targetUser.id))
+      if (activeOwners.length === 0) {
+        flash('At least one active Owner account is required.', 'error')
+        return
+      }
     }
     const action = targetUser.active ? 'deactivate' : 'activate'
     if (action === 'deactivate' && !window.confirm(`Are you sure you want to deactivate "${targetUser.name}"? They will not be able to sign in.`)) {
@@ -6474,17 +6995,45 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     }
   }
 
+  const handleRemoveUser = async (targetUser) => {
+    if (targetUser.role === 'Owner') {
+      const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(targetUser.id))
+      if (activeOwners.length === 0) {
+        flash('At least one active Owner account is required.', 'error')
+        return
+      }
+    }
+    if (!window.confirm(`Are you sure you want to permanently remove user "${targetUser.name}"?`)) {
+      return
+    }
+    try {
+      await dataAdapter.removeUser(targetUser.id, role)
+      flash(`User "${targetUser.name}" removed successfully.`)
+      await refreshUsers()
+      await refresh()
+    } catch (err) {
+      flash(`Failed to remove user: ${err.message}`, 'error')
+    }
+  }
+
   const handleSaveUserName = async (e) => {
     e.preventDefault()
     if (!editingUser || !editingName.trim()) return
+    if (editingUser.role === 'Owner' && editingRole !== 'Owner') {
+      const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(editingUser.id))
+      if (activeOwners.length === 0) {
+        flash('At least one active Owner account is required.', 'error')
+        return
+      }
+    }
     try {
-      await dataAdapter.saveUser({ id: editingUser.id, name: editingName.trim() }, role)
-      flash(`User name updated to "${editingName.trim()}".`)
+      await dataAdapter.saveUser({ id: editingUser.id, name: editingName.trim(), role: editingRole }, role)
+      flash(`User "${editingName.trim()}" updated successfully.`)
       setEditingUser(null)
       await refreshUsers()
       await refresh()
     } catch (err) {
-      flash(`Failed to update name: ${err.message}`, 'error')
+      flash(`Failed to update user: ${err.message}`, 'error')
     }
   }
 
@@ -6646,9 +7195,45 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     if (section === 'Fees') setEffectiveFromMonth(new Date().toISOString().slice(0, 7))
   }
 
+  const saveRef = useRef(save)
+  saveRef.current = save
+  const savedRef = useRef(saved)
+  savedRef.current = saved
+
+  useEffect(() => {
+    if (currentChanged) {
+      registerDirty('settings-page', {
+        label: `Settings: ${section}`,
+        page: 'Settings',
+        isDirty: () => sectionChanged(section),
+        count: () => 1,
+        save: async () => {
+          await saveRef.current()
+          return true
+        },
+        discard: () => {
+          setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, savedRef.current[key]])) }))
+          if (section === 'Fees') setEffectiveFromMonth(baselineEffectiveMonth)
+        },
+        focus: () => {
+          const first = document.querySelector('form input, form select, form textarea')
+          first?.focus()
+        },
+      })
+    } else {
+      unregisterDirty('settings-page')
+    }
+    return () => unregisterDirty('settings-page')
+  }, [currentChanged, section, baselineEffectiveMonth, registerDirty, unregisterDirty])
+
   const changeSection = (next) => {
-    if (currentChanged && !window.confirm('You have unsaved changes in this section. Leave without saving?')) return
-    if (currentChanged) setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, saved[key]])) }))
+    if (currentChanged) {
+      return confirmNavigation(() => {
+        setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, saved[key]])) }))
+        if (section === 'Fees') setEffectiveFromMonth(baselineEffectiveMonth)
+        setSection(next)
+      }, `Settings: ${section}`)
+    }
     setSection(next)
   }
 
@@ -7348,7 +7933,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           icon={Plus}
                           onClick={() => setShowAddUserModal(true)}
                         >
-                          Add Administrator
+                          Add User
                         </Button>
                       </div>
 
@@ -7406,9 +7991,10 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                       onClick={() => {
                                         setEditingUser(u)
                                         setEditingName(u.name || '')
+                                        setEditingRole(u.role || 'Admin')
                                       }}
                                     >
-                                      Edit Name
+                                      Edit
                                     </Button>
                                     <Button
                                       variant="ghost"
@@ -7420,15 +8006,20 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                     >
                                       Reset Password
                                     </Button>
-                                    {u.role !== 'Owner' && (
-                                      <Button
-                                        variant={u.active ? 'danger' : 'secondary'}
-                                        size="sm"
-                                        onClick={() => handleToggleUserActive(u)}
-                                      >
-                                        {u.active ? 'Deactivate' : 'Activate'}
-                                      </Button>
-                                    )}
+                                    <Button
+                                      variant={u.active ? 'secondary' : 'secondary'}
+                                      size="sm"
+                                      onClick={() => handleToggleUserActive(u)}
+                                    >
+                                      {u.active ? 'Deactivate' : 'Activate'}
+                                    </Button>
+                                    <Button
+                                      variant="danger"
+                                      size="sm"
+                                      onClick={() => handleRemoveUser(u)}
+                                    >
+                                      Remove
+                                    </Button>
                                   </div>
                                 </td>
                               </tr>
@@ -7439,21 +8030,30 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     </div>
                   )}
 
-                  {/* Add Administrator Modal */}
+                  {/* Add User Modal */}
                   {showAddUserModal && (
                     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setShowAddUserModal(false)}>
                       <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
                         <div className="flex items-center justify-between">
-                          <h3 className="text-lg font-bold text-slate-900">Add Administrator Account</h3>
+                          <h3 className="text-lg font-bold text-slate-900">Add User Account</h3>
                           <button className="icon-button" onClick={() => setShowAddUserModal(false)}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleAddUser} className="space-y-3">
                           <Input
-                            label="Administrator Name"
+                            label="Person Full Name"
                             value={newUserForm.name}
                             onChange={(e) => setNewUserForm((curr) => ({ ...curr, name: e.target.value }))}
                             placeholder="e.g. Farhan Ali"
                             required
+                          />
+                          <Select
+                            label="Role"
+                            value={newUserForm.role}
+                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, role: e.target.value }))}
+                            options={[
+                              { value: 'Admin', label: 'Admin (Daily school tasks)' },
+                              { value: 'Owner', label: 'Owner (Full system access)' },
+                            ]}
                           />
                           <Input
                             type="password"
@@ -7472,19 +8072,19 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           />
                           <div className="flex justify-end gap-2 pt-2">
                             <Button variant="secondary" onClick={() => setShowAddUserModal(false)}>Cancel</Button>
-                            <Button variant="primary" type="submit">Create Administrator</Button>
+                            <Button variant="primary" type="submit">Create User</Button>
                           </div>
                         </form>
                       </div>
                     </div>
                   )}
 
-                  {/* Edit Name Modal */}
+                  {/* Edit Name and Role Modal */}
                   {editingUser && (
                     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditingUser(null)}>
                       <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
                         <div className="flex items-center justify-between">
-                          <h3 className="text-base font-bold text-slate-900">Edit User Name</h3>
+                          <h3 className="text-base font-bold text-slate-900">Edit User</h3>
                           <button className="icon-button" onClick={() => setEditingUser(null)}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleSaveUserName} className="space-y-3">
@@ -7494,9 +8094,18 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             onChange={(e) => setEditingName(e.target.value)}
                             required
                           />
+                          <Select
+                            label="Role"
+                            value={editingRole}
+                            onChange={(e) => setEditingRole(e.target.value)}
+                            options={[
+                              { value: 'Admin', label: 'Admin' },
+                              { value: 'Owner', label: 'Owner' },
+                            ]}
+                          />
                           <div className="flex justify-end gap-2 pt-2">
                             <Button variant="secondary" onClick={() => setEditingUser(null)}>Cancel</Button>
-                            <Button variant="primary" type="submit">Save Name</Button>
+                            <Button variant="primary" type="submit">Save Changes</Button>
                           </div>
                         </form>
                       </div>

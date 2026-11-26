@@ -23,6 +23,7 @@ import {
   listLocalUsers,
   saveLocalUser,
   deactivateLocalUser,
+  removeLocalUser,
 } from '../lib/auth.js'
 import { getNamespacedKey } from '../lib/storage.js'
 
@@ -1277,6 +1278,10 @@ export class LocalAdapter {
 
   async deactivateUser(userId, actorRole = 'Owner') {
     return deactivateLocalUser(userId, actorRole)
+  }
+
+  async removeUser(userId, actorRole = 'Owner') {
+    return removeLocalUser(userId, actorRole)
   }
 
   async saveMarks(marks, user = 'Admin') {

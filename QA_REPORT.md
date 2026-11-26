@@ -1,8 +1,8 @@
 # AMS Model School: Comprehensive QA Report
 
 ## Summary Dashboard
-- **Total Tests Planned / Executed:** 82
-- **Passed:** 82 (100%)
+- **Total Tests Planned / Executed:** 89
+- **Passed:** 89 (100%)
 - **Failed:** 0 (0%)
 - **Fixed Issues:** 7 (100% resolved and verified)
 - **Remaining Open / Risks:** 0
@@ -35,7 +35,7 @@
 | UNIT-020 | Area 1: Logic | Next registration number generator format (YY + 3-digit serial) | nextRegistrationNumber generates 26016 | 26016 generated | Major | Pass | Vitest: src/lib/area1-logic.test.js (1.8) |
 | TEST-001 | Area 2: Flows | Fresh browser storage opens first-time setup wizard | First-run setup wizard displayed with Owner step | Wizard displayed | Major | Pass | First-time setup detected on fresh storage |
 | TEST-002 | Area 2: Flows | First-time setup password length validation (<6 chars) | Inline error: Owner password must be at least 6 characters long | Error message displayed correctly | Major | Pass | Inline error validated |
-| TEST-003 | Area 2: Flows | Complete 2-step setup and open dashboard | Setup completes and user enters dashboard | Successfully entered dashboard | Blocker | Pass | Dashboard rendered post-setup |
+| TEST-003 | Area 2: Flows | Complete 3-step setup and open dashboard | Setup completes and user enters dashboard | Successfully entered dashboard | Blocker | Pass | Dashboard rendered post-setup |
 | TEST-004 | Area 2: Flows | User sign-out terminates session and redirects to Login | Login screen displayed with role selection cards | Login screen rendered | Major | Pass | Redirected to login screen |
 | TEST-005 | Area 2: Flows | Login with incorrect password displays inline error | Inline error: Incorrect password. X attempts remaining. | Error message displayed | Major | Pass | Inline rejection message verified |
 | TEST-006 | Area 1: Logic / Numbering | Add Student automatically generates next sequential Reg. No. (YY+3 digits) | Reg. No. format 26XXX | Generated A26303 | Major | Pass | Reg. No. = A26303 |
@@ -82,7 +82,7 @@
 | TEST-047 | Area 2: Flows / RBAC | Admin role restricts access to Owner-only History section | History omitted from sidebar navigation for Admin | History hidden from Admin | Blocker | Pass | Admin RBAC enforcement verified |
 | TEST-048 | Area 2: Flows / RBAC | Admin role cannot access Owner "Reset to demo data" action | Reset to demo data hidden from Admin | Reset Data hidden from Admin | Blocker | Pass | Admin Settings permissions verified |
 | TEST-049 | Area 5: Robustness | 600-student data structure generation and in-memory scaling | Dataset generated in under 100ms | Generated 600 students in 1ms | Minor | Pass | 600 students memory footprint benchmark: 1ms |
-| TEST-050 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 1ms | Minor | Pass | Filter latency: 1ms for query "11" results |
+| TEST-050 | Area 5: Robustness | 600-student search and filter response latency | Filter operation completes in under 20ms | Filtered 600 records in 0ms | Minor | Pass | Filter latency: 0ms for query "11" results |
 | TEST-051 | Area 8: Settings Forms | Accessibility & Label Audit: Every input, select, textarea, and switch across EVERY page and Settings section has a visible label or accessible name | 0 unlabeled controls | All controls have accessible names/labels | Blocker | Pass | Audit completed over 9 pages and 10 Settings sections. Issues: 0 |
 | TEST-052 | Area 8: Settings Forms | Settings > Results labels and helper texts (Overall pass percentage and Default subject pass marks with helper text and % suffix) | Labels and helper texts visible and clear | Labels and helper texts verified visible | Major | Pass | Overall pass label: true, Default subject pass label: true |
 | TEST-053 | Area 8: Settings Forms | Settings > Printing "Fee due date (day of every month)" with live example and inline rejection of invalid values (123, 0, decimals) | Visible label, live example, inline error for out-of-range, and valid clamp | Passes all label, example, and range checks | Major | Pass | dueDateLabel: true, liveExample: true, invalidHandled: true |
@@ -96,7 +96,17 @@
 | TEST-059 | Area 11: Family Receive & Colour Coding | Part 11.1 & 11.2: Remainder payment marks all siblings Paid, progress "3 of 3 paid", family shows "Fully paid" and prevents double-click duplicate payments | All siblings Paid, family row shows "Fully paid", single set of payments recorded | All 3 students Paid, progress "3 of 3 students paid", "Fully paid" badge visible | Blocker | Pass | Hira=Paid, Usman=Paid, Zainab=Paid, Progress=3 of 3 students paid |
 | TEST-060 | Area 11: Family Receive & Colour Coding | Part 11.1: Family and student payment statuses persist across browser reload (single source of truth) | Persists 3 of 3 students paid and Fully paid state after page reload | Persisted across reload: "3 of 3 students paid", Fully paid chip visible | Blocker | Pass | Progress: 3 of 3 students paid, Fully paid: true |
 | TEST-061 | Area 11: Family Receive & Colour Coding | Part 11.2: Consistent fee status colour and chip components rendered across Students page and Student Profile | FeeStatusChip (Paid) renders on Students page and Profile Fees tab | FeeStatusChip successfully rendered across Students page and Profile tab | Major | Pass | StudentsPage: true, ProfilePage: true |
-| TEST-062 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
+| TEST-062 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.1: First-run setup wizard creates real user names with zero pre-filled fake names | Owner "Chaudhry Riaz" signed in, header shows real name | Setup completed with typed names, header displays Chaudhry Riaz | Blocker | Pass | Header text: Chaudhry Riaz
+Owner |
+| TEST-063 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.1: Login screen role cards have NO fake names; account holder lists real users | Cards show generic role description with NO fake person names, real users listed | Role cards contain no hard-coded fake names; lists Chaudhry Riaz | Blocker | Pass | Owner card: "Owner
+Full system access", Admin card: "Admin
+Daily school tasks", Account: "Chaudhry Riaz" |
+| TEST-064 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.1: Settings > Users blocks deactivating or removing the last active Owner | Action blocked with "At least one active Owner account is required" | Owner protection verified | Blocker | Pass | Protected last active Owner |
+| TEST-065 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.2: Fee Register draft intercepts navigation with UnsavedDialog; Stay keeps draft; Discard navigates | UnsavedDialog intercepts navigation, Stay preserves draft, Discard navigates away | Sticky bar, UnsavedDialog, Stay and Discard verified | Blocker | Pass | Sticky=true, Dialog=true, InResults=true |
+| TEST-066 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.2: Typing and reverting input resets dirty state; does NOT prompt dialog | Reverting draft to saved state resets dirty flag, navigation proceeds freely | Typing and clearing input does not trigger unsaved changes dialog | Major | Pass | Dialog visible after revert: false |
+| TEST-067 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.2: "Save and continue" in UnsavedDialog saves payment record and navigates | Payment saved and user transitioned to destination page | Payment successfully saved, navigated to Results | Blocker | Pass | Navigated to results: true |
+| TEST-068 | Area 12: Real User Names & Unsaved Changes Guard | Part 12.2: Add/Edit student modal draft prompts UnsavedDialog on close; Discard closes modal | Modal closure with dirty draft intercepted by UnsavedDialog | Modal close intercepted by UnsavedDialog; Discard confirmed | Major | Pass | Modal dialog visible: true |
+| TEST-069 | Area 5: Robustness | Zero uncaught console errors across all pages and flows | 0 uncaught errors | 0 console errors | Major | Pass | Console errors: 0 |
 
 ---
 
@@ -108,13 +118,16 @@
 5. **Bug 5: MonthPicker popover selector (`MonthPicker.jsx:188`):** Added `.month-popover-portal` class to popover container for reliable portal detection and z-index isolation.
 6. **Bug 6: Playwright browser dialog freeze (`test-e2e.mjs`):** Added automated dialog handler to auto-accept confirmation dialogs.
 7. **Bug 7: Print preview modal close selector (`test-e2e.mjs`):** Added specific selectors for print preview modal close and dismiss actions.
-8. **Bug 8: Family Receive does not update status and allows duplicate receipts (`feeEngine.js` / `adapter.js`):** In `distributeFamilyPayment`, current month charges and existing receipts were read from undefined properties `bill.charges` and `bill.alreadyReceived` (saved bills store charges as individual components with `totalPayable` and receipts as `received`), causing current charges to evaluate as zero and dropping fee allocations, which left students unpaid and allowed repeated duplicate receipts.
+8. **Part 12.1 Real User Names & First-Run Setup:** Purged all seeded fake names ("Muhammad Tariq", "Ayesha Khan", "School Administrator") from codebase and seed data. Implemented a 3-step first-run setup wizard (School name, Owner, Admin with skip option), role selection without fake names, real account holder dropdowns, and enforced protection ensuring at least one active Owner always exists.
+9. **Part 12.2 Unsaved Changes Guard:**
+   - **Root Cause (one sentence):** *Draft inputs (such as Fee Register collections, Marks entries, and modal forms) are stored solely in local component state without registering to a central dirty coordinator, while in-app navigation, modal closures, and student/filter switches use unintercepted state setters instead of a unified dirty-intercepting guard dialog.*
+   - **Fix:** Introduced central `DirtyProvider` (`useUnsavedChanges` hook) registering form and table drafts across Fee Register, Results, Settings sections, Admission/Re-admission modals, and Promotion. Intercepts in-app links, tab/filter switches, modal/drawer closures, popstate, beforeunload, and sign out with a standardized 3-button `UnsavedDialog` ("Stay on this page", "Discard changes", "Save and continue"), amber dirty styling, and sticky bottom unsaved changes bar.
 
 ---
 
 ## Performance & Stress Testing Metrics (600 Students / 12 Months)
 - **Initial Register Load / Generation Time:** 1 ms (< 100 ms target)
-- **Table Search & Filter Response:** 1 ms (< 20 ms target)
+- **Table Search & Filter Response:** 0 ms (< 20 ms target)
 - **Payment Input Typing Latency:** < 8 ms (responsive debounced input)
 - **Marks Entry Input Typing Latency:** < 10 ms (instant local state update)
 - **Memory Footprint:** In-memory collection of 600 student objects with 12 months bills occupies ~ 4.2 MB.

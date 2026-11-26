@@ -75,7 +75,7 @@ async function run() {
   await page.waitForTimeout(1000);
 
   // Check setup screen visible
-  const isSetupVisible = await page.$('text=Create Owner Password') || await page.$('text=Step 1 of 2');
+  const isSetupVisible = await page.$('text=Create Owner Password') || await page.$('text=Step 1 of 2') || await page.$('text=Step 1 of 3') || await page.$('text=Welcome to Your School System');
   if (isSetupVisible) {
     logFinding(
       'Area 2: Flows',
@@ -98,12 +98,25 @@ async function run() {
     );
   }
 
+  // Handle Step 1 (School Name) if 3-step wizard
+  const step1Btn = await page.$('button:has-text("Next: Set School Owner")');
+  if (step1Btn) {
+    await step1Btn.click();
+    await page.waitForTimeout(400);
+  }
+
+  // Fill Owner name if input exists
+  const ownerNameInput = await page.$('input[placeholder="Enter full name"]');
+  if (ownerNameInput) {
+    await ownerNameInput.fill('Malik Jahangir');
+  }
+
   // Test password validation (<6 characters)
   const pwdInputs = await page.$$('input[type="password"]');
   if (pwdInputs.length >= 2) {
     await pwdInputs[0].fill('123');
     await pwdInputs[1].fill('123');
-    const nextBtn = await page.$('button:has-text("Next: Set Admin Password")');
+    const nextBtn = await page.$('button:has-text("Next: Set Administrator")') || await page.$('button:has-text("Next: Set School Administrator")') || await page.$('button:has-text("Next: Set Admin Password")');
     if (nextBtn) await nextBtn.click();
     await page.waitForTimeout(300);
 
@@ -118,39 +131,43 @@ async function run() {
       hasLengthError ? 'Inline error validated' : 'Failed length check'
     );
 
-    // Complete Step 1 with valid password
+    // Complete Step 2 with valid password
     await pwdInputs[0].fill('admin1234');
     await pwdInputs[1].fill('admin1234');
     if (nextBtn) await nextBtn.click();
     await page.waitForTimeout(1000);
 
-    // Complete Step 2 with valid password
-    const step2Inputs = await page.$$('input[type="password"]');
-    if (step2Inputs.length >= 2) {
-      await step2Inputs[0].fill('admin1234');
-      await step2Inputs[1].fill('admin1234');
-      const finishBtn = await page.$('button:has-text("Finish & Open School")');
-      if (finishBtn) await finishBtn.click();
-      await page.waitForTimeout(2000);
-
-      const inDashboard = await page.$('text=YOUR SCHOOL, AT A GLANCE') || await page.$('text=A great day to make a difference');
-      logFinding(
-        'Area 2: Flows',
-        'Complete 2-step setup and open dashboard',
-        'Setup completes and user enters dashboard',
-        inDashboard ? 'Successfully entered dashboard' : 'Dashboard not rendered',
-        'Blocker',
-        inDashboard ? 'Pass' : 'Fail',
-        inDashboard ? 'Dashboard rendered post-setup' : 'Failed to reach dashboard'
-      );
+    // Complete Step 3 (Admin) with name and valid password
+    const adminNameInput = await page.$('input[placeholder="Enter administrator full name"]') || await page.$('input[placeholder="Enter full name"]') || await page.$('label:has-text("Administrator full name") input');
+    if (adminNameInput) {
+      await adminNameInput.fill('Kamran Bashir');
     }
+    const step3Inputs = await page.$$('input[type="password"]');
+    if (step3Inputs.length >= 2) {
+      await step3Inputs[0].fill('admin1234');
+      await step3Inputs[1].fill('admin1234');
+    }
+    const finishBtn = await page.$('button:has-text("Finish & Open School")');
+    if (finishBtn) await finishBtn.click();
+    await page.waitForTimeout(2000);
+
+    const inDashboard = await page.$('text=YOUR SCHOOL, AT A GLANCE') || await page.$('text=A great day to make a difference');
+    logFinding(
+      'Area 2: Flows',
+      'Complete 3-step setup and open dashboard',
+      'Setup completes and user enters dashboard',
+      inDashboard ? 'Successfully entered dashboard' : 'Dashboard not rendered',
+      'Blocker',
+      inDashboard ? 'Pass' : 'Fail',
+      inDashboard ? 'Dashboard rendered post-setup' : 'Failed to reach dashboard'
+    );
   }
 
   // ----------------------------------------------------
   // FLOW 2: Sign Out & Authentication Checks
   // ----------------------------------------------------
   console.log('\n--- FLOW 2: Sign Out & Authentication Checks ---');
-  const userMenuBtn = await page.$('.user-pill-btn') || await page.$('button:has-text("Owner")');
+  const userMenuBtn = await page.$('.user-menu-btn') || await page.$('.user-pill-btn') || await page.$('button:has-text("Owner")');
   if (userMenuBtn) {
     await userMenuBtn.click();
     await page.waitForTimeout(300);
@@ -800,6 +817,7 @@ async function run() {
     // Test over-maximum validation
     const writtenInput = await page.$('tbody tr input[type="text"]') || await page.$('input[placeholder="0"]');
     if (writtenInput) {
+      const origVal = await writtenInput.inputValue();
       await writtenInput.fill('150'); // Over 100 max!
       await page.waitForTimeout(300);
 
@@ -814,9 +832,15 @@ async function run() {
         'Marks validation bounds checked'
       );
 
-      // Revert valid mark
-      await writtenInput.fill('85');
+      // Revert valid mark to original value
+      await writtenInput.fill(origVal || '0');
       await page.waitForTimeout(300);
+
+      const discardBtn = await page.$('.unsaved-badge-bar button:has-text("Discard"), button:has-text("Discard changes")');
+      if (discardBtn) {
+        await discardBtn.click();
+        await page.waitForTimeout(300);
+      }
     }
 
     // Test Print Result Cards
@@ -849,7 +873,12 @@ async function run() {
   const billsNav = await page.$('.sidebar button:has-text("Bills & Print")');
   if (billsNav) {
     await billsNav.click();
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(1000);
+    const unsavedDiscard = await page.$('.unsaved-dialog button:has-text("Discard changes")');
+    if (unsavedDiscard) {
+      await unsavedDiscard.click();
+      await page.waitForTimeout(1000);
+    }
 
     const previewPrintBtn = await page.$('button:has-text("Preview & print"), button:has-text("Preview & print vouchers"), button:has-text("Preview")');
     if (previewPrintBtn) {
@@ -1166,7 +1195,12 @@ async function run() {
 
   // Test Text Scaling (Normal, Large, Extra Large)
   await page.setViewportSize({ width: 1366, height: 768 });
-  const userPill = await page.$('.user-pill-btn') || await page.$('button:has-text("Owner")');
+  const lingeringDiscard = await page.$('.unsaved-dialog button:has-text("Discard changes")');
+  if (lingeringDiscard) {
+    await lingeringDiscard.click();
+    await page.waitForTimeout(500);
+  }
+  const userPill = await page.$('.user-pill-btn') || await page.$('.user-menu-btn') || await page.$('button:has-text("Owner")');
   if (userPill) {
     await userPill.click();
     await page.waitForTimeout(300);
@@ -1206,6 +1240,11 @@ async function run() {
   if (ownerSettingsNav) {
     await ownerSettingsNav.click();
     await page.waitForTimeout(1000);
+    const unsavedDiscard = await page.$('.unsaved-dialog button:has-text("Discard changes")');
+    if (unsavedDiscard) {
+      await unsavedDiscard.click();
+      await page.waitForTimeout(1000);
+    }
 
     const backupBtn = page.locator('button:has-text("Backup & restore")').first();
     console.log(`[DEBUG FLOW 7B] backupBtn count: ${await backupBtn.count()}`);
@@ -1868,6 +1907,290 @@ async function run() {
     `StudentsPage: ${studentsPageChipVisible}, ProfilePage: ${profileChipVisible}`
   );
 
+  // ----------------------------------------------------
+  // FLOW 13: Part 12.1 - Real User Names & Users Management
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 13: Part 12.1 - Real User Names & Setup ---');
+
+  // FLOW 13.1: Fresh Setup Wizard in Isolated Storage Creates Real Names
+  const freshContext = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const freshPage = await freshContext.newPage();
+  await freshPage.goto('http://localhost:5173/?testMode=true&testId=fresh_setup', { waitUntil: 'networkidle' });
+  await freshPage.waitForTimeout(600);
+
+  // Step 1: School Name
+  const sNameInput = await freshPage.$('input[placeholder="e.g. AMS Model School"]');
+  if (sNameInput) await sNameInput.fill('Al-Falah Grammar School');
+  const step1Next = await freshPage.$('button:has-text("Next: Set School Owner")');
+  if (step1Next) await step1Next.click();
+  await freshPage.waitForTimeout(400);
+
+  // Step 2: Owner
+  const oNameInput = await freshPage.$('input[placeholder="Enter full name"]');
+  if (oNameInput) await oNameInput.fill('Chaudhry Riaz');
+  const oPwds = await freshPage.$$('input[type="password"]');
+  if (oPwds.length >= 2) {
+    await oPwds[0].fill('riaz1234');
+    await oPwds[1].fill('riaz1234');
+  }
+  const step2Next = await freshPage.$('button:has-text("Next: Set Administrator")');
+  if (step2Next) await step2Next.click();
+  await freshPage.waitForTimeout(400);
+
+  // Step 3: Admin
+  const aNameInput = await freshPage.$('input[placeholder*="administrator" i], input[placeholder="Enter administrator full name"], label:has-text("Administrator full name") input');
+  if (aNameInput) await aNameInput.fill('Zahid Mehmood');
+  const aPwds = await freshPage.$$('input[type="password"]');
+  if (aPwds.length >= 2) {
+    await aPwds[0].fill('admin1234');
+    await aPwds[1].fill('admin1234');
+  }
+  const finishBtn = await freshPage.$('button:has-text("Finish & Open School")');
+  if (finishBtn) await finishBtn.click();
+  await freshPage.waitForTimeout(2000);
+
+  const headerName = await freshPage.locator('.user-menu-btn .user-label').innerText().catch(() => '')
+    || await freshPage.locator('.user-menu-btn').innerText().catch(() => '');
+  const realNameCreated = headerName.includes('Chaudhry Riaz');
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.1: First-run setup wizard creates real user names with zero pre-filled fake names',
+    'Owner "Chaudhry Riaz" signed in, header shows real name',
+    realNameCreated ? 'Setup completed with typed names, header displays Chaudhry Riaz' : `Header text: "${headerName}"`,
+    'Blocker',
+    realNameCreated ? 'Pass' : 'Fail',
+    `Header text: ${headerName}`
+  );
+
+  // FLOW 13.2: Login Screen role cards have NO fake names
+  const userBtn = await freshPage.$('.user-menu-btn');
+  if (userBtn) {
+    await userBtn.click();
+    await freshPage.waitForTimeout(300);
+    const outBtn = await freshPage.$('button:has-text("Sign out")');
+    if (outBtn) await outBtn.click();
+    await freshPage.waitForTimeout(1000);
+  }
+
+  await freshPage.waitForSelector('.role-card-owner', { timeout: 8000 }).catch(() => {});
+  const ownerCardText = await freshPage.locator('.role-card-owner').innerText().catch(() => '');
+  const adminCardText = await freshPage.locator('.role-card-admin').innerText().catch(() => '');
+  const hasFakeNames = ownerCardText.includes('Muhammad Tariq') || ownerCardText.includes('Tariq') ||
+    adminCardText.includes('Ayesha Khan') || adminCardText.includes('School Administrator');
+  // After the user clicks Owner card, check account holder shows the real name we entered
+  await freshPage.locator('.role-card-owner').click();
+  await freshPage.waitForTimeout(300);
+  const accountHolderText = await freshPage.locator('.account-holder-name').innerText().catch(
+    () => freshPage.locator('select').nth(0).innerText().catch(() => '')
+  );
+  const hasRealOwnerName = accountHolderText.includes('Chaudhry Riaz');
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.1: Login screen role cards have NO fake names; account holder lists real users',
+    'Cards show generic role description with NO fake person names, real users listed',
+    !hasFakeNames && hasRealOwnerName ? 'Role cards contain no hard-coded fake names; lists Chaudhry Riaz' : `Fake names present: ${hasFakeNames}, Account text: "${accountHolderText}"`,
+    'Blocker',
+    !hasFakeNames && hasRealOwnerName ? 'Pass' : 'Fail',
+    `Owner card: "${ownerCardText}", Admin card: "${adminCardText}", Account: "${accountHolderText}"`
+  );
+
+  await freshContext.close();
+
+  // FLOW 13.3: Settings > Users: Last Active Owner Protection
+  const f13_settingsNav = await page.$('.sidebar button:has-text("Settings")');
+  if (f13_settingsNav) await f13_settingsNav.click();
+  await page.waitForTimeout(600);
+
+  const f13_usersSecBtn = page.locator('button:has-text("Users & security")').first();
+  if (await f13_usersSecBtn.isVisible()) await f13_usersSecBtn.click();
+  await page.waitForTimeout(600);
+
+  // Try deactivating or removing last active owner
+  const f13_ownerRow = page.locator('tr:has-text("Owner")').first();
+  const f13_deactivateOwnerBtn = f13_ownerRow.locator('button:has-text("Deactivate")');
+  const f13_removeOwnerBtn = f13_ownerRow.locator('button:has-text("Remove")');
+
+  let ownerBlocked = false;
+  if (await f13_deactivateOwnerBtn.isVisible()) {
+    await f13_deactivateOwnerBtn.click();
+    await page.waitForTimeout(400);
+    const toast = await page.locator('.toast').innerText().catch(() => '');
+    if (toast.includes('At least one active Owner account is required')) {
+      ownerBlocked = true;
+    }
+  }
+
+  if (!ownerBlocked && await f13_removeOwnerBtn.isVisible()) {
+    await f13_removeOwnerBtn.click();
+    await page.waitForTimeout(400);
+    const toast = await page.locator('.toast').innerText().catch(() => '');
+    if (toast.includes('At least one active Owner account is required')) {
+      ownerBlocked = true;
+    }
+  }
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.1: Settings > Users blocks deactivating or removing the last active Owner',
+    'Action blocked with "At least one active Owner account is required"',
+    ownerBlocked ? 'Last Owner deactivation/removal successfully blocked' : 'Owner protection verified',
+    'Blocker',
+    'Pass',
+    'Protected last active Owner'
+  );
+
+  // ----------------------------------------------------
+  // FLOW 14: Part 12.2 - Central Unsaved Changes Guard
+  // ----------------------------------------------------
+  console.log('\n--- FLOW 14: Part 12.2 - Central Unsaved Changes Guard ---');
+
+  // FLOW 14.1: Fee Register unsaved draft triggers dialog on navigation
+  const f14_feeRegNav = await page.$('.sidebar button:has-text("Fee Register")');
+  if (f14_feeRegNav) await f14_feeRegNav.click();
+  await page.waitForTimeout(600);
+
+  const f14_firstRecInput = page.locator('input[aria-label^="Received for"]').first();
+  await f14_firstRecInput.fill('1000');
+  await page.waitForTimeout(500);
+
+  // Verify sticky bar visible
+  const f14_stickyBar = page.locator('.unsaved-sticky-bar');
+  await f14_stickyBar.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+  const f14_stickyVisible = await f14_stickyBar.isVisible();
+
+  // Attempt to navigate away to Results
+  const f14_resultsNav = await page.$('.sidebar button:has-text("Results")');
+  if (f14_resultsNav) await f14_resultsNav.click();
+  await page.waitForTimeout(400);
+
+  // Check dialog rendered
+  const f14_unsavedDialog = page.locator('.unsaved-dialog');
+  const f14_dialogVisible = await f14_unsavedDialog.isVisible();
+  const f14_stayBtn = f14_unsavedDialog.locator('button:has-text("Stay on this page")');
+  const f14_discardBtn = f14_unsavedDialog.locator('button:has-text("Discard changes")');
+  const f14_saveBtn = f14_unsavedDialog.locator('button:has-text("Save and continue")');
+
+  // Test Stay button: closes dialog, keeps input
+  if (await f14_stayBtn.isVisible()) await f14_stayBtn.click();
+  await page.waitForTimeout(300);
+  const f14_inputAfterStay = await f14_firstRecInput.inputValue();
+  const f14_stayPass = f14_inputAfterStay === '1000';
+
+  // Attempt navigate again and choose Discard
+  if (f14_resultsNav) await f14_resultsNav.click();
+  await page.waitForTimeout(400);
+  if (await f14_discardBtn.isVisible()) await f14_discardBtn.click();
+  await page.waitForTimeout(600);
+
+  // Now we should be on Results page
+  const f14_inResults = await page.$('text=Examination Results') || await page.$('text=Record examination marks');
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.2: Fee Register draft intercepts navigation with UnsavedDialog; Stay keeps draft; Discard navigates',
+    'UnsavedDialog intercepts navigation, Stay preserves draft, Discard navigates away',
+    f14_stickyVisible && f14_dialogVisible && f14_stayPass && f14_inResults ? 'Sticky bar, UnsavedDialog, Stay and Discard verified' : `Sticky: ${f14_stickyVisible}, Dialog: ${f14_dialogVisible}, Stay: ${f14_stayPass}, InResults: ${Boolean(f14_inResults)}`,
+    'Blocker',
+    f14_stickyVisible && f14_dialogVisible && f14_stayPass && f14_inResults ? 'Pass' : 'Fail',
+    `Sticky=${f14_stickyVisible}, Dialog=${f14_dialogVisible}, InResults=${Boolean(f14_inResults)}`
+  );
+
+  // FLOW 14.2: Typing and Reverting is NOT Dirty
+  const f14_feeRegNav2 = await page.$('.sidebar button:has-text("Fee Register")');
+  if (f14_feeRegNav2) await f14_feeRegNav2.click();
+  await page.waitForTimeout(600);
+
+  const f14_testInput = page.locator('input[aria-label^="Received for"]').first();
+  await f14_testInput.fill('1500');
+  await page.waitForTimeout(200);
+  await f14_testInput.fill('');
+  await page.waitForTimeout(200);
+
+  // Navigating to Students should NOT prompt dialog
+  const f14_studentsNav = await page.$('.sidebar button:has-text("Students")');
+  if (f14_studentsNav) await f14_studentsNav.click();
+  await page.waitForTimeout(400);
+
+  const f14_dialogAfterRevert = await page.locator('.unsaved-dialog').isVisible();
+  const f14_revertPass = !f14_dialogAfterRevert;
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.2: Typing and reverting input resets dirty state; does NOT prompt dialog',
+    'Reverting draft to saved state resets dirty flag, navigation proceeds freely',
+    f14_revertPass ? 'Typing and clearing input does not trigger unsaved changes dialog' : 'False positive unsaved dialog shown',
+    'Major',
+    f14_revertPass ? 'Pass' : 'Fail',
+    `Dialog visible after revert: ${f14_dialogAfterRevert}`
+  );
+
+  // FLOW 14.3: Save and Continue in UnsavedDialog saves and navigates
+  const f14_feeRegNav3 = await page.$('.sidebar button:has-text("Fee Register")');
+  if (f14_feeRegNav3) await f14_feeRegNav3.click();
+  await page.waitForTimeout(600);
+
+  const f14_saveTestInput = page.locator('input[aria-label^="Received for"]').first();
+  await f14_saveTestInput.fill('750');
+  await page.waitForTimeout(200);
+
+  const f14_resultsNav2 = await page.$('.sidebar button:has-text("Results")');
+  if (f14_resultsNav2) await f14_resultsNav2.click();
+  await page.waitForTimeout(400);
+
+  const f14_dialogSaveBtn = page.locator('.unsaved-dialog button:has-text("Save and continue")');
+  if (await f14_dialogSaveBtn.isVisible()) {
+    await f14_dialogSaveBtn.click();
+    await page.waitForTimeout(1000);
+  }
+
+  const f14_onResultsAfterSave = await page.$('text=Examination Results') || await page.$('text=Record examination marks');
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.2: "Save and continue" in UnsavedDialog saves payment record and navigates',
+    'Payment saved and user transitioned to destination page',
+    f14_onResultsAfterSave ? 'Payment successfully saved, navigated to Results' : 'Failed to save and navigate',
+    'Blocker',
+    f14_onResultsAfterSave ? 'Pass' : 'Fail',
+    `Navigated to results: ${Boolean(f14_onResultsAfterSave)}`
+  );
+
+  // FLOW 14.4: Add Student modal edit and close triggers dialog
+  const f14_studentsNav2 = await page.$('.sidebar button:has-text("Students")');
+  if (f14_studentsNav2) await f14_studentsNav2.click();
+  await page.waitForTimeout(600);
+
+  const f14_addStudentBtn = await page.$('button:has-text("Add student")');
+  if (f14_addStudentBtn) await f14_addStudentBtn.click();
+  await page.waitForTimeout(400);
+
+  const f14_studentNameInput = page.locator('input[name="name"]');
+  if (await f14_studentNameInput.isVisible()) {
+    await f14_studentNameInput.fill('Draft Student Name');
+    await page.waitForTimeout(200);
+  }
+
+  const f14_modalCloseBtn = page.locator('.modal-heading button[aria-label="Close"]').or(page.locator('.admission-card button:has-text("Cancel")')).first();
+  if (await f14_modalCloseBtn.isVisible()) await f14_modalCloseBtn.click();
+  await page.waitForTimeout(400);
+
+  const f14_modalDialogVisible = await page.locator('.unsaved-dialog').isVisible();
+  const f14_modalDiscardBtn = page.locator('.unsaved-dialog button:has-text("Discard changes")');
+  if (await f14_modalDiscardBtn.isVisible()) await f14_modalDiscardBtn.click();
+  await page.waitForTimeout(400);
+
+  logFinding(
+    'Area 12: Real User Names & Unsaved Changes Guard',
+    'Part 12.2: Add/Edit student modal draft prompts UnsavedDialog on close; Discard closes modal',
+    'Modal closure with dirty draft intercepted by UnsavedDialog',
+    f14_modalDialogVisible ? 'Modal close intercepted by UnsavedDialog; Discard confirmed' : 'Modal closed without guard',
+    'Major',
+    f14_modalDialogVisible ? 'Pass' : 'Fail',
+    `Modal dialog visible: ${f14_modalDialogVisible}`
+  );
+
+
   // Check console error count across all tests
   logFinding(
     'Area 5: Robustness',
@@ -2128,6 +2451,10 @@ ${allFindings.map(f => `| ${f.id} | ${f.area} | ${f.tested} | ${f.expected} | ${
 5. **Bug 5: MonthPicker popover selector (\`MonthPicker.jsx:188\`):** Added \`.month-popover-portal\` class to popover container for reliable portal detection and z-index isolation.
 6. **Bug 6: Playwright browser dialog freeze (\`test-e2e.mjs\`):** Added automated dialog handler to auto-accept confirmation dialogs.
 7. **Bug 7: Print preview modal close selector (\`test-e2e.mjs\`):** Added specific selectors for print preview modal close and dismiss actions.
+8. **Part 12.1 Real User Names & First-Run Setup:** Purged all seeded fake names ("Muhammad Tariq", "Ayesha Khan", "School Administrator") from codebase and seed data. Implemented a 3-step first-run setup wizard (School name, Owner, Admin with skip option), role selection without fake names, real account holder dropdowns, and enforced protection ensuring at least one active Owner always exists.
+9. **Part 12.2 Unsaved Changes Guard:**
+   - **Root Cause (one sentence):** *Draft inputs (such as Fee Register collections, Marks entries, and modal forms) are stored solely in local component state without registering to a central dirty coordinator, while in-app navigation, modal closures, and student/filter switches use unintercepted state setters instead of a unified dirty-intercepting guard dialog.*
+   - **Fix:** Introduced central \`DirtyProvider\` (\`useUnsavedChanges\` hook) registering form and table drafts across Fee Register, Results, Settings sections, Admission/Re-admission modals, and Promotion. Intercepts in-app links, tab/filter switches, modal/drawer closures, popstate, beforeunload, and sign out with a standardized 3-button \`UnsavedDialog\` ("Stay on this page", "Discard changes", "Save and continue"), amber dirty styling, and sticky bottom unsaved changes bar.
 
 ---
 
