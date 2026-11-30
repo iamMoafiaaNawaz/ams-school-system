@@ -2054,6 +2054,45 @@ export class LocalAdapter {
     return this.getState()
   }
 
+  async importResults({ marks, term }) {
+    if (!this.memory) await this.initialize()
+    const otherTermMarks = (this.memory.marks || []).filter((m) => m.term !== term)
+    this.memory.marks = [...otherTermMarks, ...(marks || [])]
+
+    if (this.memory.settings && !this.memory.settings.subjectsByClass) {
+      this.memory.settings.subjectsByClass = createDefaultSubjectsByClass()
+    }
+    if (this.memory.settings?.subjectsByClass) {
+      for (const mark of marks || []) {
+        const student = this.memory.students.find((s) => s.regNo === mark.studentId || s.id === mark.studentId)
+        const cls = mark.className || student?.className
+        if (cls && this.memory.settings.subjectsByClass[cls]) {
+          const exists = this.memory.settings.subjectsByClass[cls].some((s) => s.subject.toLowerCase() === mark.subject.toLowerCase())
+          if (!exists) {
+            this.memory.settings.subjectsByClass[cls].push({
+              subject: mark.subject,
+              maxWritten: mark.maxWritten || 100,
+              maxOral: mark.maxOral || 0,
+              passMarks: Math.floor(((mark.maxWritten || 100) + (mark.maxOral || 0)) * 0.33),
+            })
+          }
+        }
+      }
+    }
+
+    this.recordHistory({ user: 'Owner', action: 'Imported Examination Results', record: `${marks?.length || 0} marks for ${term}`, oldValue: null, newValue: null })
+    await this.persist()
+    return this.getState()
+  }
+
+  async clearResultsTerm({ term }) {
+    if (!this.memory) await this.initialize()
+    this.memory.marks = (this.memory.marks || []).filter((m) => m.term !== term)
+    this.recordHistory({ user: 'Owner', action: 'Cleared Exam Marks', record: `Cleared marks for ${term}`, oldValue: null, newValue: null })
+    await this.persist()
+    return this.getState()
+  }
+
   async restoreBackup(data, user = 'Owner', role = 'Owner') {
     if (role !== 'Owner') throw new Error('Only the Owner can restore a school backup.')
     if (!data || !Array.isArray(data.students) || !data.settings) throw new Error('Choose a complete AMS backup file.')
@@ -2360,6 +2399,24 @@ export class SheetsAdapter extends LocalAdapter {
     return this.request('importData', { ...data, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
   }
 
+  async importResults({ marks, term }) {
+    if (!navigator.onLine) {
+      await super.importResults({ marks, term })
+      this.enqueue('importResults', { marks, term, user: 'Owner' })
+      return this.getState()
+    }
+    return this.request('importResults', { marks, term, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async clearResultsTerm({ term }) {
+    if (!navigator.onLine) {
+      await super.clearResultsTerm({ term })
+      this.enqueue('clearResultsTerm', { term, user: 'Owner' })
+      return this.getState()
+    }
+    return this.request('clearResultsTerm', { term, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
   async restoreBackup(data, user = 'Owner', role = 'Owner') {
     if (role !== 'Owner') throw new Error('Only the Owner can restore a school backup.')
     if (!navigator.onLine) {
@@ -2395,6 +2452,133 @@ export class SheetsAdapter extends LocalAdapter {
     }
     if (queue.length === 0) await this.getState()
   }
+}
+
+export function parseResultWorkbook(buffer, options = {}) {
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
+  const output = { marks: [], errors: [], meta: {} }
+  const sheetNames = workbook.SheetNames || []
+  const chosenSheetName = options.sheetName && workbook.Sheets[options.sheetName]
+    ? options.sheetName
+    : (sheetNames.find((n) => /result|gazette|marks|exam/i.test(n)) || sheetNames[0] || '')
+  const chosenSheet = chosenSheetName && workbook.Sheets[chosenSheetName]
+  if (!chosenSheet) {
+    output.errors.push({ row: 1, message: 'No result worksheet found in this file.' })
+    return output
+  }
+
+  const { headerRowIndex, headers, rows } = sheetToHeaderRows(chosenSheet)
+  const term = options.term || 'First Term'
+
+  const marks = []
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx]
+    const rowEntries = Object.entries(row).map(([k, v]) => [k.toLowerCase().replace(/[^a-z0-9]/g, ''), v, k])
+    
+    let regNo = ''
+    for (const [cleanK, v] of rowEntries) {
+      if (/reg|roll|id|admn|admno|serial|sno/.test(cleanK)) {
+        regNo = String(v ?? '').trim()
+        if (regNo) break
+      }
+    }
+    if (!regNo) {
+      regNo = String(Object.values(row)[0] ?? '').trim()
+    }
+    const name = rowEntries.find(([cleanK]) => /name|student/.test(cleanK))?.[1] || ''
+    if (!regNo && !name) continue
+
+    const subjectsMap = [
+      ['English', ['english', 'eng']],
+      ['Mathematics', ['math', 'mathematics', 'maths']],
+      ['Urdu', ['urdu']],
+      ['Islamic Studies', ['islamic', 'islamiyat', 'islam', 'deyat']],
+      ['Science', ['science', 'sci']],
+      ['Social Studies', ['social', 'pakstudy', 'pakstudies', 'history', 'geography', 'sst']],
+    ]
+
+    const processedSubjects = new Set()
+
+    for (const [subjName, aliases] of subjectsMap) {
+      const matchingEntries = rowEntries.filter(([cleanK]) => 
+        aliases.some((alias) => cleanK.includes(alias))
+      )
+      if (matchingEntries.length > 0) {
+        let written = 0
+        let oral = 0
+        let maxWritten = 100
+        let maxOral = 50
+
+        for (const [cleanK, v] of matchingEntries) {
+          const num = Number(v) || 0
+          if (/writ|theory|paper|marks/.test(cleanK) && !/oral|practical|viva|total|max|outof/i.test(cleanK)) {
+            written = num
+          } else if (/oral|practical|viva/.test(cleanK)) {
+            oral = num
+          } else if (!/total|grade|percent|status|max|outof/i.test(cleanK) && num > 0 && written === 0) {
+            written = num
+          }
+        }
+
+        if (written > 0 || oral > 0) {
+          marks.push({
+            id: `${regNo}-${term}-${subjName}`,
+            studentId: regNo,
+            term,
+            subject: subjName,
+            written,
+            oral,
+            maxWritten,
+            maxOral,
+          })
+          processedSubjects.add(subjName.toLowerCase())
+        }
+      }
+    }
+
+    // Also support any dynamically added subject columns (e.g. Computer, Drawing, Arabic)
+    const ignoreRegex = /^(reg|roll|id|adm|admn|serial|sno|name|student|father|class|total|obtained|max|percent|percentage|grade|pos|position|status|remark|passed)/i
+    const rawKeys = Object.keys(row)
+    for (const rawKey of rawKeys) {
+      const cleanK = rawKey.toLowerCase().replace(/[^a-z0-9]/g, '')
+      if (ignoreRegex.test(cleanK)) continue
+      if (subjectsMap.some(([_, aliases]) => aliases.some((a) => cleanK.includes(a)))) continue
+
+      // Check if it has Written or Oral in name
+      const oralMatch = /oral|practical|viva/i.test(rawKey)
+      const writtenMatch = /written|theory|paper/i.test(rawKey)
+      const subjectName = rawKey.replace(/\s*(?:-|\()?\s*(written|oral|theory|practical|viva|max|\d+).*$/i, '').trim()
+      if (!subjectName || processedSubjects.has(subjectName.toLowerCase())) continue
+
+      const numVal = Number(row[rawKey]) || 0
+      const existingMark = marks.find((m) => m.studentId === regNo && m.subject.toLowerCase() === subjectName.toLowerCase())
+      if (existingMark) {
+        if (oralMatch) existingMark.oral = numVal
+        else existingMark.written = numVal
+      } else if (numVal > 0) {
+        marks.push({
+          id: `${regNo}-${term}-${subjectName}`,
+          studentId: regNo,
+          term,
+          subject: subjectName,
+          written: oralMatch ? 0 : numVal,
+          oral: oralMatch ? numVal : 0,
+          maxWritten: 100,
+          maxOral: oralMatch ? 50 : 0,
+        })
+        processedSubjects.add(subjectName.toLowerCase())
+      }
+    }
+  }
+
+  output.marks = marks
+  output.meta = {
+    sheetName: chosenSheetName,
+    headerRowIndex,
+    headers,
+    sheetNames,
+  }
+  return output
 }
 
 export const dataAdapter = environment.VITE_DATA_MODE === 'sheets'

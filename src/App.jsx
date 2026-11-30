@@ -8,7 +8,7 @@ import {
   Info, Key, Lock, LogOut, Medal, Menu, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
-import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseWorkbook } from './data/adapter.js'
+import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseResultWorkbook, parseWorkbook } from './data/adapter.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -29,6 +29,7 @@ import {
   calculateDueDate,
   validateGradeBands,
 } from './lib/fees.js'
+import { downloadClassResultExcel } from './lib/resultExcel.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
 import {
@@ -158,6 +159,12 @@ function AppContent() {
   const [importMapping, setImportMapping] = useState({})
   const [importRows, setImportRows] = useState(null)
   const [importErrors, setImportErrors] = useState([])
+  const [importType, setImportType] = useState('fee')
+  const [importTerm, setImportTerm] = useState('First Term')
+  const [importResultBuffer, setImportResultBuffer] = useState(null)
+  const [importResultInspection, setImportResultInspection] = useState(null)
+  const [importResultSheet, setImportResultSheet] = useState('')
+  const [importResultRows, setImportResultRows] = useState(null)
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
@@ -584,16 +591,64 @@ function AppContent() {
     try {
       const buffer = await file.arrayBuffer()
       const inspection = inspectWorkbook(buffer)
-      const parsed = parseWorkbook(buffer)
-      setImportBuffer(buffer)
-      setImportInspection(inspection)
-      const chosenSheet = parsed.meta?.sheetName || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
-      setImportSheet(chosenSheet)
-      setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
-      setImportRows(parsed)
-      setImportErrors(parsed.errors)
+      if (importType === 'result') {
+        const parsed = parseResultWorkbook(buffer, { sheetName: inspection.sheetNames[0], term: importTerm })
+        setImportResultBuffer(buffer)
+        setImportResultInspection(inspection)
+        setImportResultSheet(parsed.meta?.sheetName || inspection.sheetNames[0] || '')
+        setImportResultRows(parsed)
+      } else {
+        const parsed = parseWorkbook(buffer)
+        setImportBuffer(buffer)
+        setImportInspection(inspection)
+        const chosenSheet = parsed.meta?.sheetName || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
+        setImportSheet(chosenSheet)
+        setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
+        setImportRows(parsed)
+        setImportErrors(parsed.errors)
+      }
     } catch (error) {
       flash(`Could not read this workbook: ${error.message}`, 'error')
+    }
+  }
+
+  const reparseResultImport = ({ sheetName, term } = {}) => {
+    if (!importResultBuffer) return
+    try {
+      const targetSheet = sheetName || importResultSheet || importResultInspection?.sheetNames?.[0] || ''
+      const targetTerm = term || importTerm
+      const parsed = parseResultWorkbook(importResultBuffer, { sheetName: targetSheet, term: targetTerm })
+      setImportResultSheet(targetSheet)
+      setImportTerm(targetTerm)
+      setImportResultRows(parsed)
+    } catch (error) {
+      flash(`Could not re-parse result sheet: ${error.message}`, 'error')
+    }
+  }
+
+  const importResultsWorkbook = async () => {
+    if (!importResultRows || !importResultRows.marks.length) return
+    try {
+      await dataAdapter.importResults({ marks: importResultRows.marks, term: importTerm })
+      await refresh()
+      setImportResultBuffer(null)
+      setImportResultInspection(null)
+      setImportResultSheet('')
+      setImportResultRows(null)
+      setPage('Results')
+      flash(`${importResultRows.marks.length} exam marks imported successfully for ${importTerm}.`)
+    } catch (error) {
+      flash(`Result import failed: ${error.message}`, 'error')
+    }
+  }
+
+  const clearResultsForTerm = async (term) => {
+    try {
+      await dataAdapter.clearResultsTerm({ term })
+      await refresh()
+      flash(`All exam marks for ${term} have been cleared.`)
+    } catch (error) {
+      flash(`Could not clear marks: ${error.message}`, 'error')
     }
   }
 
@@ -851,7 +906,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} onFile={handleExcelFile} onImport={importWorkbook} onFixFamilies={fixMissingFamilies} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={setImportType} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -5796,7 +5851,14 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pt-2 lg:pt-0">
+          <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-0">
+            <Button
+              variant="secondary"
+              icon={FileSpreadsheet}
+              onClick={() => downloadClassResultExcel({ state, className, term, session: selectedSession })}
+            >
+              Export Result Excel (.xlsx)
+            </Button>
             <Button
               variant="secondary"
               icon={Printer}
@@ -9113,9 +9175,38 @@ const IMPORT_MAPPING_FIELDS = [
   ['exemptionStatus', 'Fee Exemption / No Fee'],
 ]
 
-export function ImportPage({ imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse, onFile, onImport, onFixFamilies }) {
-  const sheetNames = inspection?.sheetNames || []
-  const activeSheet = selectedSheet || imported?.meta?.sheetName || sheetNames[0] || ''
+export function ImportPage({
+  state = null, classes = [],
+  importType, setImportType,
+  importTerm, setImportTerm,
+  imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse,
+  resultImported, resultInspection, selectedResultSheet, onReparseResult,
+  onFile, onImport, onImportResults, onClearResults, onFixFamilies
+}) {
+  const isResultMode = importType === 'result'
+  const sheetNames = isResultMode ? (resultInspection?.sheetNames || []) : (inspection?.sheetNames || [])
+  const activeSheet = isResultMode 
+    ? (selectedResultSheet || resultImported?.meta?.sheetName || sheetNames[0] || '')
+    : (selectedSheet || imported?.meta?.sheetName || sheetNames[0] || '')
+
+  const availableClasses = (classes || []).filter((c) => c !== 'All Classes')
+  const [templateClass, setTemplateClass] = useState(availableClasses[0] || 'Class 1')
+
+  const targetClassStudents = (state?.students || []).filter(
+    (s) => s.status !== 'Passed' && (templateClass === 'All Classes' || s.className === templateClass)
+  )
+  const defaultSubs = [
+    { subject: 'English', maxWritten: 100, maxOral: 50 },
+    { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
+    { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
+    { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
+    { subject: 'Science', maxWritten: 100, maxOral: 50 },
+    { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
+  ]
+  const targetClassSubjects = templateClass === 'All Classes'
+    ? defaultSubs
+    : (state?.settings?.subjectsByClass?.[templateClass] || defaultSubs)
+
   const headers = inspection?.sheetsMeta?.[activeSheet]?.headers || imported?.meta?.headers || []
   const currentMapping = Object.keys(mapping || {}).length ? mapping : (imported?.meta?.mapping || {})
   const hasFamilyErrors = (errors || []).some((error) => error.message === 'Family ID is missing.')
@@ -9125,19 +9216,198 @@ export function ImportPage({ imported, errors, inspection = null, selectedSheet 
       <div className="import-illustration"><div><Upload size={28} /></div></div>
       <div>
         <h2>Bring your Excel register along</h2>
-        <p>Choose any school Excel workbook (.xlsx, .xls, or .csv). We automatically detect sheets and columns so you can review and import real data without reformatting.</p>
+        <p>Choose what you want to import: Fee Register & Student records or Examination Results for a specific term.</p>
       </div>
+
+      {/* Import Type Selector */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-100 p-1.5 rounded-2xl">
+        <button
+          type="button"
+          onClick={() => setImportType('fee')}
+          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 ${
+            !isResultMode ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Users size={16} /> Fee Register & Students
+        </button>
+        <button
+          type="button"
+          onClick={() => setImportType('result')}
+          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 ${
+            isResultMode ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Award size={16} /> Examination Results
+        </button>
+      </div>
+
+      {isResultMode && (
+        <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
+          <label className="flex flex-col gap-1.5 text-xs font-bold text-blue-950">
+            Select Examination Term
+            <select
+              aria-label="Examination Term"
+              className="h-10 px-3 rounded-xl border border-blue-300 bg-white text-sm font-bold text-slate-900 shadow-sm"
+              value={importTerm}
+              onChange={(e) => {
+                setImportTerm(e.target.value)
+                if (resultImported) {
+                  onReparseResult?.({ term: e.target.value })
+                }
+              }}
+            >
+              <option value="First Term">First Term</option>
+              <option value="Mid Term">Mid Term</option>
+              <option value="Final Term">Final Term</option>
+            </select>
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-blue-900 font-medium">
+              Importing exam results will update student marks for <strong>{importTerm}</strong>. Existing results for this term will be replaced.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Are you sure you want to clear all exam marks for ${importTerm}?`)) {
+                  onClearResults?.(importTerm)
+                }
+              }}
+              className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-900 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} /> Clear {importTerm} Marks
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Class Result Excel Template Generator Card */}
+      {isResultMode && (
+        <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3.5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="text-emerald-600" size={20} />
+              <h3 className="text-sm font-bold text-slate-800">Download Class Marks Excel Template (.xlsx)</h3>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+              Genuine Excel Sheet (.xlsx)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <label className="flex flex-col gap-1 text-xs font-bold text-slate-700">
+              Select Class for Template
+              <select
+                aria-label="Select Class for Template"
+                className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 shadow-sm"
+                value={templateClass}
+                onChange={(e) => setTemplateClass(e.target.value)}
+              >
+                <option value="All Classes">All Classes</option>
+                {availableClasses.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => downloadClassResultExcel({ state, className: templateClass, term: importTerm })}
+              className="h-10 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm"
+            >
+              <Download size={16} /> Download {templateClass} Result Sheet (.xlsx)
+            </button>
+          </div>
+
+          {/* Clear message / Class stats box */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold text-slate-800">
+              <span>Class: <span className="text-blue-700">{templateClass}</span></span>
+              <span>Total Students: <span className="text-blue-700">{targetClassStudents.length} enrolled students</span></span>
+              <span>Total Subjects: <span className="text-blue-700">{targetClassSubjects.length} subjects</span></span>
+            </div>
+            <p className="text-[11px] text-slate-600 font-medium">
+              <strong>Configured Subjects ({targetClassSubjects.length}):</strong> {targetClassSubjects.map(s => `${s.subject} (${s.maxWritten}W${s.maxOral ? `+${s.maxOral}O` : ''})`).join(', ')}
+            </p>
+            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-[11px] font-medium leading-relaxed">
+              💡 <strong>Zaroori Hidayat:</strong> Is Excel file mein sirf har student ke Written aur Oral marks enter karein. Aap mazeed naye subjects ke columns bhi add kar sakti hain. <strong>Total Marks, Percentage (%), Grade aur Class Position</strong> system upload hone ke baad khud bakhud calculate karega!
+            </div>
+          </div>
+        </div>
+      )}
 
       <label className="upload-zone">
         <Upload size={20} />
         <span>
-          <strong>Choose an Excel workbook</strong>
+          <strong>Choose an Excel workbook ({isResultMode ? 'Result Gazette' : 'Fee Register'})</strong>
           <small>.xlsx, .xls, or .csv format · Works with standard or custom school sheets</small>
         </span>
         <input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} />
       </label>
 
-      {imported && (
+      {/* Result Mode Preview */}
+      {isResultMode && resultImported && (
+        <div className="import-preview space-y-4">
+          <div className="preview-toolbar">
+            <strong>Preview: {resultImported.marks.length} exam marks found for {importTerm}</strong>
+            <span className="success-indicator">Ready to import</span>
+          </div>
+
+          {resultInspection && sheetNames.length > 0 && (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
+                Worksheet to import
+                <select
+                  aria-label="Result Worksheet to import"
+                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
+                  value={activeSheet}
+                  onChange={(e) => onReparseResult?.({ sheetName: e.target.value, term: importTerm })}
+                >
+                  {sheetNames.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Reg. No.</th>
+                  <th>Subject</th>
+                  <th>Written</th>
+                  <th>Oral</th>
+                  <th>Term</th>
+                </tr>
+              </thead>
+              <tbody>
+                {resultImported.marks.slice(0, 15).map((m, idx) => (
+                  <tr key={idx}>
+                    <td>{m.studentId}</td>
+                    <td><strong>{m.subject}</strong></td>
+                    <td>{m.written} / {m.maxWritten}</td>
+                    <td>{m.oral} / {m.maxOral}</td>
+                    <td><span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-900">{m.term}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <button
+            type="button"
+            className="primary-button import-submit"
+            disabled={!resultImported.marks.length}
+            onClick={onImportResults}
+          >
+            <CheckCircle2 size={17} />Import {resultImported.marks.length} exam marks for {importTerm}
+          </button>
+        </div>
+      )}
+
+      {/* Fee / Student Mode Preview */}
+      {!isResultMode && imported && (
         <div className="import-preview space-y-4">
           <div className="preview-toolbar">
             <strong>Preview: {imported.students.length} students found</strong>
@@ -9261,9 +9531,18 @@ export function ImportPage({ imported, errors, inspection = null, selectedSheet 
         </div>
       )}
 
-      <a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>
-        Try the sample workbook first <ChevronRight size={14} />
-      </a>
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+        <a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>
+          Download fee register template <ChevronRight size={14} />
+        </a>
+        <button
+          type="button"
+          onClick={() => downloadClassResultExcel({ state, className: 'All Classes', term: importTerm })}
+          className="sample-link text-blue-700 font-bold flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
+        >
+          Download general exam result template (.xlsx) <ChevronRight size={14} />
+        </button>
+      </div>
     </section>
   )
 }
