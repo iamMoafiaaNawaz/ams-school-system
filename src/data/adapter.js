@@ -4,6 +4,9 @@ import {
   calculateStudentBill,
   calculateStudentMonthlyBill,
   deriveStudentAccount,
+  resolveStudentMonthAccount,
+  nextMonthName,
+  previousMonthName,
   createDefaultSubjectsByClass,
   DEFAULT_CLASS_ORDER,
   DEFAULT_FEE_RATES,
@@ -40,6 +43,7 @@ export const initialState = () => ({
   bills: [],
   marks: [],
   payments: [],
+  advanceCredits: [],
   history: [],
   subjects: [],
   settings: structuredClone(DEFAULT_SETTINGS),
@@ -147,6 +151,7 @@ export function migrateAndValidateState(raw) {
 
   state.bills = Array.isArray(state.bills) ? state.bills : []
   state.payments = Array.isArray(state.payments) ? state.payments : []
+  state.advanceCredits = Array.isArray(state.advanceCredits) ? state.advanceCredits : []
   state.history = Array.isArray(state.history) ? state.history : []
   state.families = Array.isArray(state.families) ? state.families : []
 
@@ -191,18 +196,149 @@ function normalizeStudent(row, index) {
   }
 }
 
-export function parseWorkbook(buffer) {
+const HEADER_FIELD_ALIASES = {
+  name: ['studentname', 'student name', 'name', 'pupilname', 'fullname', 'childname', 'student'],
+  fatherName: ['fathersname', 'fathername', "father's name", 'father name', 'father', 'guardianname', 'guardian', 'fname', 'parentname'],
+  regNo: ['regno', 'reg. no.', 'reg no', 'registrationno', 'registrationnumber', 'admissionno', 'admno', 'studentid', 'grno', 'id'],
+  className: ['class', 'classname', 'class name', 'grade', 'standard', 'section', 'admclass'],
+  sex: ['sex', 'gender', 'mf'],
+  familyId: ['familyid', 'family id', 'family_id', 'familyno', 'familycode', 'householdid'],
+  rollNo: ['rollno', 'roll no', 'rollnumber', 'roll', 'srno', 'serial'],
+  status: ['status', 'enrolment', 'enrollment', 'state'],
+  exemptionStatus: ['exemptionstatus', 'exemption', 'feecategory', 'category', 'concessiontype', 'waiver'],
+  discountPercent: ['discount', 'discountpercent', 'discount%', 'concession', 'concession%'],
+  admissionDate: ['admissiondate', 'admdate', 'doa', 'dateofadmission', 'joined'],
+  monthlyFee: ['classfee', 'tuition', 'tuitionfee', 'monthlyfee', 'fee', 'basefee'],
+  paperFund: ['paperfund', 'paper fund'],
+  other: ['other', 'othercharges', 'misc'],
+  totalPayable: ['finalfee', 'totalpayable', 'totaldue', 'netfee', 'payable', 'total', 'bill'],
+  arrears: ['arrears', 'previousbalance', 'prevdues', 'balancebf'],
+  received: ['received', 'paid', 'amountreceived', 'paidamount', 'deposited'],
+  paymentDate: ['paymentdate', 'paiddate', 'receiptdate', 'date'],
+}
+
+const cleanHeaderKey = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+
+function detectHeaderRowIndex(matrix = []) {
+  const limit = Math.min(matrix.length, 15)
+  let bestRow = 0
+  let bestScore = -1
+  const keywordSet = new Set(Object.values(HEADER_FIELD_ALIASES).flat().map(cleanHeaderKey))
+
+  for (let r = 0; r < limit; r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : []
+    const nonEmpty = row.map((cell) => String(cell ?? '').trim()).filter(Boolean)
+    if (nonEmpty.length < 2) continue
+    let keywordMatches = 0
+    for (const cell of nonEmpty) {
+      const cleaned = cleanHeaderKey(cell)
+      if (keywordSet.has(cleaned)) keywordMatches += 3
+      else if (/(name|reg|class|father|family|roll|fee|paid|arrears|gender|sex)/.test(cleaned)) keywordMatches += 1
+    }
+    const score = keywordMatches * 10 + nonEmpty.length
+    if (score > bestScore) {
+      bestScore = score
+      bestRow = r
+    }
+  }
+  return bestRow
+}
+
+function sheetToHeaderRows(sheet, explicitHeaderRow) {
+  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false })
+  if (!matrix.length) return { headerRowIndex: 0, headers: [], rows: [] }
+  const headerRowIndex = explicitHeaderRow !== undefined ? Number(explicitHeaderRow) : detectHeaderRowIndex(matrix)
+  const rawHeaderRow = Array.isArray(matrix[headerRowIndex]) ? matrix[headerRowIndex] : []
+  const seen = new Map()
+  const headers = rawHeaderRow.map((cell, idx) => {
+    const base = String(cell ?? '').trim() || `Column ${idx + 1}`
+    const count = (seen.get(base) || 0) + 1
+    seen.set(base, count)
+    return count === 1 ? base : `${base} (${count})`
+  })
+  const rows = []
+  for (let r = headerRowIndex + 1; r < matrix.length; r++) {
+    const rawRow = Array.isArray(matrix[r]) ? matrix[r] : []
+    const hasAnyValue = rawRow.some((cell) => String(cell ?? '').trim() !== '')
+    if (!hasAnyValue) continue
+    const obj = {}
+    headers.forEach((h, idx) => {
+      obj[h] = rawRow[idx] ?? ''
+    })
+    rows.push(obj)
+  }
+  return { headerRowIndex, headers, rows }
+}
+
+function suggestMappingFromHeaders(headers = []) {
+  const mapping = {}
+  const cleanedHeaders = headers.map((h) => ({ raw: h, clean: cleanHeaderKey(h) }))
+  for (const [field, aliases] of Object.entries(HEADER_FIELD_ALIASES)) {
+    const cleanedAliases = aliases.map(cleanHeaderKey)
+    const exact = cleanedHeaders.find((h) => cleanedAliases.includes(h.clean))
+    if (exact) {
+      mapping[field] = exact.raw
+      continue
+    }
+    const partial = cleanedHeaders.find((h) =>
+      cleanedAliases.some((a) => a.length >= 4 && h.clean.includes(a))
+    )
+    if (partial) {
+      mapping[field] = partial.raw
+    }
+  }
+  return mapping
+}
+
+export function inspectWorkbook(buffer) {
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
+  const sheetNames = workbook.SheetNames || []
+  const isStandardTemplate = sheetNames.some((name) => /fee entry/i.test(name))
+  const sheetsMeta = {}
+  const suggestedMappingBySheet = {}
+
+  for (const name of sheetNames) {
+    const { headerRowIndex, headers, rows } = sheetToHeaderRows(workbook.Sheets[name])
+    const mapping = suggestMappingFromHeaders(headers)
+    sheetsMeta[name] = {
+      name,
+      headerRowIndex,
+      headers,
+      rowCount: rows.length,
+      sampleRows: rows.slice(0, 5),
+      score: (mapping.name ? 4 : 0) + (mapping.regNo ? 3 : 0) + (mapping.className ? 3 : 0) + (mapping.fatherName ? 2 : 0) + (rows.length > 0 ? 1 : 0),
+    }
+    suggestedMappingBySheet[name] = mapping
+  }
+
+  const feeEntrySheet = sheetNames.find((n) => /fee entry/i.test(n))
+  const sortedByScore = [...sheetNames].sort((a, b) => (sheetsMeta[b]?.score || 0) - (sheetsMeta[a]?.score || 0))
+  const suggestedStudentSheet = feeEntrySheet || sortedByScore[0] || ''
+  const suggestedResultSheet = sheetNames.find((n) => /result|gazette|marks/i.test(n)) || ''
+
+  return {
+    sheetNames,
+    sheetsMeta,
+    isStandardTemplate,
+    suggestedStudentSheet,
+    suggestedResultSheet,
+    suggestedMappingBySheet,
+  }
+}
+
+export function parseWorkbook(buffer, options = {}) {
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
   const output = { students: [], bills: [], marks: [], settings: structuredClone(DEFAULT_SETTINGS), errors: [] }
+  const useCustomOptions = Boolean(options && (options.sheetName || options.mapping || options.headerRowIndex !== undefined))
   const feeSheetName = workbook.SheetNames.find((name) => /fee entry/i.test(name))
   const feeSheet = feeSheetName && workbook.Sheets[feeSheetName]
-  if (feeSheet) {
+
+  if (feeSheet && !useCustomOptions) {
     const rows = XLSX.utils.sheet_to_json(feeSheet, { defval: '', raw: false })
     output.students = rows
       .filter((row) => row.Name || row['Reg. No.'])
       .map(normalizeStudent)
 
-    // Fill sensible defaults for seed records lacking roll numbers or admission dates
     const classCounters = {}
     output.students.forEach((student) => {
       const cls = student.className || 'General'
@@ -229,7 +365,161 @@ export function parseWorkbook(buffer) {
     })
     for (const regNo of duplicateIds) output.errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
   } else {
-    output.errors.push({ row: 1, message: 'No “Fee Entry” sheet was found. Check that this is the school workbook.' })
+    const inspection = inspectWorkbook(buffer)
+    const chosenSheetName = options.sheetName && workbook.Sheets[options.sheetName]
+      ? options.sheetName
+      : inspection.suggestedStudentSheet
+    const chosenSheet = chosenSheetName && workbook.Sheets[chosenSheetName]
+
+    if (!chosenSheet) {
+      output.errors.push({ row: 1, message: 'No worksheet with student records was found in this file.' })
+      return output
+    }
+
+    const { headerRowIndex, headers, rows } = sheetToHeaderRows(chosenSheet, options.headerRowIndex)
+    const mapping = {
+      ...(inspection.suggestedMappingBySheet[chosenSheetName] || {}),
+      ...(options.mapping || {}),
+    }
+
+    const yearPrefix = String(new Date().getFullYear()).slice(-2)
+    let autoRegSerial = 1
+    let autoGeneratedRegNos = false
+    const classCounters = {}
+
+    const rawMappedRows = []
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx]
+      const getVal = (field) => {
+        const col = mapping[field]
+        return col ? String(row[col] ?? '').trim() : ''
+      }
+      const name = getVal('name')
+      const rawRegNo = getVal('regNo')
+      if (!name && !rawRegNo) continue
+      // Skip summary/total rows commonly placed at bottom of school Excel sheets
+      if (/^(total|grand total|summary)$/i.test(name)) continue
+
+      let regNo = rawRegNo
+      if (!regNo) {
+        regNo = `${yearPrefix}${String(autoRegSerial++).padStart(3, '0')}`
+        autoGeneratedRegNos = true
+      }
+      const rawSex = getVal('sex').toLowerCase()
+      const sex = rawSex.startsWith('f') || rawSex === 'girl' ? 'Female' : 'Male'
+      const className = getVal('className') || 'General'
+      classCounters[className] = (classCounters[className] || 0) + 1
+      const rawStatus = getVal('status')
+      const rawExemption = getVal('exemptionStatus')
+      const status = /left|passed/i.test(rawStatus) ? rawStatus : 'Active'
+      const exemptionStatus = rawExemption || (/no fee|orphan|staff child/i.test(rawStatus) ? rawStatus : '')
+      const fatherName = getVal('fatherName')
+      const familyId = getVal('familyId')
+
+      const studentObj = {
+        id: regNo,
+        regNo,
+        name: name || `Student ${regNo}`,
+        sex,
+        fatherName,
+        familyId,
+        className,
+        rollNo: getVal('rollNo') || String(classCounters[className]),
+        status,
+        exemptionStatus,
+        discountPercent: numeric(getVal('discountPercent')),
+        admissionDate: getVal('admissionDate') || `${new Date().getFullYear()}-04-01`,
+        paperFund: numeric(getVal('paperFund')),
+        other: numeric(getVal('other')),
+        photoLink: '',
+      }
+      output.students.push(studentObj)
+      rawMappedRows.push({
+        student: studentObj,
+        monthlyFee: numeric(getVal('monthlyFee')),
+        totalPayable: numeric(getVal('totalPayable')),
+        arrears: numeric(getVal('arrears')),
+        received: numeric(getVal('received')),
+        paymentDate: getVal('paymentDate'),
+      })
+    }
+
+    // Extract class fee rates if monthlyFee column exists
+    const ratesByClass = new Map()
+    for (const item of rawMappedRows) {
+      if (item.monthlyFee > 0 && item.student.className) {
+        if (!ratesByClass.has(item.student.className)) ratesByClass.set(item.student.className, item.monthlyFee)
+      }
+    }
+    for (const [cls, rate] of ratesByClass.entries()) {
+      output.settings.feeRates[cls] = rate
+    }
+
+    const regIds = new Set()
+    const duplicateIds = new Set()
+    output.students.forEach((student) => {
+      if (regIds.has(student.regNo)) duplicateIds.add(student.regNo)
+      regIds.add(student.regNo)
+    })
+    output.students.forEach((student, index) => {
+      if (!student.name || !student.regNo) output.errors.push({ row: headerRowIndex + index + 2, message: 'Student name and Reg. No. are required.' })
+      if (!student.familyId) output.errors.push({ row: headerRowIndex + index + 2, message: 'Family ID is missing.' })
+    })
+    for (const regNo of duplicateIds) output.errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
+
+    const defaultDate = new Date()
+    const defaultMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(defaultDate)
+    const defaultMonthKey = defaultMonth.replace(/\s+/g, '-')
+
+    output.payments = []
+    output.bills = rawMappedRows.map(({ student, monthlyFee, totalPayable, arrears, received, paymentDate }) => {
+      const noFee = isNoFeeStudent(student, output.settings)
+      const tuition = noFee ? 0 : (monthlyFee || output.settings.feeRates?.[student.className] || 0)
+      const discountAmt = noFee ? 0 : Math.round(tuition * numeric(student.discountPercent) / 100)
+      const payable = noFee ? 0 : (totalPayable || Math.max(0, tuition - discountAmt + numeric(student.paperFund) + numeric(student.other) + arrears))
+      const cappedReceived = noFee ? 0 : Math.min(payable, Math.max(0, received))
+      if (cappedReceived > 0) {
+        output.payments.push({
+          id: `${student.id}-${defaultMonthKey}-imported-payment`,
+          studentId: student.id,
+          regNo: student.regNo,
+          familyId: student.familyId,
+          month: defaultMonth,
+          amount: cappedReceived,
+          date: paymentDate || defaultDate.toISOString().slice(0, 10),
+        })
+      }
+      const remaining = Math.max(0, payable - cappedReceived)
+      return {
+        id: `${student.id}-${defaultMonthKey}`,
+        studentId: student.id,
+        regNo: student.regNo,
+        month: defaultMonth,
+        tuition,
+        siblingDiscount: discountAmt,
+        paperFund: numeric(student.paperFund),
+        examFee: 0,
+        other: numeric(student.other),
+        arrears,
+        totalPayable: payable,
+        received: cappedReceived,
+        remaining,
+        paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || cappedReceived > 0) ? 'Paid' : cappedReceived > 0 ? 'Partial' : 'Unpaid',
+        noFee,
+        paymentDate: paymentDate || '',
+      }
+    })
+
+    output.meta = {
+      sheetName: chosenSheetName,
+      headerRowIndex,
+      headers,
+      mapping,
+      autoGeneratedRegNos,
+      sheetNames: inspection.sheetNames,
+      isStandardTemplate: inspection.isStandardTemplate,
+    }
+    return output
   }
 
   const ratesSheet = workbook.Sheets[workbook.SheetNames.find((name) => /fee structure/i.test(name))]
@@ -284,21 +574,6 @@ export function parseWorkbook(buffer) {
   const defaultMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(defaultDate)
   const defaultMonthKey = defaultMonth.replace(/\s+/g, '-')
 
-  output.payments = output.students.flatMap((student) => {
-    const payment = registerByRegNo.get(student.regNo)
-    if (!payment?.received) return []
-    const date = /^\d{1,2}\s+[a-z]{3,}/i.test(String(payment.date))
-      ? new Date(`${payment.date} ${defaultYear}`).toISOString().slice(0, 10)
-      : payment.date
-    return [{
-      id: `${student.id}-${defaultMonthKey}-imported-payment`,
-      studentId: student.id,
-      familyId: student.familyId,
-      month: defaultMonth,
-      amount: payment.received,
-      date,
-    }]
-  })
   const resultName = workbook.SheetNames.find((name) => /result gazette/i.test(name))
   const resultRows = resultName ? XLSX.utils.sheet_to_json(workbook.Sheets[resultName], { defval: '', raw: false }) : []
   output.marks = resultRows.flatMap((row) => {
@@ -344,11 +619,12 @@ export function parseWorkbook(buffer) {
     const tuition = numeric(row.classfee || output.settings.feeRates[student.className] || 0)
     const siblingDiscount = siblingDiscountApplied ? Math.round(tuition * 0.5) : Math.round(tuition * numeric(row.discount) / 100)
     const feeTotal = numeric(row.finalfee)
-    const totalPayable = previous.total || feeTotal
-    const received = Math.min(totalPayable, previous.received || 0)
+    const totalPayable = noFee ? 0 : (previous.total || feeTotal)
+    const received = noFee ? 0 : Math.min(totalPayable, previous.received || 0)
     return {
       id: `${student.id}-${defaultMonthKey}`,
       studentId: student.id,
+      regNo: student.regNo,
       month: defaultMonth,
       tuition,
       siblingDiscount,
@@ -360,7 +636,7 @@ export function parseWorkbook(buffer) {
       totalPayable,
       received,
       remaining: Math.max(0, totalPayable - received),
-      paymentStatus: noFee ? 'No Fee' : received === totalPayable ? 'Paid' : received ? 'Partial' : 'Unpaid',
+      paymentStatus: noFee ? 'No Fee' : received === totalPayable && (totalPayable > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
       noFee,
       importedMarksTotal: result?.total || 0,
       importedMarksPercentage: result?.percentage || 0,
@@ -368,6 +644,26 @@ export function parseWorkbook(buffer) {
       importedMarksPosition: result?.classposition || 0,
       paymentDate: previous.date || '',
     }
+  })
+
+  const billByStudentId = new Map(output.bills.map((b) => [String(b.studentId), b]))
+  output.payments = output.students.flatMap((student) => {
+    const payment = registerByRegNo.get(student.regNo)
+    const bill = billByStudentId.get(String(student.id))
+    const cappedAmount = bill ? Math.min(Number(bill.totalPayable || 0), Number(payment?.received || 0)) : Number(payment?.received || 0)
+    if (!cappedAmount || cappedAmount <= 0) return []
+    const date = /^\d{1,2}\s+[a-z]{3,}/i.test(String(payment.date))
+      ? new Date(`${payment.date} ${defaultYear}`).toISOString().slice(0, 10)
+      : payment.date
+    return [{
+      id: `${student.id}-${defaultMonthKey}-imported-payment`,
+      studentId: student.id,
+      regNo: student.regNo,
+      familyId: student.familyId,
+      month: defaultMonth,
+      amount: cappedAmount,
+      date,
+    }]
   })
   return output
 }
@@ -382,19 +678,18 @@ export function assignMissingFamilyIds(data) {
   const students = data.students.map((student) => {
     if (student.familyId) return student
     const father = String(student.fatherName || '').trim().toLowerCase()
-    if (!father) return student
-    let familyId = knownFamilies.get(father)
-    if (!familyId) {
-      nextNumber += 1
-      familyId = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
-      knownFamilies.set(father, familyId)
+    if (father && knownFamilies.has(father)) {
+      return { ...student, familyId: knownFamilies.get(father) }
     }
+    nextNumber += 1
+    const familyId = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
+    if (father) knownFamilies.set(father, familyId)
     return { ...student, familyId }
   })
   return {
     ...data,
     students,
-    errors: data.errors.filter((error) => error.message !== 'Family ID is missing.'),
+    errors: (data.errors || []).filter((error) => error.message !== 'Family ID is missing.'),
   }
 }
 
@@ -522,6 +817,41 @@ export class LocalAdapter {
     const index = rows.findIndex((item) => String(item.id || item.regNo || item.studentId || item.ledgerId) === id)
     const oldValue = index < 0 ? null : rows[index]
     const next = { ...record, id, updatedAt: new Date().toISOString() }
+
+    if (collection === 'payments' && next.studentId && next.month) {
+      const amountNum = Number(next.amount || 0)
+      if (!Number.isFinite(amountNum) || amountNum < 0) {
+        throw new Error('Payment amount must be zero or more.')
+      }
+      const student = this.memory.students.find((s) => String(s.id) === String(next.studentId) || String(s.regNo) === String(next.studentId))
+      const bill = this.memory.bills.find((b) =>
+        (String(b.studentId) === String(next.studentId) || String(b.regNo || '') === String(next.studentId)) && b.month === next.month
+      )
+      if (student && isNoFeeStudent(student, this.memory.settings)) {
+        throw new Error(`Cannot receive payments for No Fee student (${student.name}).`)
+      }
+      if (bill) {
+        const otherPayments = this.memory.payments
+          .filter((p) =>
+            String(p.id) !== id &&
+            (String(p.studentId) === String(next.studentId) || String(p.regNo || '') === String(next.studentId)) &&
+            p.month === next.month
+          )
+          .reduce((s, p) => s + Number(p.amount || 0), 0)
+        const account = resolveStudentMonthAccount({
+          student: student || { id: next.studentId, regNo: next.studentId },
+          bill,
+          payments: [],
+          settings: this.memory.settings,
+          month: next.month,
+          advanceCredits: this.memory.advanceCredits,
+        })
+        if (otherPayments + amountNum > account.totalPayable) {
+          throw new Error(`Total received (Rs. ${otherPayments + amountNum}) cannot exceed total payable (Rs. ${account.totalPayable}).`)
+        }
+      }
+    }
+
     if (index < 0) rows.push(next)
     else rows[index] = next
     this.recordHistory({ user, action: index < 0 ? 'Created' : 'Updated', record: `${collection}/${id}`, oldValue, newValue: next })
@@ -589,44 +919,47 @@ export class LocalAdapter {
 
   async generateBills({ month, className = '' }, user = 'Admin') {
     if (!this.memory) await this.initialize()
-    const previousDate = new Date(`${month} 1`)
-    previousDate.setMonth(previousDate.getMonth() - 1)
-    const previousMonth = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(previousDate)
+    const previousMonth = previousMonthName(month)
     const activeStudents = this.memory.students.filter((student) => (student.status || 'Active') === 'Active')
-    
-    // Arrears single-source: compute previous month remaining based on payments
+    const settings = { ...DEFAULT_SETTINGS, ...this.memory.settings }
+
     const previousRemainingByStudent = Object.fromEntries(
       activeStudents.map((student) => {
         const lastMonthBill = this.memory.bills.find((b) =>
           (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === previousMonth
         )
-        const lastMonthPayments = this.memory.payments.filter((p) =>
-          (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo)) && p.month === previousMonth
-        )
-        let rem = 0
-        if (lastMonthBill) {
-          if (lastMonthBill.noFee) {
-            rem = 0
-          } else if (lastMonthPayments.length > 0) {
-            const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid)
-          } else if (lastMonthBill.remaining !== undefined) {
-            rem = Number(lastMonthBill.remaining || 0)
-          } else if (lastMonthBill.received !== undefined) {
-            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - Number(lastMonthBill.received || 0))
-          } else {
-            rem = Number(lastMonthBill.totalPayable || 0)
-          }
-        }
-        return [String(student.id), rem]
+        const prevAccount = lastMonthBill
+          ? resolveStudentMonthAccount({
+              student,
+              bill: lastMonthBill,
+              payments: this.memory.payments,
+              settings,
+              month: previousMonth,
+              advanceCredits: this.memory.advanceCredits,
+            })
+          : { remaining: 0 }
+        return [String(student.id), prevAccount.remaining]
+      })
+    )
+
+    const advanceCreditByStudent = Object.fromEntries(
+      activeStudents.map((student) => {
+        const credit = (this.memory.advanceCredits || [])
+          .filter((c) =>
+            (String(c.studentId || '') === String(student.id) || String(c.regNo || '') === String(student.regNo)) &&
+            c.toMonth === month
+          )
+          .reduce((s, c) => s + Number(c.amount || 0), 0)
+        return [String(student.id), credit]
       })
     )
 
     const calculated = calculateFamilyBills(activeStudents, {
       month,
       feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
-      settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+      settings,
       previousRemainingByStudent,
+      advanceCreditByStudent,
     })
     let generated = 0
     const highestReceipt = this.memory.bills.reduce((highest, bill) =>
@@ -636,22 +969,14 @@ export class LocalAdapter {
     for (const student of activeStudents) {
       if (className && student.className !== className) continue
       const calcBill = calculated.get(String(student.id)) || calculated.get(String(student.regNo)) || {}
-
-      // Preserve existing payments: single source of truth
-      const currentMonthPayments = this.memory.payments.filter((p) =>
-        (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo)) && p.month === month
-      )
-      const currentMonthPaid = currentMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-      const totalPayable = Number(calcBill.totalPayable || 0)
-      const noFee = Boolean(calcBill.noFee)
-      const remaining = noFee ? 0 : Math.max(0, totalPayable - currentMonthPaid)
-      const paymentStatus = noFee
-        ? 'No Fee'
-        : remaining === 0 && (totalPayable > 0 || currentMonthPaid > 0)
-        ? 'Paid'
-        : currentMonthPaid > 0
-        ? 'Partial'
-        : 'Unpaid'
+      const resolved = resolveStudentMonthAccount({
+        student,
+        bill: calcBill,
+        payments: this.memory.payments,
+        settings,
+        month,
+        advanceCredits: this.memory.advanceCredits,
+      })
 
       const existingBill = this.memory.bills.find((bill) =>
         bill.month === month && (String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
@@ -660,10 +985,10 @@ export class LocalAdapter {
       if (existingBill) {
         Object.assign(existingBill, {
           ...calcBill,
-          received: currentMonthPaid,
-          remaining,
-          paymentStatus,
-          paymentDate: currentMonthPayments.length ? currentMonthPayments[currentMonthPayments.length - 1].date : existingBill.paymentDate,
+          received: resolved.alreadyReceived,
+          remaining: resolved.remaining,
+          paymentStatus: resolved.status,
+          paymentDate: resolved.paymentDate || existingBill.paymentDate,
         })
       } else {
         const receiptNo = receiptCounter++
@@ -672,13 +997,14 @@ export class LocalAdapter {
           ...calcBill,
           id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
           studentId: student.id,
+          regNo: student.regNo,
           familyId: student.familyId,
           month,
           receiptNo,
-          received: currentMonthPaid,
-          remaining,
-          paymentStatus,
-          paymentDate: currentMonthPayments.length ? currentMonthPayments[currentMonthPayments.length - 1].date : '',
+          received: resolved.alreadyReceived,
+          remaining: resolved.remaining,
+          paymentStatus: resolved.status,
+          paymentDate: resolved.paymentDate || '',
         }, user)
         generated += 1
       }
@@ -712,25 +1038,31 @@ export class LocalAdapter {
     }
 
     if (!currentBill && student) {
-      const lastMonthDate = new Date(`${month} 1`)
-      lastMonthDate.setMonth(lastMonthDate.getMonth() - 1)
-      const lastMonthName = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(lastMonthDate)
+      const lastMonthName = previousMonthName(month)
       const lastMonthBill = this.memory.bills.find((b) =>
         (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === lastMonthName
       )
-      const lastMonthPayments = this.memory.payments.filter((p) =>
-        (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === lastMonthName
-      )
-      const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
       const previousRemaining = lastMonthBill
-        ? (lastMonthBill.noFee ? 0 : Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid))
+        ? resolveStudentMonthAccount({
+            student,
+            bill: lastMonthBill,
+            payments: this.memory.payments,
+            settings: this.memory.settings,
+            month: lastMonthName,
+            advanceCredits: this.memory.advanceCredits,
+          }).remaining
         : 0
+
+      const advanceCredit = (this.memory.advanceCredits || [])
+        .filter((c) => (String(c.studentId || '') === actualStudentId || String(c.regNo || '') === actualRegNo) && c.toMonth === month)
+        .reduce((s, c) => s + Number(c.amount || 0), 0)
 
       const calculated = calculateStudentBill(student, {
         month,
         feeRates: this.memory.settings.feeRates || DEFAULT_FEE_RATES,
         settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
         previousRemaining,
+        advanceCredit,
       })
 
       const highestReceipt = this.memory.bills.reduce((h, b) => Math.max(h, Number(b.receiptNo) || 0), 0)
@@ -741,6 +1073,7 @@ export class LocalAdapter {
         ...calculated,
         id: `${actualStudentId}-${String(month).replace(/\s+/g, '-')}`,
         studentId: actualStudentId,
+        regNo: actualRegNo,
         familyId: student.familyId || '',
         month,
         receiptNo,
@@ -748,18 +1081,27 @@ export class LocalAdapter {
       this.memory.bills.push(currentBill)
     }
 
-    const totalPayable = Number(currentBill?.totalPayable ?? target?.totalPayable ?? this.memory.settings?.feeRates?.[student?.className] ?? 0)
-    const received = Math.max(0, Number(amount) || 0)
-    if (!Number.isFinite(received)) throw new Error('Enter an amount of zero or more.')
-    if (totalPayable > 0 && received > totalPayable) {
-      throw new Error('Received cannot be greater than the bill total.')
+    const resolvedBefore = resolveStudentMonthAccount({
+      student: student || { id: actualStudentId, regNo: actualRegNo, ...(target || {}) },
+      bill: currentBill || target,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
+    const totalPayable = resolvedBefore.totalPayable
+    const rawNum = Number(amount)
+    if (!Number.isFinite(rawNum) || rawNum < 0) throw new Error('Enter an amount of zero or more.')
+    const received = rawNum
+    if (received > totalPayable) {
+      throw new Error(`Received (Rs. ${received.toLocaleString()}) cannot be greater than total payable (Rs. ${totalPayable.toLocaleString()}).`)
     }
 
     // Existing payments for this student and month
     const existingPayments = this.memory.payments.filter((p) =>
       (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month
     )
-    const existingReceived = existingPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const existingReceived = resolvedBefore.alreadyReceived
 
     if (received > existingReceived) {
       const difference = received - existingReceived
@@ -813,24 +1155,19 @@ export class LocalAdapter {
       }
     }
 
-    // Recompute single source of truth
-    const finalReceived = this.memory.payments
-      .filter((p) => (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month)
-      .reduce((s, p) => s + Number(p.amount || 0), 0)
-    const noFee = Boolean(currentBill?.noFee || /no fee|orphan|staff child/i.test(student?.exemptionStatus || ''))
-    const remaining = noFee ? 0 : Math.max(0, totalPayable - finalReceived)
-    const paymentStatus = noFee
-      ? 'No Fee'
-      : remaining === 0 && (totalPayable > 0 || finalReceived > 0)
-      ? 'Paid'
-      : finalReceived > 0
-      ? 'Partial'
-      : 'Unpaid'
+    const resolvedAfter = resolveStudentMonthAccount({
+      student: student || { id: actualStudentId, regNo: actualRegNo, ...(target || {}) },
+      bill: currentBill,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
 
     if (currentBill) {
-      currentBill.received = finalReceived
-      currentBill.remaining = remaining
-      currentBill.paymentStatus = paymentStatus
+      currentBill.received = resolvedAfter.alreadyReceived
+      currentBill.remaining = resolvedAfter.remaining
+      currentBill.paymentStatus = resolvedAfter.status
       currentBill.paymentDate = paymentDate
     }
 
@@ -840,9 +1177,9 @@ export class LocalAdapter {
       studentId: actualStudentId,
       month,
       totalPayable,
-      received: finalReceived,
-      remaining,
-      paymentStatus,
+      received: resolvedAfter.alreadyReceived,
+      remaining: resolvedAfter.remaining,
+      paymentStatus: resolvedAfter.status,
       paymentDate,
     }
   }
@@ -853,7 +1190,7 @@ export class LocalAdapter {
       return this.memory.processedIdempotencyKeys[idempotencyKey]
     }
     const paymentAmount = Number(amount || 0)
-    if (paymentAmount <= 0) return null
+    if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) return null
     if (paymentAmount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.')
 
     const student = this.memory.students.find(
@@ -873,22 +1210,52 @@ export class LocalAdapter {
       (b) => (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === month
     )
     if (!currentBill) {
-      currentBill = calculateStudentBill(student, {
+      const lastMonthName = previousMonthName(month)
+      const lastMonthBill = this.memory.bills.find((b) =>
+        (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === lastMonthName
+      )
+      const previousRemaining = lastMonthBill
+        ? resolveStudentMonthAccount({
+            student,
+            bill: lastMonthBill,
+            payments: this.memory.payments,
+            settings: this.memory.settings,
+            month: lastMonthName,
+            advanceCredits: this.memory.advanceCredits,
+          }).remaining
+        : 0
+      const advanceCredit = (this.memory.advanceCredits || [])
+        .filter((c) => (String(c.studentId || '') === actualStudentId || String(c.regNo || '') === actualRegNo) && c.toMonth === month)
+        .reduce((s, c) => s + Number(c.amount || 0), 0)
+
+      currentBill = {
+        ...calculateStudentBill(student, {
+          month,
+          feeRates: this.memory.settings?.feeRates || DEFAULT_FEE_RATES,
+          settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+          previousRemaining,
+          advanceCredit,
+        }),
+        id: `${actualStudentId}-${String(month).replace(/\s+/g, '-')}`,
+        studentId: actualStudentId,
+        regNo: actualRegNo,
+        familyId: student.familyId || '',
         month,
-        feeRates: this.memory.settings?.feeRates || DEFAULT_FEE_RATES,
-        settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
-      })
+      }
       this.memory.bills.push(currentBill)
     }
-    const totalPayable = Number(currentBill?.totalPayable ?? 0)
 
-    const existingPayments = this.memory.payments.filter(
-      (p) => (String(p.studentId) === actualStudentId || String(p.regNo) === actualRegNo) && p.month === month
-    )
-    const existingReceived = existingPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const resolvedBefore = resolveStudentMonthAccount({
+      student,
+      bill: currentBill,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
 
-    if (existingReceived + paymentAmount > totalPayable && totalPayable > 0) {
-      throw new Error(`Total received cannot exceed payable amount (${totalPayable}).`)
+    if (resolvedBefore.alreadyReceived + paymentAmount > resolvedBefore.totalPayable) {
+      throw new Error(`Total received (Rs. ${(resolvedBefore.alreadyReceived + paymentAmount).toLocaleString()}) cannot exceed payable amount (Rs. ${resolvedBefore.totalPayable.toLocaleString()}).`)
     }
 
     const receiptCounter = Number(this.memory.settings?.receiptCounter || 1)
@@ -911,18 +1278,19 @@ export class LocalAdapter {
 
     this.memory.payments.push(newPayment)
 
-    const finalReceived = existingReceived + paymentAmount
-    const remaining = Math.max(0, totalPayable - finalReceived)
-    const paymentStatus = remaining === 0 && (totalPayable > 0 || finalReceived > 0)
-      ? 'Paid'
-      : finalReceived > 0
-      ? 'Partial'
-      : 'Unpaid'
+    const resolvedAfter = resolveStudentMonthAccount({
+      student,
+      bill: currentBill,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
 
     if (currentBill) {
-      currentBill.received = finalReceived
-      currentBill.remaining = remaining
-      currentBill.paymentStatus = paymentStatus
+      currentBill.received = resolvedAfter.alreadyReceived
+      currentBill.remaining = resolvedAfter.remaining
+      currentBill.paymentStatus = resolvedAfter.status
       currentBill.paymentDate = paymentDate
       currentBill.receiptNo = receiptNo
     }
@@ -955,23 +1323,23 @@ export class LocalAdapter {
     const deleted = this.memory.payments.splice(index, 1)[0]
     const studentId = String(deleted.studentId || deleted.regNo || '')
     const month = deleted.month
+    const student = this.memory.students.find((s) => String(s.id) === studentId || String(s.regNo) === studentId)
 
     const bill = this.memory.bills.find((b) =>
-      (String(b.studentId) === studentId || String(b.regNo) === studentId) && b.month === month
+      (String(b.studentId) === studentId || String(b.regNo || '') === studentId) && b.month === month
     )
     if (bill) {
-      const remainingReceived = this.memory.payments
-        .filter((p) => (String(p.studentId) === studentId || String(p.regNo) === studentId) && p.month === month)
-        .reduce((s, p) => s + Number(p.amount || 0), 0)
-      bill.received = remainingReceived
-      bill.remaining = bill.noFee ? 0 : Math.max(0, Number(bill.totalPayable || 0) - remainingReceived)
-      bill.paymentStatus = bill.noFee
-        ? 'No Fee'
-        : bill.remaining === 0 && (Number(bill.totalPayable || 0) > 0 || remainingReceived > 0)
-        ? 'Paid'
-        : remainingReceived > 0
-        ? 'Partial'
-        : 'Unpaid'
+      const resolved = resolveStudentMonthAccount({
+        student: student || { id: studentId, regNo: studentId },
+        bill,
+        payments: this.memory.payments,
+        settings: this.memory.settings,
+        month,
+        advanceCredits: this.memory.advanceCredits,
+      })
+      bill.received = resolved.alreadyReceived
+      bill.remaining = resolved.remaining
+      bill.paymentStatus = resolved.status
     }
 
     this.recordHistory({
@@ -993,28 +1361,47 @@ export class LocalAdapter {
     }
     const payment = this.memory.payments.find((p) => String(p.id) === String(paymentId))
     if (!payment) return null
-    const oldVal = { ...payment }
-    payment.amount = Number(newAmount || 0)
-    if (newDate) payment.date = newDate
+    const parsedAmount = Number(newAmount)
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+      throw new Error('Payment amount must be zero or more.')
+    }
+
     const studentId = String(payment.studentId || payment.regNo || '')
     const month = payment.month
-
+    const student = this.memory.students.find((s) => String(s.id) === studentId || String(s.regNo) === studentId)
     const bill = this.memory.bills.find((b) =>
-      (String(b.studentId) === studentId || String(b.regNo) === studentId) && b.month === month
+      (String(b.studentId) === studentId || String(b.regNo || '') === studentId) && b.month === month
     )
+
+    const resolvedBefore = resolveStudentMonthAccount({
+      student: student || { id: studentId, regNo: studentId },
+      bill,
+      payments: this.memory.payments.filter((p) => String(p.id) !== String(paymentId)),
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
+
+    if (resolvedBefore.alreadyReceived + parsedAmount > resolvedBefore.totalPayable) {
+      throw new Error(`Total received (Rs. ${(resolvedBefore.alreadyReceived + parsedAmount).toLocaleString()}) cannot exceed total payable (Rs. ${resolvedBefore.totalPayable.toLocaleString()}).`)
+    }
+
+    const oldVal = { ...payment }
+    payment.amount = parsedAmount
+    if (newDate) payment.date = newDate
+
     if (bill) {
-      const newReceived = this.memory.payments
-        .filter((p) => (String(p.studentId) === studentId || String(p.regNo) === studentId) && p.month === month)
-        .reduce((s, p) => s + Number(p.amount || 0), 0)
-      bill.received = newReceived
-      bill.remaining = bill.noFee ? 0 : Math.max(0, Number(bill.totalPayable || 0) - newReceived)
-      bill.paymentStatus = bill.noFee
-        ? 'No Fee'
-        : bill.remaining === 0 && (Number(bill.totalPayable || 0) > 0 || newReceived > 0)
-        ? 'Paid'
-        : newReceived > 0
-        ? 'Partial'
-        : 'Unpaid'
+      const resolvedAfter = resolveStudentMonthAccount({
+        student: student || { id: studentId, regNo: studentId },
+        bill,
+        payments: this.memory.payments,
+        settings: this.memory.settings,
+        month,
+        advanceCredits: this.memory.advanceCredits,
+      })
+      bill.received = resolvedAfter.alreadyReceived
+      bill.remaining = resolvedAfter.remaining
+      bill.paymentStatus = resolvedAfter.status
       if (newDate) bill.paymentDate = newDate
     }
 
@@ -1022,8 +1409,9 @@ export class LocalAdapter {
       user,
       action: 'Edited payment',
       record: `payments/${paymentId}`,
+      details: reason || 'Edited by Owner',
       oldValue: oldVal,
-      newValue: payment,
+      newValue: { ...payment },
       reason: reason || 'Edited by Owner',
     })
     await this.persist()
@@ -1264,8 +1652,116 @@ export class LocalAdapter {
       this.memory.settings,
       this.memory.bills,
       this.memory.payments,
-      month
+      month,
+      this.memory.advanceCredits || []
     )
+  }
+
+  async carryOverpaymentForward({ studentId, month, reason = '' }, user = 'Owner', role = 'Owner') {
+    if (!this.memory) await this.initialize()
+    if (role !== 'Owner') {
+      throw new Error('Only the School Owner can carry an overpayment forward as advance credit.')
+    }
+    const student = this.memory.students.find(
+      (s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId)
+    )
+    if (!student) throw new Error('Student not found.')
+
+    const resolved = resolveStudentMonthAccount({
+      student,
+      bills: this.memory.bills,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
+    if (resolved.excessAmount <= 0) {
+      throw new Error('No overpayment balance remains to carry forward for this student and month.')
+    }
+
+    const toMonth = nextMonthName(month)
+    const credit = {
+      id: crypto.randomUUID(),
+      studentId: String(student.id),
+      regNo: String(student.regNo || student.id),
+      fromMonth: month,
+      toMonth,
+      amount: resolved.excessAmount,
+      createdBy: user,
+      createdAt: new Date().toISOString(),
+      reason: reason || `Overpayment of Rs. ${resolved.excessAmount} in ${month} carried forward to ${toMonth}`,
+    }
+
+    this.memory.advanceCredits = Array.isArray(this.memory.advanceCredits) ? this.memory.advanceCredits : []
+    this.memory.advanceCredits.push(credit)
+
+    const currentBill = this.memory.bills.find(
+      (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === month
+    )
+    const updatedCurrent = resolveStudentMonthAccount({
+      student,
+      bill: currentBill,
+      payments: this.memory.payments,
+      settings: this.memory.settings,
+      month,
+      advanceCredits: this.memory.advanceCredits,
+    })
+    if (currentBill) {
+      currentBill.carriedForwardCredit = updatedCurrent.carriedForwardCredit
+      currentBill.received = updatedCurrent.alreadyReceived
+      currentBill.remaining = updatedCurrent.remaining
+      currentBill.paymentStatus = updatedCurrent.status
+    }
+
+    const nextBill = this.memory.bills.find(
+      (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === toMonth
+    )
+    if (nextBill) {
+      const updatedNext = resolveStudentMonthAccount({
+        student,
+        bill: nextBill,
+        payments: this.memory.payments,
+        settings: this.memory.settings,
+        month: toMonth,
+        advanceCredits: this.memory.advanceCredits,
+      })
+      nextBill.advanceCreditApplied = updatedNext.advanceCreditApplied
+      nextBill.totalPayable = updatedNext.totalPayable
+      nextBill.remaining = updatedNext.remaining
+      nextBill.paymentStatus = updatedNext.status
+    }
+
+    this.recordHistory({
+      user,
+      action: 'Carried overpayment forward',
+      record: `advanceCredits/${credit.id}`,
+      details: `${student.name} (Reg. ${student.regNo}) · ${month} -> ${toMonth} · Rs. ${credit.amount}`,
+      oldValue: { month, totalPayable: resolved.totalPayable, received: resolved.alreadyReceived, excessAmount: resolved.excessAmount },
+      newValue: credit,
+      reason: credit.reason,
+    })
+
+    await this.persist()
+    return credit
+  }
+
+  async correctOverpaymentPayment({ paymentId, newAmount, newDate, reason = '' }, user = 'Owner', role = 'Owner') {
+    if (!this.memory) await this.initialize()
+    if (role !== 'Owner') {
+      throw new Error('Only the School Owner can correct a payment record.')
+    }
+    const payment = this.memory.payments.find((p) => String(p.id) === String(paymentId))
+    if (!payment) throw new Error('Payment record not found.')
+    const oldAmount = Number(payment.amount || 0)
+    const updated = await this.editPayment(
+      paymentId,
+      newAmount,
+      newDate,
+      user,
+      role,
+      reason || `Corrected overpayment from Rs. ${oldAmount} to Rs. ${newAmount}`
+    )
+    return updated
   }
 
   async listUsers() {

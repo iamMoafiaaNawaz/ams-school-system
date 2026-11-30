@@ -8,7 +8,7 @@ import {
   Info, Key, Lock, LogOut, Medal, Menu, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
-import { assignMissingFamilyIds, dataAdapter, parseWorkbook } from './data/adapter.js'
+import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseWorkbook } from './data/adapter.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -16,6 +16,7 @@ import {
   calculateStudentBill,
   calculateStudentMonthlyBill,
   deriveStudentAccount,
+  resolveStudentMonthAccount,
   distributeFamilyPayment,
   auditBills,
   naturalCompare,
@@ -151,6 +152,10 @@ function AppContent() {
   const [expandedFamilies, setExpandedFamilies] = useState({})
   const [showAdmission, setShowAdmission] = useState(false)
   const [preview, setPreview] = useState(null)
+  const [importBuffer, setImportBuffer] = useState(null)
+  const [importInspection, setImportInspection] = useState(null)
+  const [importSheet, setImportSheet] = useState('')
+  const [importMapping, setImportMapping] = useState({})
   const [importRows, setImportRows] = useState(null)
   const [importErrors, setImportErrors] = useState([])
   const [tab, setTab] = useState('Students')
@@ -297,8 +302,10 @@ function AppContent() {
     const lastMonth = new Date(`${month} 1`)
     lastMonth.setMonth(lastMonth.getMonth() - 1)
     const lastMonthKey = monthForDate(lastMonth)
+    const effectiveSettings = { ...DEFAULT_SETTINGS, ...state.settings }
+    const advanceCredits = state.advanceCredits || []
 
-    // Calculate arrears strictly using payments list as single source of truth
+    // Calculate arrears strictly using resolveStudentMonthAccount (single source of truth)
     const previousRemainingByStudent = Object.fromEntries(
       activeStudents.map((student) => {
         const sid = String(student.id)
@@ -306,34 +313,37 @@ function AppContent() {
         const lastMonthBill = (state.bills || []).find((b) =>
           (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === lastMonthKey
         )
-        const lastMonthPayments = (state.payments || []).filter((p) =>
-          (String(p.studentId) === sid || String(p.regNo) === sid || String(p.studentId) === sreg || String(p.regNo) === sreg) &&
-          p.month === lastMonthKey
-        )
-        let rem = 0
-        if (lastMonthBill) {
-          if (lastMonthBill.noFee) {
-            rem = 0
-          } else if (lastMonthPayments.length > 0) {
-            const lastMonthPaid = lastMonthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - lastMonthPaid)
-          } else if (lastMonthBill.remaining !== undefined) {
-            rem = Number(lastMonthBill.remaining || 0)
-          } else if (lastMonthBill.received !== undefined) {
-            rem = Math.max(0, Number(lastMonthBill.totalPayable || 0) - Number(lastMonthBill.received || 0))
-          } else {
-            rem = Number(lastMonthBill.totalPayable || 0)
-          }
-        }
-        return [sid, rem]
+        const prevAccount = lastMonthBill
+          ? resolveStudentMonthAccount({
+              student,
+              bill: lastMonthBill,
+              payments: state.payments || [],
+              settings: effectiveSettings,
+              month: lastMonthKey,
+              advanceCredits,
+            })
+          : { remaining: 0 }
+        return [sid, prevAccount.remaining]
+      })
+    )
+
+    const advanceCreditByStudent = Object.fromEntries(
+      activeStudents.map((student) => {
+        const sid = String(student.id)
+        const sreg = String(student.regNo || '')
+        const credit = advanceCredits
+          .filter((c) => (String(c.studentId || '') === sid || String(c.regNo || '') === sreg) && c.toMonth === month)
+          .reduce((s, c) => s + Number(c.amount || 0), 0)
+        return [sid, credit]
       })
     )
 
     const calculated = calculateFamilyBills(activeStudents, {
       month,
       feeRates: state.settings?.feeRates || DEFAULT_FEE_RATES,
-      settings: { ...DEFAULT_SETTINGS, ...state.settings },
+      settings: effectiveSettings,
       previousRemainingByStudent,
+      advanceCreditByStudent,
     })
 
     const existingBills = new Map(
@@ -349,38 +359,40 @@ function AppContent() {
       const calcBill = calculated.get(key) || calculated.get(regKey) || {}
       const existing = existingBills.get(key) || existingBills.get(regKey) || {}
 
-      // Payments list is the SINGLE SOURCE OF TRUTH for received:
-      const studentPayments = (state.payments || []).filter((p) =>
-        (String(p.studentId) === key || String(p.regNo) === key || String(p.studentId) === regKey || String(p.regNo) === regKey) &&
-        p.month === month
-      )
-      const received = studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-      const totalPayable = Number(existing.totalPayable ?? calcBill.totalPayable ?? student.classFee ?? 0)
-      const noFee = Boolean(existing.noFee || calcBill.noFee)
-      const remaining = noFee ? 0 : Math.max(0, totalPayable - received)
-      const paymentStatus = noFee
-        ? 'No Fee'
-        : remaining === 0 && (totalPayable > 0 || received > 0)
-        ? 'Paid'
-        : received > 0
-        ? 'Partial'
-        : 'Unpaid'
-      const paymentDate = studentPayments.length
-        ? studentPayments[studentPayments.length - 1].date
-        : (existing.paymentDate || '')
-
-      const combinedBill = {
+      const mergedBill = {
         ...calcBill,
         ...existing,
+        totalPayable: existing.totalPayable ?? calcBill.totalPayable ?? 0,
+        noFee: Boolean(existing.noFee || calcBill.noFee),
+      }
+      const resolved = resolveStudentMonthAccount({
+        student,
+        bill: mergedBill,
+        payments: state.payments || [],
+        settings: effectiveSettings,
+        month,
+        advanceCredits,
+      })
+
+      const combinedBill = {
+        ...mergedBill,
         studentId: student.id,
         regNo: student.regNo,
         month,
-        totalPayable,
-        received,
-        remaining,
-        paymentStatus,
-        paymentDate,
-        noFee,
+        charges: resolved.charges,
+        arrears: resolved.arrears,
+        advanceCreditApplied: resolved.advanceCreditApplied,
+        carriedForwardCredit: resolved.carriedForwardCredit,
+        totalPayable: resolved.totalPayable,
+        received: resolved.alreadyReceived,
+        alreadyReceived: resolved.alreadyReceived,
+        remaining: resolved.remaining,
+        excessAmount: resolved.excessAmount,
+        isOverpaid: resolved.isOverpaid,
+        paymentStatus: resolved.status,
+        status: resolved.status,
+        paymentDate: resolved.paymentDate,
+        noFee: resolved.noFee,
       }
 
       result.set(key, combinedBill)
@@ -402,7 +414,12 @@ function AppContent() {
       setSettingsDirty(false)
       setResultsDirty(false)
       setPage(nextPage)
+      setImportBuffer(null)
+      setImportInspection(null)
+      setImportSheet('')
+      setImportMapping({})
       setImportRows(null)
+      setImportErrors([])
     })
   }
 
@@ -565,11 +582,33 @@ function AppContent() {
   const handleExcelFile = async (file) => {
     if (!file) return
     try {
-      const parsed = parseWorkbook(await file.arrayBuffer())
+      const buffer = await file.arrayBuffer()
+      const inspection = inspectWorkbook(buffer)
+      const parsed = parseWorkbook(buffer)
+      setImportBuffer(buffer)
+      setImportInspection(inspection)
+      const chosenSheet = parsed.meta?.sheetName || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
+      setImportSheet(chosenSheet)
+      setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
       setImportRows(parsed)
       setImportErrors(parsed.errors)
     } catch (error) {
       flash(`Could not read this workbook: ${error.message}`, 'error')
+    }
+  }
+
+  const reparseImport = ({ sheetName, mapping } = {}) => {
+    if (!importBuffer) return
+    try {
+      const targetSheet = sheetName || importSheet || importInspection?.suggestedStudentSheet || ''
+      const nextMapping = mapping || importInspection?.suggestedMappingBySheet?.[targetSheet] || {}
+      const parsed = parseWorkbook(importBuffer, { sheetName: targetSheet, mapping: nextMapping })
+      setImportSheet(targetSheet)
+      setImportMapping(parsed.meta?.mapping || nextMapping)
+      setImportRows(parsed)
+      setImportErrors(parsed.errors)
+    } catch (error) {
+      flash(`Could not re-parse sheet: ${error.message}`, 'error')
     }
   }
 
@@ -578,7 +617,7 @@ function AppContent() {
     const corrected = assignMissingFamilyIds(importRows)
     setImportRows(corrected)
     setImportErrors(corrected.errors)
-    flash('Missing family IDs were assigned using each father’s name. Review the updated preview before importing.')
+    flash('Missing family IDs were assigned automatically. Review the updated preview before importing.')
   }
 
   const importWorkbook = async () => {
@@ -586,6 +625,10 @@ function AppContent() {
     try {
       await dataAdapter.importData(importRows)
       await refresh()
+      setImportBuffer(null)
+      setImportInspection(null)
+      setImportSheet('')
+      setImportMapping({})
       setImportRows(null)
       setImportErrors([])
       setPage('Students')
@@ -760,7 +803,7 @@ function AppContent() {
         </header>
 
         {role === 'Owner' && !nameBannerDismissed && migrationCount > 0 && (
-          <div className="name-migration-banner bg-amber-500 text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold shadow-sm z-30">
+          <div className="name-migration-banner bg-amber-500 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold shadow-sm z-30">
             <div className="flex items-center gap-2">
               <AlertTriangle size={16} className="text-amber-100 shrink-0" />
               <span>Please set the real names in Settings &gt; Users.</span>
@@ -798,17 +841,17 @@ function AppContent() {
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
-            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
-            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} />}
+            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
+            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
-            {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} refresh={refresh} flash={flash} />}
+            {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage imported={importRows} errors={importErrors} onFile={handleExcelFile} onImport={importWorkbook} onFixFamilies={fixMissingFamilies} />}
+            {page === 'Excel Import' && <ImportPage imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} onFile={handleExcelFile} onImport={importWorkbook} onFixFamilies={fixMissingFamilies} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -816,7 +859,7 @@ function AppContent() {
 
       {/* Sticky Bar for Unsaved Changes */}
       {isDirty() && (
-        <div className="unsaved-sticky-bar fixed bottom-0 left-0 right-0 z-40 bg-amber-50/95 backdrop-blur-sm border-t-2 border-amber-400 px-4 py-2.5 flex items-center justify-between shadow-lg">
+        <div className="unsaved-sticky-bar fixed bottom-[62px] md:bottom-0 left-0 md:left-[220px] min-[1151px]:left-[248px] right-0 z-40 bg-amber-50/95 backdrop-blur-sm border-t-2 border-amber-400 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
           <div className="flex items-center gap-2">
             <AlertTriangle size={18} className="text-amber-600 shrink-0" />
             <span className="text-xs sm:text-sm font-bold text-amber-900">
@@ -1535,13 +1578,24 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-export function Dashboard({ students, bills, expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
-  const pending = Math.max(0, expected - received)
+export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
+  const accounts = students.map((student) => resolveStudentMonthAccount({
+    student,
+    bills,
+    payments,
+    settings,
+    month,
+    advanceCredits,
+  }))
+  const derivedExpected = expected !== undefined ? expected : accounts.reduce((sum, a) => sum + a.totalPayable, 0)
+  const derivedReceived = received !== undefined ? received : accounts.reduce((sum, a) => sum + a.alreadyReceived, 0)
+  const pending = Math.max(0, derivedExpected - derivedReceived)
+  const outstandingCount = accounts.filter((a) => a.remaining > 0).length
   const cardData = [
     { title: 'Active students', value: students.length.toLocaleString(), foot: 'Currently enrolled', icon: Users, accent: 'blue' },
-    { title: 'Expected this month', value: formatMoney(expected), foot: 'Total school billing', icon: WalletCards, accent: 'gold' },
-    { title: 'Fees received', value: formatMoney(received), foot: 'Recorded this month', icon: CircleDollarSign, accent: 'green' },
-    { title: 'Pending balance', value: formatMoney(pending), foot: `${students.filter((student) => (bills.get(String(student.id))?.remaining || 0) > 0).length} students outstanding`, icon: Activity, accent: 'red' },
+    { title: 'Expected this month', value: formatMoney(derivedExpected), foot: 'Total school billing', icon: WalletCards, accent: 'gold' },
+    { title: 'Fees received', value: formatMoney(derivedReceived), foot: 'Recorded this month', icon: CircleDollarSign, accent: 'green' },
+    { title: 'Pending balance', value: formatMoney(pending), foot: `${outstandingCount} students outstanding`, icon: Activity, accent: 'red' },
   ]
   const quickActions = [
     { title: 'Add a student', text: 'Start a new admission', icon: Plus, onClick: onAdd, className: 'qa-blue' },
@@ -1571,6 +1625,7 @@ export function StudentsPage({
   payments = [],
   month = '',
   settings = DEFAULT_SETTINGS,
+  advanceCredits = [],
 }) {
   const [sort, setSort] = useState('name')
   const [statusFilter, setStatusFilter] = useState('Active')
@@ -1586,7 +1641,7 @@ export function StudentsPage({
         title="Students"
         subtitle="Find students and families, review records, and add a new admission."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" icon={Plus} onClick={onAdd}>Add student</Button>
             <Button variant="secondary" icon={Upload} onClick={() => onNavigate('Excel Import')}>Import Excel</Button>
           </div>
@@ -1625,26 +1680,17 @@ export function StudentsPage({
               </thead>
               <tbody>
                 {sorted.map((student) => {
-                  const studentBill = bills ? (bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}) : {}
-                  const isNoFee = isNoFeeStudent(student, settings) || Boolean(studentBill.noFee)
-                  const studentPayments = (payments || []).filter((p) =>
-                    (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
-                     String(p.studentId) === String(student.regNo) || String(p.regNo) === String(student.regNo)) &&
-                    (!month || p.month === month)
-                  )
-                  const total = isNoFee ? 0 : Number(studentBill.totalPayable || 0)
-                  const received = isNoFee ? 0 : studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-                  const remaining = isNoFee ? 0 : Math.max(0, total - received)
-                  const feeStatus = isNoFee
-                    ? 'No Fee'
-                    : remaining === 0 && (total > 0 || received > 0)
-                    ? 'Paid'
-                    : received > 0
-                    ? 'Partial'
-                    : 'Unpaid'
+                  const acc = resolveStudentMonthAccount({
+                    student,
+                    bills,
+                    payments,
+                    settings,
+                    month,
+                    advanceCredits,
+                  })
 
                   return (
-                    <tr key={student.id} className={FeeRowTint(feeStatus)} onDoubleClick={() => onProfile(student)}>
+                    <tr key={student.id} className={FeeRowTint(acc.status)} onDoubleClick={() => onProfile(student)}>
                       <td>
                         <button className="student-name-link" onClick={() => onProfile(student)}>
                           <img src={student.photoLink || (student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg')} alt="" />
@@ -1656,7 +1702,19 @@ export function StudentsPage({
                       <td><span className="class-tag">{student.className || '—'}</span></td>
                       <td className="mono-cell">{student.familyId || '—'}</td>
                       <td><span className={`status-chip ${(student.status || 'Active') === 'Active' ? 'status-paid' : 'status-no-fee'}`}>{student.status || 'Active'}</span></td>
-                      <td><FeeStatusChip status={feeStatus} remaining={remaining} /></td>
+                      <td>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <FeeStatusChip status={acc.status} remaining={acc.remaining} date={acc.paymentDate} />
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            Rec: {formatMoney(acc.alreadyReceived)} · Rem: {formatMoney(acc.remaining)}
+                          </span>
+                          {acc.isOverpaid && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                              Overpaid by {formatMoney(acc.excessAmount)}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   )
                 })}
@@ -2209,26 +2267,27 @@ export function ProfilePage({
     String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo) || String(p.studentId) === String(student.regNo)
   )
   const payments = studentPayments
+  const advanceCredits = state.advanceCredits || []
   const bills = (state.bills || [])
     .filter((bill) => String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
     .map((bill) => {
-      const monthPayments = studentPayments.filter((p) => p.month === bill.month)
-      const received = monthPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-      const total = Number(bill.totalPayable || 0)
-      const remaining = bill.noFee ? 0 : Math.max(0, total - received)
-      const paymentStatus = bill.noFee
-        ? 'No Fee'
-        : remaining === 0 && (total > 0 || received > 0)
-        ? 'Paid'
-        : received > 0
-        ? 'Partial'
-        : 'Unpaid'
+      const resolved = resolveStudentMonthAccount({
+        student,
+        bill,
+        payments: state.payments || [],
+        settings: state.settings,
+        month: bill.month,
+        advanceCredits,
+      })
       return {
         ...bill,
-        received,
-        remaining,
-        paymentStatus,
-        paymentDate: monthPayments.length ? monthPayments[monthPayments.length - 1].date : bill.paymentDate,
+        totalPayable: resolved.totalPayable,
+        received: resolved.alreadyReceived,
+        remaining: resolved.remaining,
+        excessAmount: resolved.excessAmount,
+        isOverpaid: resolved.isOverpaid,
+        paymentStatus: resolved.status,
+        paymentDate: resolved.paymentDate || bill.paymentDate,
       }
     })
   const studentMarks = state.marks.filter((mark) => String(mark.studentId) === String(student.id))
@@ -2267,9 +2326,28 @@ export function ProfilePage({
 
   const latestBill = [...bills].sort((a, b) => new Date(`${a.month} 1`) - new Date(`${b.month} 1`)).at(-1)
   const latestResult = [...results].sort((a, b) => String(a.session).localeCompare(String(b.session)) || String(a.term).localeCompare(String(b.term))).at(-1)
-  const currentMonthBill = (billsMap && (billsMap.get(String(student.id)) || billsMap.get(String(student.regNo))))
-    || bills.find((b) => b.month === month)
-    || latestBill
+  const matchedMapBill = billsMap && (billsMap.get(String(student.id)) || billsMap.get(String(student.regNo)))
+  const currentAccount = resolveStudentMonthAccount({
+    student,
+    bill: matchedMapBill || bills.find((b) => b.month === month) || null,
+    bills: state.bills || [],
+    payments: state.payments || [],
+    settings: state.settings,
+    month,
+    advanceCredits,
+  })
+  const currentMonthBill = {
+    ...(matchedMapBill || bills.find((b) => b.month === month) || latestBill || {}),
+    totalPayable: currentAccount.totalPayable,
+    arrears: currentAccount.arrears,
+    charges: currentAccount.charges,
+    received: currentAccount.alreadyReceived,
+    remaining: currentAccount.remaining,
+    excessAmount: currentAccount.excessAmount,
+    isOverpaid: currentAccount.isOverpaid,
+    paymentStatus: currentAccount.status,
+    paymentDate: currentAccount.paymentDate,
+  }
 
   // Sibling discount calculation
   const allFamilyStudents = state.students.filter((item) => item.familyId === student.familyId)
@@ -2282,10 +2360,17 @@ export function ProfilePage({
   const paperFund = state.settings.paperFundRates?.[student.className] ?? state.settings.paperFundRate ?? 500
   const examFee = state.settings.examFeeRates?.[student.className] ?? state.settings.examFeeRate ?? 0
 
-  // Combined family dues
+  // Combined family dues derived through single fee-engine selector
   const familyBills = allFamilyStudents.map((s) =>
-    (billsMap && (billsMap.get(String(s.id)) || billsMap.get(String(s.regNo))))
-    || bills.find((b) => (String(b.studentId) === String(s.id) || String(b.studentId) === String(s.regNo)) && b.month === month)
+    resolveStudentMonthAccount({
+      student: s,
+      bill: billsMap && (billsMap.get(String(s.id)) || billsMap.get(String(s.regNo))),
+      bills: state.bills || [],
+      payments: state.payments || [],
+      settings: state.settings,
+      month,
+      advanceCredits,
+    })
   )
   const familyTotalPayable = familyBills.reduce((sum, b) => sum + Number(b?.totalPayable || 0), 0)
   const familyTotalRemaining = familyBills.reduce((sum, b) => sum + Number(b?.remaining || 0), 0)
@@ -2302,17 +2387,32 @@ export function ProfilePage({
   })
 
   const [voucherBlockModal, setVoucherBlockModal] = useState(false)
+  const [paidReceiptModal, setPaidReceiptModal] = useState(null)
 
-  const openVoucher = (billMonth, title) => {
-    if (!canPrintVoucher(student, state?.settings)) {
+  const openVoucher = (billMonth, title, options = {}) => {
+    if (isNoFeeStudent(student, state?.settings)) {
       setVoucherBlockModal(true)
+      return
+    }
+    const targetAcc = resolveStudentMonthAccount({
+      student,
+      bill: billMonth === month ? (billsMap && (billsMap.get(String(student.id)) || billsMap.get(String(student.regNo)))) : null,
+      bills: state.bills || [],
+      payments: state.payments || [],
+      settings: state.settings,
+      month: billMonth,
+      advanceCredits,
+    })
+    if (!options.forceReceipt && targetAcc.status === 'Paid') {
+      setPaidReceiptModal({ month: billMonth, title })
       return
     }
     onPreview({
       type: 'vouchers',
       students: [student],
       month: billMonth,
-      title,
+      isReceipt: Boolean(options.forceReceipt || targetAcc.status === 'Paid'),
+      title: options.forceReceipt || targetAcc.status === 'Paid' ? `Fee Receipt · ${billMonth}` : title,
       summary: `${student.name} · ${billMonth}`,
     })
   }
@@ -2419,7 +2519,7 @@ export function ProfilePage({
               <Button
                 variant="secondary"
                 icon={WalletCards}
-                onClick={() => openVoucher(latestBill.month, 'Student fee receipt')}
+                onClick={() => openVoucher(latestBill.month, 'Student fee receipt', { forceReceipt: true })}
               >
                 Print Receipt
               </Button>
@@ -2511,32 +2611,41 @@ export function ProfilePage({
         <StatCard
           title="This Month Payable"
           value={formatMoney(currentMonthBill?.totalPayable || 0)}
-          caption={month}
+          foot={`${month} · Received: ${formatMoney(currentAccount.alreadyReceived)} · Remaining: ${formatMoney(currentAccount.remaining)}`}
           icon={CircleDollarSign}
-          color="blue"
+          accent="blue"
         />
         <StatCard
-          title="Total Arrears"
-          value={formatMoney(currentMonthBill?.arrears || 0)}
-          caption="Previous pending balance"
+          title="Month Fee Status"
+          value={currentAccount.status}
+          foot={`Received ${formatMoney(currentAccount.alreadyReceived)} · Remaining ${formatMoney(currentAccount.remaining)}`}
           icon={Activity}
-          color={Number(currentMonthBill?.arrears || 0) > 0 ? "red" : "slate"}
+          accent={currentAccount.status === 'Paid' ? 'green' : currentAccount.status === 'Partial' ? 'gold' : 'red'}
         />
         <StatCard
           title="Last Result"
           value={latestResult ? `${latestResult.percentage.toFixed(1)}%` : '—'}
-          caption={latestResult ? `Grade ${latestResult.grade} · ${latestResult.term}` : 'No exams recorded'}
+          foot={latestResult ? `Grade ${latestResult.grade} · ${latestResult.term}` : 'No exams recorded'}
           icon={BookOpen}
-          color="emerald"
+          accent="green"
         />
         <StatCard
           title="Siblings"
           value={family.length}
-          caption={family.length ? `${family.length} sibling${family.length === 1 ? '' : 's'} enrolled` : 'Single child account'}
+          foot={family.length ? `${family.length} sibling${family.length === 1 ? '' : 's'} enrolled` : 'Single child account'}
           icon={Users}
-          color="purple"
+          accent="blue"
         />
       </div>
+
+      {currentAccount.isOverpaid && (
+        <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-900">
+          <span>This student is overpaid for {month} (Received {formatMoney(currentAccount.alreadyReceived)} vs Payable {formatMoney(currentAccount.totalPayable)}).</span>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+            Overpaid by {formatMoney(currentAccount.excessAmount)}
+          </span>
+        </div>
+      )}
 
       {/* Tabs navigation: 5 short tab names (Point J) */}
       <Tabs
@@ -2733,14 +2842,21 @@ export function ProfilePage({
                           </TableCell>
                           <TableCell className="text-right text-rose-700 font-bold">{formatMoney(bill.remaining)}</TableCell>
                           <TableCell className="text-center">
-                            <FeeStatusChip status={bill.paymentStatus} remaining={bill.remaining} date={bill.paymentDate} />
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              <FeeStatusChip status={bill.paymentStatus} remaining={bill.remaining} date={bill.paymentDate} />
+                              {bill.isOverpaid && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                  Overpaid by {formatMoney(bill.excessAmount)}
+                                </span>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="text-right">
                             <Button
                               variant="secondary"
                               size="sm"
                               icon={Printer}
-                              onClick={() => openVoucher(bill.month, `Fee receipt · ${bill.month}`)}
+                              onClick={() => openVoucher(bill.month, `Fee receipt · ${bill.month}`, { forceReceipt: bill.paymentStatus === 'Paid' })}
                             >
                               Reprint
                             </Button>
@@ -2848,12 +2964,15 @@ export function ProfilePage({
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4 pt-2">
+                  {(() => {
+                    const showOral = (result.marks || []).some((m) => Number(m.maxOral || 0) > 0)
+                    return (
                   <DataTable>
                     <TableHead>
                       <TableRow>
                         <TableHeaderCell>Subject</TableHeaderCell>
                         <TableHeaderCell className="text-right">Written Marks</TableHeaderCell>
-                        <TableHeaderCell className="text-right">Oral Marks</TableHeaderCell>
+                        {showOral && <TableHeaderCell className="text-right">Oral Marks</TableHeaderCell>}
                         <TableHeaderCell className="text-right">Subject Total</TableHeaderCell>
                         <TableHeaderCell className="text-center">Status</TableHeaderCell>
                       </TableRow>
@@ -2869,9 +2988,11 @@ export function ProfilePage({
                             <TableCell className="text-right font-medium">
                               {absent ? 'ABS' : `${mark.written || 0} / ${mark.maxWritten}`}
                             </TableCell>
-                            <TableCell className="text-right font-medium">
-                              {absent ? 'ABS' : `${mark.oral || 0} / ${mark.maxOral}`}
-                            </TableCell>
+                            {showOral && (
+                              <TableCell className="text-right font-medium">
+                                {Number(mark.maxOral || 0) === 0 ? '—' : absent ? 'ABS' : `${mark.oral || 0} / ${mark.maxOral}`}
+                              </TableCell>
+                            )}
                             <TableCell className="text-right font-extrabold text-slate-900">
                               {absent ? 'ABS' : `${total} / ${maximum}`}
                             </TableCell>
@@ -2887,6 +3008,8 @@ export function ProfilePage({
                       })}
                     </TableBody>
                   </DataTable>
+                    )
+                  })()}
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 bg-slate-50 border border-slate-200/90 rounded-xl">
                     <div>
@@ -3049,6 +3172,36 @@ export function ProfilePage({
             <div className="flex justify-end pt-2">
               <Button variant="primary" onClick={() => setVoucherBlockModal(false)}>
                 OK
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paidReceiptModal && (
+        <div className="modal-overlay" onMouseDown={() => setPaidReceiptModal(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-center gap-3 text-emerald-700">
+              <CheckCircle2 size={24} />
+              <h3 className="text-lg font-bold text-slate-900">Already paid</h3>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {student.name} has already paid for {paidReceiptModal.month}. Print the receipt instead?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setPaidReceiptModal(null)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                icon={Printer}
+                onClick={() => {
+                  const target = paidReceiptModal
+                  setPaidReceiptModal(null)
+                  openVoucher(target.month, target.title, { forceReceipt: true })
+                }}
+              >
+                Print receipt
               </Button>
             </div>
           </div>
@@ -3321,6 +3474,7 @@ function FamilyPaymentModal({
 
 function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, onClose, onRefresh, role = 'Admin', username = 'Admin', onPreview }) {
   const isOwner = role === 'Owner'
+  const [actionError, setActionError] = useState('')
 
   const studentPayments = payments.filter((p) =>
     (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
@@ -3330,26 +3484,29 @@ function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, 
 
   const totalReceived = studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
   const remaining = Math.max(0, totalPayable - totalReceived)
+  const excessAmount = Math.max(0, totalReceived - totalPayable)
 
   const handleDelete = async (paymentId) => {
     if (!isOwner) return
+    setActionError('')
     const reason = window.prompt(`Enter a reason for deleting this payment of Rs. ${formatMoney(studentPayments.find((p) => p.id === paymentId)?.amount || 0)}:`)
     if (reason === null) return
     try {
       await dataAdapter.deletePayment(paymentId, username, role, reason)
       await onRefresh()
     } catch (err) {
-      alert(`Could not delete payment: ${err.message}`)
+      setActionError(`Could not delete payment: ${err.message}`)
     }
   }
 
   const handleEdit = async (payment) => {
     if (!isOwner) return
+    setActionError('')
     const newAmountStr = window.prompt(`Enter new amount for payment ${payment.receiptNo || ''}:`, String(payment.amount))
     if (newAmountStr === null) return
     const newAmount = Number(newAmountStr)
-    if (!Number.isFinite(newAmount) || newAmount <= 0) {
-      alert('Please enter a valid positive amount.')
+    if (!Number.isFinite(newAmount) || newAmount < 0) {
+      setActionError('Please enter a valid amount of zero or more.')
       return
     }
     const newDate = window.prompt(`Enter new payment date (YYYY-MM-DD):`, payment.date || new Date().toISOString().slice(0, 10))
@@ -3360,7 +3517,7 @@ function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, 
       await dataAdapter.editPayment(payment.id, newAmount, newDate, username, role, reason)
       await onRefresh()
     } catch (err) {
-      alert(`Could not edit payment: ${err.message}`)
+      setActionError(`Could not edit payment: ${err.message}`)
     }
   }
 
@@ -3393,6 +3550,21 @@ function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, 
               <strong className="text-slate-900 text-sm">{formatMoney(remaining)}</strong>
             </div>
           </div>
+
+          {excessAmount > 0 && (
+            <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold rounded-xl flex items-center justify-between gap-2">
+              <span>Received exceeds Total Payable. Owner can resolve in Reports → Fee audit.</span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+                Overpaid by {formatMoney(excessAmount)}
+              </span>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-xl" role="alert">
+              {actionError}
+            </div>
+          )}
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
             <table className="w-full text-xs text-left">
@@ -3427,6 +3599,7 @@ function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, 
                               type: 'vouchers',
                               students: [student],
                               month,
+                              isReceipt: true,
                               title: `Fee Receipt · ${student.name}`,
                               summary: `Receipt ${p.receiptNo || ''} · ${month}`,
                             })}
@@ -3571,7 +3744,27 @@ export function FeeRegister({
   const [familyModal, setFamilyModal] = useState(null)
   const [paymentHistoryModal, setPaymentHistoryModal] = useState(null)
   const [recalculateModal, setRecalculateModal] = useState(null)
+  const [voucherBlockModal, setVoucherBlockModal] = useState(null)
+  const [paidReceiptModal, setPaidReceiptModal] = useState(null)
   const [guideDismissed, setGuideDismissed] = useState(() => localStorage.getItem('ams-fee-guide-dismissed') === 'true')
+
+  const openIndividualVoucher = (student, status) => {
+    if (isNoFeeStudent(student, state?.settings) || status === 'No Fee') {
+      setVoucherBlockModal({ student })
+      return
+    }
+    if (status === 'Paid') {
+      setPaidReceiptModal({ student, month })
+      return
+    }
+    onPreview?.({
+      type: 'vouchers',
+      students: [student],
+      month,
+      title: 'Student fee voucher',
+      summary: `${student.name} · ${month}`,
+    })
+  }
 
   const hasBillsThisMonth = (state?.bills || []).some((b) => b.month === month)
   const targetDate = parseMonthYear(month)
@@ -3596,57 +3789,53 @@ export function FeeRegister({
     return map
   }, [allStudents])
 
-  // Compute student dynamic account data
+  // Compute student dynamic account data via single fee-engine selector
   const studentAccountData = useMemo(() => {
     const map = new Map()
     for (const student of allStudents) {
-      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-      const isNoFee = isNoFeeStudent(student, state?.settings) || Boolean(bill.noFee)
-
-      const studentPayments = (state?.payments || []).filter((p) =>
-        (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.id) ||
-         String(p.studentId) === String(student.regNo) || String(p.regNo) === String(student.regNo)) &&
-        p.month === month
-      )
-
-      const totalPayable = isNoFee ? 0 : Number(bill.totalPayable || 0)
-      const arrears = isNoFee ? 0 : Number(bill.arrears || 0)
-      const chargesThisMonth = isNoFee ? 0 : Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
-        + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
-
-      const alreadyReceived = isNoFee ? 0 : studentPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
-      const remainingDues = isNoFee ? 0 : Math.max(0, totalPayable - alreadyReceived)
+      const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || null
+      const acc = resolveStudentMonthAccount({
+        student,
+        bill,
+        bills,
+        payments: state?.payments || [],
+        settings: state?.settings,
+        month,
+        advanceCredits: state?.advanceCredits || [],
+      })
 
       const draft = drafts[student.id] || { receiveNow: '', error: '' }
-      const enteredNow = isNoFee ? 0 : Number(draft.receiveNow || 0)
-      const liveRemaining = isNoFee ? 0 : Math.max(0, remainingDues - enteredNow)
+      const enteredNow = acc.noFee ? 0 : Number(draft.receiveNow || 0)
+      const liveRemaining = acc.noFee ? 0 : Math.max(0, acc.remaining - enteredNow)
 
-      const status = isNoFee
+      const status = acc.noFee
         ? 'No Fee'
-        : liveRemaining === 0 && (totalPayable > 0 || alreadyReceived + enteredNow > 0)
+        : liveRemaining === 0 && (acc.totalPayable > 0 || acc.alreadyReceived + enteredNow > 0)
         ? 'Paid'
-        : (alreadyReceived + enteredNow > 0)
+        : (acc.alreadyReceived + enteredNow > 0)
         ? 'Partial'
         : 'Unpaid'
 
       map.set(student.id, {
         student,
-        bill,
-        isNoFee,
-        totalPayable,
-        arrears,
-        chargesThisMonth,
-        alreadyReceived,
-        remainingDues,
+        bill: bill || {},
+        isNoFee: acc.noFee,
+        totalPayable: acc.totalPayable,
+        arrears: acc.arrears,
+        chargesThisMonth: acc.charges,
+        alreadyReceived: acc.alreadyReceived,
+        remainingDues: acc.remaining,
+        excessAmount: acc.excessAmount,
+        isOverpaid: acc.isOverpaid,
         enteredNow,
         liveRemaining,
         status,
         draft,
-        studentPayments,
+        studentPayments: acc.payments,
       })
     }
     return map
-  }, [allStudents, bills, state?.payments, state?.settings, month, drafts])
+  }, [allStudents, bills, state?.payments, state?.settings, state?.advanceCredits, month, drafts])
 
   const visibleStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -3953,7 +4142,7 @@ export function FeeRegister({
                 payments={state?.payments || []}
               />
             </div>
-            <div className="w-40">
+            <div className="w-full sm:w-44">
               <Select
                 label="Class Filter"
                 value={classFilter}
@@ -3968,7 +4157,7 @@ export function FeeRegister({
                 options={classes}
               />
             </div>
-            <div className="w-56 pt-6">
+            <div className="w-full sm:w-56 sm:pt-6">
               <Input
                 aria-label="Search name, reg, family"
                 placeholder="Search name, reg, family…"
@@ -3976,13 +4165,13 @@ export function FeeRegister({
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
-            <div className="pt-6 flex flex-wrap items-center gap-1.5">
+            <div className="pt-1 sm:pt-6 flex flex-wrap items-center gap-1.5">
               {['All', 'Received', 'Partial', 'Not received', 'No Fee'].map((chip) => (
                 <button
                   key={chip}
                   type="button"
                   onClick={() => setStatusFilter(chip)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold transition-all ${
                     statusFilter === chip || (chip === 'Received' && statusFilter === 'Paid') || (chip === 'Not received' && statusFilter === 'Unpaid')
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -3994,7 +4183,7 @@ export function FeeRegister({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pt-2 lg:pt-6">
+          <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-6">
             <Button
               variant="secondary"
               icon={RotateCcw}
@@ -4067,7 +4256,7 @@ export function FeeRegister({
       ) : (
         <>
           {/* Summary Cards with Click-to-filter */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div
               role="button"
               tabIndex={0}
@@ -4463,12 +4652,19 @@ export function FeeRegister({
                                 </TableCell>
 
                                 <TableCell className="text-center">
-                                  <FeeStatusChip
-                                    status={status}
-                                    remaining={liveRemaining}
-                                    date={paymentDate}
-                                    isJustSaved={justSavedIds.has(student.id)}
-                                  />
+                                  <div className="flex flex-wrap items-center justify-center gap-1">
+                                    <FeeStatusChip
+                                      status={status}
+                                      remaining={liveRemaining}
+                                      date={paymentDate}
+                                      isJustSaved={justSavedIds.has(student.id)}
+                                    />
+                                    {acc.isOverpaid && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                        Overpaid by {formatMoney(acc.excessAmount)}
+                                      </span>
+                                    )}
+                                  </div>
                                 </TableCell>
 
                                 <TableCell className="text-center">
@@ -4486,6 +4682,17 @@ export function FeeRegister({
                                     >
                                       Paid in full
                                     </button>
+                                    {onPreview && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openIndividualVoucher(student, status)}
+                                        className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                        title={`Print voucher for ${student.name}`}
+                                        aria-label={`Voucher for ${student.name}`}
+                                      >
+                                        <Printer size={16} />
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setPaymentHistoryModal({
@@ -4625,12 +4832,19 @@ export function FeeRegister({
                       </TableCell>
 
                       <TableCell className="text-center">
-                        <FeeStatusChip
-                          status={status}
-                          remaining={liveRemaining}
-                          date={paymentDate}
-                          isJustSaved={justSavedIds.has(student.id)}
-                        />
+                        <div className="flex flex-wrap items-center justify-center gap-1">
+                          <FeeStatusChip
+                            status={status}
+                            remaining={liveRemaining}
+                            date={paymentDate}
+                            isJustSaved={justSavedIds.has(student.id)}
+                          />
+                          {acc.isOverpaid && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                              Overpaid by {formatMoney(acc.excessAmount)}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
 
                       <TableCell className="text-center">
@@ -4648,6 +4862,17 @@ export function FeeRegister({
                           >
                             Paid in full
                           </button>
+                          {onPreview && (
+                            <button
+                              type="button"
+                              onClick={() => openIndividualVoucher(student, status)}
+                              className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                              title={`Print voucher for ${student.name}`}
+                              aria-label={`Voucher for ${student.name}`}
+                            >
+                              <Printer size={16} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setPaymentHistoryModal({
@@ -4769,6 +4994,60 @@ export function FeeRegister({
           onConfirm={confirmRecalculation}
         />
       )}
+
+      {/* No Fee Block Modal */}
+      {voucherBlockModal && (
+        <div className="modal-overlay" onMouseDown={() => setVoucherBlockModal(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-center gap-3 text-amber-600">
+              <AlertTriangle size={24} />
+              <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Voucher cannot be printed. {voucherBlockModal.student.name} is a {voucherBlockModal.student.exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+            </p>
+            <div className="flex justify-end pt-2">
+              <Button variant="primary" onClick={() => setVoucherBlockModal(null)}>OK</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Already Paid Receipt Modal */}
+      {paidReceiptModal && (
+        <div className="modal-overlay" onMouseDown={() => setPaidReceiptModal(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-center gap-3 text-emerald-700">
+              <CheckCircle2 size={24} />
+              <h3 className="text-lg font-bold text-slate-900">Already paid</h3>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {paidReceiptModal.student.name} has already paid for {paidReceiptModal.month}. Print the receipt instead?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setPaidReceiptModal(null)}>Close</Button>
+              <Button
+                variant="primary"
+                icon={Printer}
+                onClick={() => {
+                  const target = paidReceiptModal
+                  setPaidReceiptModal(null)
+                  onPreview?.({
+                    type: 'vouchers',
+                    students: [target.student],
+                    month: target.month,
+                    isReceipt: true,
+                    title: `Fee Receipt · ${target.month}`,
+                    summary: `${target.student.name} · ${target.month}`,
+                  })
+                }}
+              >
+                Print receipt
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -4804,17 +5083,106 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
 }
 
 export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview, role, state }) {
-  const noFeeStudents = students.filter((s) => !canPrintVoucher(s, state?.settings))
-  const eligible = students.filter((student) => canPrintVoucher(student, state?.settings) && Number(bills.get(String(student.id))?.totalPayable || 0) > 0)
-  const skipped = noFeeStudents.length
-  const [selected, setSelected] = useState([])
-  const toggle = (id) => setSelected(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id])
-  const selectedEligible = selected.length ? eligible.filter((student) => selected.includes(student.id)) : eligible
+  const [eligibilityFilter, setEligibilityFilter] = useState('All eligible')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [selectedIds, setSelectedIds] = useState([])
+  const [hasCustomizedSelection, setHasCustomizedSelection] = useState(false)
+  const selectAllRef = useRef(null)
+
+  const studentRows = useMemo(() => students.map((student) => {
+    const bill = bills?.get ? (bills.get(String(student.id)) || bills.get(String(student.regNo))) : null
+    const account = resolveStudentMonthAccount({
+      student,
+      bill,
+      bills,
+      payments: state?.payments || [],
+      settings: state?.settings,
+      month,
+      advanceCredits: state?.advanceCredits || [],
+    })
+    const eligible = canPrintVoucher(student, month, {
+      account,
+      settings: state?.settings,
+    })
+    return { student, account, eligible }
+  }), [students, bills, state?.payments, state?.settings, state?.advanceCredits, month])
+
+  const eligibleRows = useMemo(() => studentRows.filter((r) => r.eligible), [studentRows])
+  const paidRows = useMemo(() => studentRows.filter((r) => !r.eligible && !r.account.noFee && r.account.status === 'Paid'), [studentRows])
+  const noFeeRows = useMemo(() => studentRows.filter((r) => r.account.noFee || r.account.status === 'No Fee'), [studentRows])
+
+  useEffect(() => {
+    const validEligibleIds = eligibleRows.map((r) => String(r.student.id))
+    const validSet = new Set(validEligibleIds)
+    if (!hasCustomizedSelection) {
+      setSelectedIds(validEligibleIds)
+    } else {
+      setSelectedIds((prev) => prev.filter((id) => validSet.has(String(id))))
+    }
+  }, [eligibleRows, hasCustomizedSelection])
+
+  const normalizedQuery = searchTerm.trim().toLowerCase()
+  const matchesQuery = (student) => {
+    if (!normalizedQuery) return true
+    return `${student.name} ${student.regNo} ${student.className} ${student.fatherName || ''}`.toLowerCase().includes(normalizedQuery)
+  }
+
+  const visibleEligibleRows = useMemo(() => eligibleRows.filter(({ student, account }) => {
+    if (!matchesQuery(student)) return false
+    if (eligibilityFilter === 'Unpaid') return account.status === 'Unpaid'
+    if (eligibilityFilter === 'Partial') return account.status === 'Partial'
+    return true
+  }), [eligibleRows, eligibilityFilter, normalizedQuery])
+
+  const selectedSet = useMemo(() => new Set(selectedIds.map(String)), [selectedIds])
+  const filteredEligibleIds = useMemo(() => visibleEligibleRows.map((r) => String(r.student.id)), [visibleEligibleRows])
+  const selectedInFilteredCount = filteredEligibleIds.filter((id) => selectedSet.has(id)).length
+  const allFilteredSelected = filteredEligibleIds.length > 0 && selectedInFilteredCount === filteredEligibleIds.length
+  const someFilteredSelected = selectedInFilteredCount > 0 && !allFilteredSelected
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected
+    }
+  }, [someFilteredSelected])
+
+  const toggleStudent = (id) => {
+    const sid = String(id)
+    setHasCustomizedSelection(true)
+    setSelectedIds((curr) => curr.includes(sid) ? curr.filter((item) => item !== sid) : [...curr, sid])
+  }
+
+  const handleSelectAllFiltered = () => {
+    setHasCustomizedSelection(true)
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredEligibleIds)
+      setSelectedIds((curr) => curr.filter((id) => !filteredSet.has(String(id))))
+    } else {
+      setSelectedIds((curr) => Array.from(new Set([...curr.map(String), ...filteredEligibleIds])))
+    }
+  }
+
+  const selectAllEligible = () => {
+    setHasCustomizedSelection(true)
+    setSelectedIds(eligibleRows.map((r) => String(r.student.id)))
+  }
+
+  const clearSelection = () => {
+    setHasCustomizedSelection(true)
+    setSelectedIds([])
+  }
+
+  const selectedEligibleRows = eligibleRows.filter((r) => selectedSet.has(String(r.student.id)))
+  const selectedEligibleStudents = selectedEligibleRows.map((r) => r.student)
+  const everyonePaid = students.length > 0 && eligibleRows.length === 0 && paidRows.length > 0
+  const selectedRemainingTotal = selectedEligibleRows.reduce((sum, r) => sum + r.account.remaining, 0)
+
   const previewData = {
     type: 'vouchers',
-    students: selectedEligible,
+    students: selectedEligibleStudents,
+    month,
     title: 'Fee slip preview',
-    summary: `${selectedEligible.length} vouchers, ${skipped} skipped (No Fee)`,
+    summary: `${selectedEligibleStudents.length} vouchers · ${paidRows.length} already paid · ${noFeeRows.length} No Fee`,
   }
 
   const targetDate = parseMonthYear(month)
@@ -4865,57 +5233,180 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
             )}
           </div>
         </section>
+
         <section className="panel grid-panel print-station">
           <div className="panel-heading">
             <div>
               <span className="eyebrow">PRINT STATION</span>
               <h3>Fee vouchers</h3>
-              <p>Preview your student slips before you send them to the printer.</p>
+              <p>Preview your student slips before you send them to the printer. Paid &amp; No Fee students are excluded automatically.</p>
             </div>
             <button
               className="print-button"
-              disabled={selectedEligible.length === 0}
+              disabled={selectedEligibleStudents.length === 0 || everyonePaid}
               onClick={() => onPreview(previewData)}
-              title={selectedEligible.length === 0 ? 'No billable students selected' : 'Preview & print fee slips'}
+              title={selectedEligibleStudents.length === 0 ? 'Select at least one eligible student to print' : 'Preview & print fee slips'}
             >
-              <Printer size={18} />Preview & print
+              <Printer size={18} />Preview &amp; print
             </button>
           </div>
 
-          {noFeeStudents.length > 0 && (
-            <div className="p-3 my-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-medium">
-              <strong>{noFeeStudents.length} student{noFeeStudents.length === 1 ? ' was' : 's were'} skipped because they are No Fee students (Orphan / Staff Child):</strong>{' '}
-              {noFeeStudents.map((s) => `${s.name} (${s.exemptionStatus || 'No Fee'})`).join(', ')}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 break-words">
+            <span data-testid="bills-counter-line">
+              {eligibleRows.length} vouchers ready, {paidRows.length} already paid, {noFeeRows.length} No Fee
+            </span>
+            <span className="text-blue-800 font-bold" data-testid="bills-selected-counter">
+              {selectedEligibleStudents.length} selected · Total to collect: {formatMoney(selectedRemainingTotal)}
+            </span>
+          </div>
+
+          {everyonePaid && (
+            <div className="p-4 my-3 bg-emerald-50 border border-emerald-300 rounded-xl text-sm text-emerald-900 font-bold flex items-center gap-2">
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+              <span>Everybody has paid for this month. No vouchers needed.</span>
             </div>
           )}
 
-          <div className="print-counts">
-            <span><strong>{selectedEligible.length}</strong> vouchers ready</span>
-            <span><strong>{skipped}</strong> skipped (No Fee)</span>
-            <span><strong>{stateMoney(selectedEligible, bills)}</strong> total billed</span>
+          {/* Filter Chips & Search */}
+          <div className="flex flex-wrap items-center justify-between gap-3 my-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['All eligible', 'Unpaid', 'Partial'].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setEligibilityFilter(chip)}
+                  className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold transition-all ${
+                    eligibilityFilter === chip
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            <div className="w-full sm:w-64">
+              <Input
+                aria-label="Search vouchers"
+                placeholder="Search student name or Reg. No."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
           </div>
+
+          {/* Selection Controls Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl mb-3">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                aria-label="Select all"
+                checked={allFilteredSelected}
+                disabled={filteredEligibleIds.length === 0}
+                onChange={handleSelectAllFiltered}
+              />
+              <span>Select all ({filteredEligibleIds.length} shown)</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="secondary-button text-xs py-1 px-2.5"
+                disabled={eligibleRows.length === 0}
+                onClick={selectAllEligible}
+              >
+                Select all {eligibleRows.length} eligible students
+              </button>
+              <button
+                type="button"
+                className="secondary-button text-xs py-1 px-2.5"
+                disabled={selectedIds.length === 0}
+                onClick={clearSelection}
+              >
+                Clear selection
+              </button>
+            </div>
+          </div>
+
+          {/* Selectable Eligible Rows */}
           <div className="voucher-list">
-            {students.map((student) => {
-              const isNoFee = !canPrintVoucher(student, state?.settings)
-              const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-              return (
-                <label key={student.id} className="voucher-row">
+            {visibleEligibleRows.length > 0 ? (
+              visibleEligibleRows.map(({ student, account }) => (
+                <label key={student.id} data-voucher-student-id={student.id} className="voucher-row">
                   <input
                     type="checkbox"
-                    checked={selected.includes(student.id)}
-                    disabled={isNoFee}
-                    onChange={() => toggle(student.id)}
+                    checked={selectedSet.has(String(student.id))}
+                    onChange={() => toggleStudent(student.id)}
                   />
                   <span>
                     {student.name}
-                    <small>{student.className} · {student.regNo} {isNoFee ? `· ${student.exemptionStatus || 'No Fee'}` : ''}</small>
+                    <small>
+                      {student.className} · {student.regNo}
+                      {account.alreadyReceived > 0 ? ` · Received ${formatMoney(account.alreadyReceived)} · ` : ' · '}
+                      Remaining {formatMoney(account.remaining)}
+                    </small>
                   </span>
-                  <strong>{formatMoney(bill.totalPayable || 0)}</strong>
-                  <FeeStatusChip status={isNoFee ? 'No Fee' : 'Unpaid'} />
+                  <strong>{formatMoney(account.remaining)}</strong>
+                  <FeeStatusChip status={account.status} remaining={account.remaining} date={account.paymentDate} />
                 </label>
+              ))
+            ) : (
+              !everyonePaid && (
+                <p className="text-xs text-slate-500 p-3">No eligible students match the current filter.</p>
               )
-            })}
+            )}
           </div>
+
+          {/* Collapsible Ineligible Notices (Paid & No Fee) */}
+          {paidRows.length > 0 && (
+            <details className="mt-4 p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs text-emerald-900">
+              <summary className="cursor-pointer font-bold select-none flex flex-wrap items-center justify-between gap-2">
+                <span>Not printed: {paidRows.length} already paid</span>
+              </summary>
+              <div className="mt-2 space-y-1.5">
+                {paidRows.filter(({ student }) => matchesQuery(student)).map(({ student, account }) => (
+                  <label
+                    key={student.id}
+                    data-voucher-student-id={student.id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2 bg-white/80 rounded-lg border border-emerald-100 break-words opacity-85"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <input type="checkbox" disabled checked={false} readOnly />
+                      <span className="font-bold text-slate-800 break-words">{student.name}</span>
+                      <span className="text-slate-500">({student.className})</span>
+                      <span className="text-emerald-700 break-words">· Already paid ({formatMoney(account.alreadyReceived)} received)</span>
+                    </div>
+                    <FeeStatusChip status={account.status} remaining={account.remaining} date={account.paymentDate} />
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
+
+          {noFeeRows.length > 0 && (
+            <details className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+              <summary className="cursor-pointer font-bold select-none flex flex-wrap items-center justify-between gap-2">
+                <span>Not printed: {noFeeRows.length} No Fee students</span>
+              </summary>
+              <div className="mt-2 space-y-1.5">
+                {noFeeRows.filter(({ student }) => matchesQuery(student)).map(({ student, account }) => (
+                  <label
+                    key={student.id}
+                    data-voucher-student-id={student.id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2 bg-white/80 rounded-lg border border-amber-100 break-words opacity-85"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <input type="checkbox" disabled checked={false} readOnly />
+                      <span className="font-bold text-slate-800 break-words">{student.name}</span>
+                      <span className="text-slate-500">({student.className})</span>
+                      <span className="text-amber-800 break-words">· {student.exemptionStatus || 'No Fee'} (exempt)</span>
+                    </div>
+                    <FeeStatusChip status={account.status} remaining={account.remaining} />
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
         </section>
       </div>
     </div>
@@ -5038,15 +5529,17 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       e.preventDefault()
       if (field === 'written') {
         const oralInput = document.getElementById(`score-${index}-oral`)
-        if (oralInput) oralInput.focus()
-      } else if (field === 'oral') {
-        if (index < draftMarks.length - 1) {
-          const nextWritten = document.getElementById(`score-${index + 1}-written`)
-          if (nextWritten) nextWritten.focus()
-        } else {
-          const saveBtn = document.getElementById('save-marks-btn')
-          if (saveBtn) saveBtn.focus()
+        if (oralInput) {
+          oralInput.focus()
+          return
         }
+      }
+      if (index < draftMarks.length - 1) {
+        const nextWritten = document.getElementById(`score-${index + 1}-written`)
+        if (nextWritten) nextWritten.focus()
+      } else {
+        const saveBtn = document.getElementById('save-marks-btn')
+        if (saveBtn) saveBtn.focus()
       }
     }
   }
@@ -5443,12 +5936,15 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               </CardHeader>
 
               <CardContent className="space-y-6 pt-2">
+                {(() => {
+                  const showOralColumn = draftMarks.some((m) => Number(m.maxOral || 0) > 0)
+                  return (
                 <DataTable>
                   <TableHead>
                     <TableRow>
                       <TableHeaderCell>Subject</TableHeaderCell>
                       <TableHeaderCell className="w-48">Written Marks</TableHeaderCell>
-                      <TableHeaderCell className="w-48">Oral Marks</TableHeaderCell>
+                      {showOralColumn && <TableHeaderCell className="w-48">Oral Marks</TableHeaderCell>}
                       <TableHeaderCell className="w-36 text-center">Subject Total</TableHeaderCell>
                       <TableHeaderCell className="w-24 text-center">Absent</TableHeaderCell>
                     </TableRow>
@@ -5480,25 +5976,31 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                               )}
                             </div>
                           </TableCell>
-                          <TableCell>
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2">
-                                <NumberField
-                                  id={`score-${index}-oral`}
-                                  allowDecimal
-                                  aria-label={`${mark.subject} Oral marks`}
-                                  value={mark.oral}
-                                  disabled={mark.absent}
-                                  onChange={(e) => updateScore(index, 'oral', e.target.value)}
-                                  onKeyDown={(e) => handleScoreKeyDown(e, index, 'oral')}
-                                />
-                                <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxOral}</span>
-                              </div>
-                              {errors[`${mark.subject}:oral`] && (
-                                <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:oral`]}</p>
+                          {showOralColumn && (
+                            <TableCell>
+                              {Number(mark.maxOral || 0) > 0 ? (
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2">
+                                    <NumberField
+                                      id={`score-${index}-oral`}
+                                      allowDecimal
+                                      aria-label={`${mark.subject} Oral marks`}
+                                      value={mark.oral}
+                                      disabled={mark.absent}
+                                      onChange={(e) => updateScore(index, 'oral', e.target.value)}
+                                      onKeyDown={(e) => handleScoreKeyDown(e, index, 'oral')}
+                                    />
+                                    <span className="text-xs font-bold text-slate-400 whitespace-nowrap">/ {mark.maxOral}</span>
+                                  </div>
+                                  {errors[`${mark.subject}:oral`] && (
+                                    <p className="text-xs text-red-600 font-semibold">{errors[`${mark.subject}:oral`]}</p>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-400 italic">No oral exam</span>
                               )}
-                            </div>
-                          </TableCell>
+                            </TableCell>
+                          )}
                           <TableCell className="text-center">
                             {mark.absent ? (
                               <Badge variant="danger" className="font-extrabold px-2.5 py-1">ABS</Badge>
@@ -5522,6 +6024,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     })}
                   </TableBody>
                 </DataTable>
+                  )
+                })()}
 
                 {/* Live Performance KPI Summary Tiles */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2">
@@ -5638,6 +6142,13 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               message="Choose an academic class with active students to record examination marks."
             />
           )}
+
+          <ResultCardsPrintSection
+            className={className}
+            classStudents={classStudents}
+            classResults={classResults}
+            onPrintSelected={(chosenStudents, chosenResults) => handlePrintResultCards(chosenStudents, chosenResults)}
+          />
         </div>
       )}
 
@@ -6531,9 +7042,30 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
   )
 }
 
-export function ReportsPage({ students, bills, payments, month, setMonth, onPreview, role = 'Admin', refresh, flash }) {
-  const defaulters = students.filter((student) => (bills.get(String(student.id))?.remaining || 0) > 0)
-  const collected = students.reduce((sum, student) => sum + Number(bills.get(String(student.id))?.received || 0), 0)
+export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETTINGS, advanceCredits = [], month, setMonth, onPreview, role = 'Admin', username = 'Owner', refresh, flash }) {
+  const accountsByStudent = new Map(
+    students.map((student) => {
+      const bill = bills?.get ? (bills.get(String(student.id)) || bills.get(String(student.regNo))) : null
+      return [
+        String(student.id),
+        resolveStudentMonthAccount({
+          student,
+          bill,
+          bills,
+          payments,
+          settings,
+          month,
+          advanceCredits,
+        }),
+      ]
+    })
+  )
+  const getAccount = (student) => accountsByStudent.get(String(student.id)) || {
+    totalPayable: 0, alreadyReceived: 0, remaining: 0, excessAmount: 0, isOverpaid: false, status: 'Unpaid',
+  }
+  const defaulters = students.filter((student) => getAccount(student).remaining > 0)
+  const overpaidStudents = students.filter((student) => getAccount(student).isOverpaid)
+  const collected = students.reduce((sum, student) => sum + getAccount(student).alreadyReceived, 0)
   const monthPayments = payments.filter((payment) => payment.month === month)
   const dailyCollections = [...monthPayments.reduce((grouped, payment) => {
     const date = String(payment.date || '').slice(0, 10) || 'Date not recorded'
@@ -6542,17 +7074,19 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
   }, new Map())].sort(([left], [right]) => right.localeCompare(left))
   const classSummaries = [...students.reduce((grouped, student) => {
     const summary = grouped.get(student.className) || { count: 0, expected: 0, received: 0, remaining: 0 }
-    const bill = bills.get(String(student.id)) || {}
+    const acc = getAccount(student)
     summary.count += 1
-    summary.expected += Number(bill.totalPayable || 0)
-    summary.received += Number(bill.received || 0)
-    summary.remaining += Math.max(0, Number(bill.totalPayable || 0) - Number(bill.received || 0))
+    summary.expected += acc.totalPayable
+    summary.received += acc.alreadyReceived
+    summary.remaining += acc.remaining
     grouped.set(student.className, summary)
     return grouped
   }, new Map())]
 
   const [runningAudit, setRunningAudit] = useState(false)
   const [auditResult, setAuditResult] = useState(null)
+  const [resolvingKey, setResolvingKey] = useState('')
+  const [correctModal, setCorrectModal] = useState(null)
 
   const runFeeAudit = async () => {
     try {
@@ -6564,10 +7098,61 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
       } else {
         flash?.(res.message, 'error')
       }
+      return res
     } catch (err) {
       flash?.(`Fee audit failed: ${err.message}`, 'error')
+      return null
     } finally {
       setRunningAudit(false)
+    }
+  }
+
+  const handleCarryForward = async (overpayment) => {
+    try {
+      setResolvingKey(overpayment.id)
+      const credit = await dataAdapter.carryOverpaymentForward(
+        { studentId: overpayment.studentId, month: overpayment.month },
+        username || 'Owner',
+        role
+      )
+      if (refresh) await refresh()
+      await runFeeAudit()
+      flash?.(`Carried ${formatMoney(credit.amount)} forward as advance credit to ${credit.toMonth}.`, 'success')
+    } catch (err) {
+      flash?.(`Could not carry forward credit: ${err.message}`, 'error')
+    } finally {
+      setResolvingKey('')
+    }
+  }
+
+  const submitCorrectPayment = async (e) => {
+    e.preventDefault()
+    if (!correctModal) return
+    const numAmount = Number(correctModal.newAmount)
+    if (!Number.isFinite(numAmount) || numAmount < 0) {
+      setCorrectModal((curr) => ({ ...curr, error: 'Enter a valid amount of zero or more.' }))
+      return
+    }
+    try {
+      setResolvingKey(correctModal.overpayment.id)
+      await dataAdapter.correctOverpaymentPayment(
+        {
+          paymentId: correctModal.paymentId,
+          newAmount: numAmount,
+          newDate: correctModal.newDate,
+          reason: correctModal.reason,
+        },
+        username || 'Owner',
+        role
+      )
+      setCorrectModal(null)
+      if (refresh) await refresh()
+      await runFeeAudit()
+      flash?.('Payment amount corrected and logged in History.', 'success')
+    } catch (err) {
+      setCorrectModal((curr) => ({ ...curr, error: err.message }))
+    } finally {
+      setResolvingKey('')
     }
   }
 
@@ -6581,9 +7166,25 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
       <div className="report-layout">
         <div className="report-cards">
           <article className="stat-card"><span className="stat-label">Students with a balance</span><strong>{defaulters.length}</strong><small>{month}</small></article>
-          <article className="stat-card"><span className="stat-label">Outstanding total</span><strong>{formatMoney(defaulters.reduce((sum, student) => sum + bills.get(String(student.id)).remaining, 0))}</strong><small>Remaining to collect</small></article>
+          <article className="stat-card"><span className="stat-label">Outstanding total</span><strong>{formatMoney(defaulters.reduce((sum, student) => sum + getAccount(student).remaining, 0))}</strong><small>Remaining to collect</small></article>
           <article className="stat-card"><span className="stat-label">Payments received</span><strong>{formatMoney(collected)}</strong><small>{month}</small></article>
         </div>
+
+        {overpaidStudents.length > 0 && (
+          <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-900">
+            <span>{overpaidStudents.length} student{overpaidStudents.length === 1 ? ' has' : 's have'} Received &gt; Total payable in {month}.</span>
+            <div className="flex flex-wrap gap-1.5">
+              {overpaidStudents.map((s) => {
+                const acc = getAccount(s)
+                return (
+                  <span key={s.id} className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
+                    {s.name}: Overpaid by {formatMoney(acc.excessAmount)}
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {role === 'Owner' && (
           <section className="panel grid-panel">
@@ -6593,7 +7194,7 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
                   <Shield size={18} className="text-blue-700" />
                   <h3>Fee Engine Verification Audit · {month}</h3>
                 </div>
-                <p>Owner-only independent audit comparing current state against pure fee engine rules.</p>
+                <p>Owner-only independent audit checking calculations and overpayments against fee engine rules.</p>
               </div>
               <Button
                 variant="primary"
@@ -6612,46 +7213,121 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
                     <CheckCircle2 size={24} className="text-emerald-600 flex-shrink-0" />
                     <div>
                       <h4 className="font-extrabold text-base">{auditResult.message}</h4>
-                      <p className="text-xs text-emerald-700">All tuition, sibling discounts, paper fund, exam fees, and arrears carry-forward are 100% compliant with school rules.</p>
+                      <p className="text-xs text-emerald-700">All tuition, sibling discounts, paper fund, exam fees, overpayments, and arrears carry-forward are 100% compliant with school rules.</p>
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-4">
                     <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl flex items-center gap-3 text-rose-900">
                       <AlertTriangle size={24} className="text-rose-600 flex-shrink-0" />
                       <div>
                         <h4 className="font-extrabold text-base">{auditResult.message}</h4>
-                        <p className="text-xs text-rose-700">Review discrepancies below. You can recalculate bills for this month in Fee Register.</p>
+                        <p className="text-xs text-rose-700">Review discrepancies and any overpaid accounts below.</p>
                       </div>
                     </div>
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Student</th>
-                            <th>Class</th>
-                            <th>Reg. No.</th>
-                            <th>Issue</th>
-                            <th>Expected Payable</th>
-                            <th>Saved Payable</th>
-                            <th>Difference</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {auditResult.discrepancies.map((d, i) => (
-                            <tr key={i}>
-                              <td>{d.name}</td>
-                              <td>{d.className || '—'}</td>
-                              <td>{d.regNo}</td>
-                              <td className="text-rose-600 font-semibold">{d.issue}</td>
-                              <td>{formatMoney(d.expectedTotal ?? d.expected)}</td>
-                              <td>{d.savedTotal !== null && d.savedTotal !== undefined ? formatMoney(d.savedTotal) : '—'}</td>
-                              <td className="amount-red">{formatMoney(d.difference)}</td>
+
+                    {(auditResult.overpayments || []).length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="text-sm font-extrabold text-rose-900">Overpayments Detected ({auditResult.overpayments.length})</h4>
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Student</th>
+                                <th>Month</th>
+                                <th className="text-right">Total Payable</th>
+                                <th className="text-right">Received</th>
+                                <th>Excess</th>
+                                <th>Owner Resolution</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {auditResult.overpayments.map((op) => {
+                                const latestPayment = (op.payments || [])[op.payments.length - 1]
+                                const targetPay = latestPayment ? Math.max(0, Number(latestPayment.amount || 0) - op.excessAmount) : 0
+                                return (
+                                  <tr key={op.id}>
+                                    <td>
+                                      <strong>{op.name}</strong>
+                                      <div className="text-xs text-slate-500">{op.className} · Reg. {op.regNo}</div>
+                                    </td>
+                                    <td>{op.month}</td>
+                                    <td className="text-right font-bold">{formatMoney(op.totalPayable)}</td>
+                                    <td className="text-right font-bold text-rose-700">{formatMoney(op.received)}</td>
+                                    <td>
+                                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                        Overpaid by {formatMoney(op.excessAmount)}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                          variant="secondary"
+                                          size="sm"
+                                          loading={resolvingKey === op.id}
+                                          onClick={() => handleCarryForward(op)}
+                                        >
+                                          Carry the extra amount forward as advance credit
+                                        </Button>
+                                        {latestPayment && (
+                                          <Button
+                                            variant="danger"
+                                            size="sm"
+                                            disabled={resolvingKey === op.id}
+                                            onClick={() => setCorrectModal({
+                                              overpayment: op,
+                                              paymentId: latestPayment.id,
+                                              originalAmount: Number(latestPayment.amount || 0),
+                                              newAmount: String(targetPay),
+                                              newDate: latestPayment.date || new Date().toISOString().slice(0, 10),
+                                              reason: `Corrected overpayment of Rs. ${op.excessAmount} in ${op.month}`,
+                                              error: '',
+                                            })}
+                                          >
+                                            Correct the payment (edit it down)
+                                          </Button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {(auditResult.discrepancies || []).length > 0 && (
+                      <div className="table-wrap">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Student</th>
+                              <th>Class</th>
+                              <th>Reg. No.</th>
+                              <th>Issue</th>
+                              <th>Expected Payable</th>
+                              <th>Saved Payable</th>
+                              <th>Difference</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody>
+                            {auditResult.discrepancies.map((d, i) => (
+                              <tr key={i}>
+                                <td>{d.name}</td>
+                                <td>{d.className || '—'}</td>
+                                <td>{d.regNo}</td>
+                                <td className="text-rose-600 font-semibold">{d.issue}</td>
+                                <td>{formatMoney(d.expectedTotal ?? d.expected)}</td>
+                                <td>{d.savedTotal !== null && d.savedTotal !== undefined ? formatMoney(d.savedTotal) : '—'}</td>
+                                <td className="amount-red">{formatMoney(d.difference)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -6684,18 +7360,15 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
                 </thead>
                 <tbody>
                   {defaulters.map((student) => {
-                    const bill = bills.get(String(student.id)) || bills.get(String(student.regNo)) || {}
-                    const remaining = Number(bill.remaining || 0)
-                    const received = Number(bill.received || 0)
-                    const status = received > 0 ? 'Partial' : 'Unpaid'
+                    const acc = getAccount(student)
                     return (
-                      <tr key={student.id} className={FeeRowTint(status)}>
+                      <tr key={student.id} className={FeeRowTint(acc.status)}>
                         <td>{student.name}</td>
                         <td>{student.fatherName}</td>
                         <td>{student.className}</td>
                         <td>{student.regNo}</td>
-                        <td><FeeStatusChip status={status} remaining={remaining} /></td>
-                        <td className="amount-red font-bold">{formatMoney(remaining)}</td>
+                        <td><FeeStatusChip status={acc.status} remaining={acc.remaining} date={acc.paymentDate} /></td>
+                        <td className="amount-red font-bold">{formatMoney(acc.remaining)}</td>
                       </tr>
                     )
                   })}
@@ -6707,6 +7380,59 @@ export function ReportsPage({ students, bills, payments, month, setMonth, onPrev
           )}
         </section>
       </div>
+
+      {correctModal && (
+        <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setCorrectModal(null)}>
+          <section className="modal-card max-w-md" role="dialog" aria-modal="true">
+            <div className="modal-heading">
+              <div>
+                <span className="eyebrow">OWNER OVERPAYMENT CORRECTION</span>
+                <h2 className="text-lg font-bold text-slate-900">{correctModal.overpayment.name} · {correctModal.overpayment.month}</h2>
+              </div>
+              <button className="icon-button" onClick={() => setCorrectModal(null)} aria-label="Close"><X size={20} /></button>
+            </div>
+            <form onSubmit={submitCorrectPayment} className="space-y-4">
+              <p className="text-xs text-slate-600">
+                Total payable: <strong>{formatMoney(correctModal.overpayment.totalPayable)}</strong> · Original payment: <strong>{formatMoney(correctModal.originalAmount)}</strong>
+              </p>
+              <NumberField
+                label="Corrected Payment Amount (Rs.)"
+                min={0}
+                max={correctModal.originalAmount}
+                value={correctModal.newAmount}
+                onChange={(e) => setCorrectModal((curr) => ({ ...curr, newAmount: e.target.value, error: '' }))}
+                required
+              />
+              <label className="block text-xs font-bold text-slate-700">
+                Payment Date
+                <input
+                  type="date"
+                  className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm"
+                  value={correctModal.newDate}
+                  onChange={(e) => setCorrectModal((curr) => ({ ...curr, newDate: e.target.value }))}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Reason (logged in History)
+                <input
+                  type="text"
+                  className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm"
+                  value={correctModal.reason}
+                  onChange={(e) => setCorrectModal((curr) => ({ ...curr, reason: e.target.value }))}
+                  required
+                />
+              </label>
+              {correctModal.error && (
+                <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-lg">{correctModal.error}</div>
+              )}
+              <div className="modal-footer pt-2">
+                <Button variant="secondary" type="button" onClick={() => setCorrectModal(null)}>Cancel</Button>
+                <Button variant="primary" type="submit" loading={Boolean(resolvingKey)}>Save Corrected Payment</Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
@@ -6782,6 +7508,19 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
     onChange({ ...subjectsByClass, [className]: reordered.map((subject, row) => ({ ...subject, order: row + 1 })) })
   }
 
+  const classHasOral = subjects.some((s) => Number(s.maxOral || 0) > 0)
+  const toggleClassOral = (enabled) => {
+    onChange({
+      ...subjectsByClass,
+      [className]: subjects.map((s) => {
+        const nextOral = enabled ? (Number(s.maxOral || 0) > 0 ? Number(s.maxOral) : 50) : 0
+        const nextTotal = Number(s.maxWritten || 0) + nextOral
+        const adjustedPass = s.passMarks !== undefined ? Math.min(Number(s.passMarks), nextTotal) : Math.floor(nextTotal * 0.33)
+        return { ...s, maxOral: nextOral, passMarks: adjustedPass }
+      }),
+    })
+  }
+
   return (
     <Card className="mb-6">
       <CardHeader>
@@ -6790,8 +7529,8 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
             <CardTitle>Subjects by Class</CardTitle>
             <CardDescription>Configure subject limits, pass marks, oral & written components, and report card order.</CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-48">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-44">
               <Select
                 aria-label="Class subject settings"
                 value={className}
@@ -6799,6 +7538,15 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
                 options={classNames}
               />
             </div>
+            {subjects.length > 0 && (
+              <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
+                <Switch
+                  label="Class has oral exam"
+                  checked={classHasOral}
+                  onChange={(checked) => toggleClassOral(checked)}
+                />
+              </div>
+            )}
             <Button variant="primary" size="sm" icon={Plus} onClick={add}>Add Subject</Button>
           </div>
         </div>
@@ -8350,15 +9098,336 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   )
 }
 
-export function ImportPage({ imported, errors, onFile, onImport, onFixFamilies }) {
-  return <section className="panel import-panel"><div className="import-illustration"><div><Upload size={28} /></div></div><h2>Bring your Excel register along</h2><p>Choose the school workbook. We’ll check it first so you can fix any mistakes before the import.</p><label className="upload-zone"><Upload size={20} /><span><strong>Choose an Excel workbook</strong><small>.xlsx or .xls format · Your original file stays unchanged</small></span><input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} /></label>{imported && <div className="import-preview"><div className="preview-toolbar"><strong>Preview: {imported.students.length} students found</strong><span className={errors.length ? 'error-indicator' : 'success-indicator'}>{errors.length ? `${errors.length} item${errors.length === 1 ? '' : 's'} need attention` : 'Ready to import'}</span></div>{errors.length > 0 && <div className="import-errors">{errors.map((error, index) => <p key={index}><strong>Row {error.row}:</strong> {error.message}</p>)}</div>}{errors.some((error) => error.message === 'Family ID is missing.') && <button className="secondary-button" onClick={onFixFamilies}>Assign missing family IDs from father names</button>}<div className="table-wrap"><table className="data-table"><thead><tr><th>Name</th><th>Father name</th><th>Family ID</th><th>Class</th><th>Reg. No.</th><th>Status</th></tr></thead><tbody>{imported.students.slice(0, 10).map((student) => <tr key={student.id}><td>{student.name}</td><td>{student.fatherName}</td><td>{student.familyId || <span className="amount-red">Missing</span>}</td><td>{student.className}</td><td>{student.regNo}</td><td>{student.status}</td></tr>)}</tbody></table></div><button className="primary-button import-submit" disabled={errors.length > 0 || !imported.students.length} onClick={onImport}><CheckCircle2 size={17} />Import {imported.students.length} students</button></div>}<a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>Try the sample workbook first <ChevronRight size={14} /></a></section>
+const IMPORT_MAPPING_FIELDS = [
+  ['name', 'Student Name *'],
+  ['fatherName', 'Father Name'],
+  ['regNo', 'Reg. No.'],
+  ['className', 'Class'],
+  ['sex', 'Gender / Sex'],
+  ['familyId', 'Family ID'],
+  ['rollNo', 'Roll No.'],
+  ['monthlyFee', 'Monthly Tuition'],
+  ['arrears', 'Arrears'],
+  ['received', 'Received'],
+  ['status', 'Enrolment Status'],
+  ['exemptionStatus', 'Fee Exemption / No Fee'],
+]
+
+export function ImportPage({ imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse, onFile, onImport, onFixFamilies }) {
+  const sheetNames = inspection?.sheetNames || []
+  const activeSheet = selectedSheet || imported?.meta?.sheetName || sheetNames[0] || ''
+  const headers = inspection?.sheetsMeta?.[activeSheet]?.headers || imported?.meta?.headers || []
+  const currentMapping = Object.keys(mapping || {}).length ? mapping : (imported?.meta?.mapping || {})
+  const hasFamilyErrors = (errors || []).some((error) => error.message === 'Family ID is missing.')
+
+  return (
+    <section className="panel import-panel space-y-5">
+      <div className="import-illustration"><div><Upload size={28} /></div></div>
+      <div>
+        <h2>Bring your Excel register along</h2>
+        <p>Choose any school Excel workbook (.xlsx, .xls, or .csv). We automatically detect sheets and columns so you can review and import real data without reformatting.</p>
+      </div>
+
+      <label className="upload-zone">
+        <Upload size={20} />
+        <span>
+          <strong>Choose an Excel workbook</strong>
+          <small>.xlsx, .xls, or .csv format · Works with standard or custom school sheets</small>
+        </span>
+        <input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} />
+      </label>
+
+      {imported && (
+        <div className="import-preview space-y-4">
+          <div className="preview-toolbar">
+            <strong>Preview: {imported.students.length} students found</strong>
+            <span className={errors.length ? 'error-indicator' : 'success-indicator'}>
+              {errors.length ? `${errors.length} item${errors.length === 1 ? '' : 's'} need attention` : 'Ready to import'}
+            </span>
+          </div>
+
+          {imported.meta?.autoGeneratedRegNos && (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs font-medium text-blue-900">
+              No Registration Number column was found in this sheet, so temporary Reg. Nos. were automatically generated. You can also map an existing column below.
+            </div>
+          )}
+
+          {inspection && sheetNames.length > 0 && (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
+                  Worksheet to import
+                  <select
+                    aria-label="Worksheet to import"
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
+                    value={activeSheet}
+                    onChange={(e) => onReparse?.({ sheetName: e.target.value })}
+                  >
+                    {sheetNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name} ({inspection.sheetsMeta?.[name]?.rowCount || 0} rows)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {imported.meta?.isStandardTemplate && (
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+                    Standard AMS Template Detected
+                  </span>
+                )}
+              </div>
+
+              {headers.length > 0 && (
+                <details open={!imported.meta?.isStandardTemplate || errors.length > 0}>
+                  <summary className="cursor-pointer text-xs font-bold text-blue-800 select-none">
+                    Column mapping ({Object.values(currentMapping).filter(Boolean).length} matched automatically — click to adjust)
+                  </summary>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3">
+                    {IMPORT_MAPPING_FIELDS.map(([field, label]) => (
+                      <label key={field} className="flex flex-col gap-1 text-[11px] font-bold text-slate-600">
+                        {label}
+                        <select
+                          aria-label={`Map ${label}`}
+                          className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
+                          value={currentMapping[field] || ''}
+                          onChange={(e) => onReparse?.({
+                            sheetName: activeSheet,
+                            mapping: { ...currentMapping, [field]: e.target.value },
+                          })}
+                        >
+                          <option value="">— Not in sheet —</option>
+                          {headers.map((h) => (
+                            <option key={h} value={h}>{h}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
+
+          {errors.length > 0 && (
+            <div className="import-errors">
+              {errors.slice(0, 15).map((error, index) => (
+                <p key={index}><strong>Row {error.row}:</strong> {error.message}</p>
+              ))}
+              {errors.length > 15 && <p><strong>+{errors.length - 15} more items</strong> — click Fix below if Family IDs are missing.</p>}
+            </div>
+          )}
+
+          {hasFamilyErrors && (
+            <button type="button" className="secondary-button" onClick={onFixFamilies}>
+              Assign missing family IDs automatically
+            </button>
+          )}
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Father name</th>
+                  <th>Family ID</th>
+                  <th>Class</th>
+                  <th>Reg. No.</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {imported.students.slice(0, 10).map((student) => (
+                  <tr key={student.id}>
+                    <td>{student.name}</td>
+                    <td>{student.fatherName || '—'}</td>
+                    <td>{student.familyId || <span className="amount-red">Missing</span>}</td>
+                    <td>{student.className}</td>
+                    <td>{student.regNo}</td>
+                    <td>{student.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <button
+            type="button"
+            className="primary-button import-submit"
+            disabled={errors.length > 0 || !imported.students.length}
+            onClick={onImport}
+          >
+            <CheckCircle2 size={17} />Import {imported.students.length} students
+          </button>
+        </div>
+      )}
+
+      <a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>
+        Try the sample workbook first <ChevronRight size={14} />
+      </a>
+    </section>
+  )
+}
+
+function ResultCardsPrintSection({ className, classStudents = [], classResults = [], onPrintSelected }) {
+  const [search, setSearch] = useState('')
+  const [selectedIds, setSelectedIds] = useState([])
+  const [hasCustomized, setHasCustomized] = useState(false)
+  const selectAllRef = useRef(null)
+
+  const rows = useMemo(() => classStudents.map((student) => {
+    const result = classResults.find((r) => String(r.id) === String(student.id))
+    const enteredCount = (result?.marks || []).filter((m) =>
+      m.isAbsent || m.written > 0 || m.oral > 0
+    ).length
+    const eligible = enteredCount > 0
+    return { student, result, enteredCount, eligible }
+  }), [classStudents, classResults])
+
+  const eligibleRows = useMemo(() => rows.filter((r) => r.eligible), [rows])
+
+  useEffect(() => {
+    const validIds = eligibleRows.map((r) => String(r.student.id))
+    const validSet = new Set(validIds)
+    if (!hasCustomized) {
+      setSelectedIds(validIds)
+    } else {
+      setSelectedIds((prev) => prev.filter((id) => validSet.has(String(id))))
+    }
+  }, [eligibleRows, hasCustomized])
+
+  const q = search.trim().toLowerCase()
+  const filteredRows = rows.filter(({ student }) =>
+    !q || `${student.name} ${student.regNo} ${student.className}`.toLowerCase().includes(q)
+  )
+  const filteredEligibleIds = filteredRows.filter((r) => r.eligible).map((r) => String(r.student.id))
+  const selectedSet = new Set(selectedIds.map(String))
+  const selectedInFiltered = filteredEligibleIds.filter((id) => selectedSet.has(id)).length
+  const allFilteredSelected = filteredEligibleIds.length > 0 && selectedInFiltered === filteredEligibleIds.length
+  const someFilteredSelected = selectedInFiltered > 0 && !allFilteredSelected
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected
+    }
+  }, [someFilteredSelected])
+
+  const toggle = (id) => {
+    const sid = String(id)
+    setHasCustomized(true)
+    setSelectedIds((curr) => curr.includes(sid) ? curr.filter((x) => x !== sid) : [...curr, sid])
+  }
+
+  const toggleAllFiltered = () => {
+    setHasCustomized(true)
+    if (allFilteredSelected) {
+      const fSet = new Set(filteredEligibleIds)
+      setSelectedIds((curr) => curr.filter((id) => !fSet.has(String(id))))
+    } else {
+      setSelectedIds((curr) => Array.from(new Set([...curr.map(String), ...filteredEligibleIds])))
+    }
+  }
+
+  const selectedStudents = eligibleRows.filter((r) => selectedSet.has(String(r.student.id))).map((r) => r.student)
+  const selectedResults = eligibleRows.filter((r) => selectedSet.has(String(r.student.id))).map((r) => r.result)
+
+  return (
+    <Card className="p-4 md:p-5 space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <span className="eyebrow">RESULT CARDS PRINT LIST</span>
+          <h3 className="text-base font-extrabold text-slate-900">Select students to print result cards · {className}</h3>
+          <p className="text-xs text-slate-500">
+            {eligibleRows.length} eligible with marks entered · {rows.length - eligibleRows.length} pending marks
+          </p>
+        </div>
+        <Button
+          variant="print"
+          icon={Printer}
+          disabled={selectedStudents.length === 0}
+          onClick={() => onPrintSelected(selectedStudents, selectedResults)}
+        >
+          Print Selected Result Cards
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              aria-label="Select all result cards"
+              checked={allFilteredSelected}
+              disabled={filteredEligibleIds.length === 0}
+              onChange={toggleAllFiltered}
+            />
+            <span>Select all ({filteredEligibleIds.length} shown)</span>
+          </label>
+          <span className="text-xs font-bold text-blue-700" data-testid="results-selected-counter">
+            {selectedStudents.length} selected
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-48">
+            <Input
+              aria-label="Filter result cards list"
+              placeholder="Search student…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={eligibleRows.length === 0}
+            onClick={() => {
+              setHasCustomized(true)
+              setSelectedIds(eligibleRows.map((r) => String(r.student.id)))
+            }}
+          >
+            Select all {eligibleRows.length} eligible students
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={selectedIds.length === 0}
+            onClick={() => {
+              setHasCustomized(true)
+              setSelectedIds([])
+            }}
+          >
+            Clear selection
+          </Button>
+        </div>
+      </div>
+
+      <div className="voucher-list max-h-72 overflow-y-auto">
+        {filteredRows.map(({ student, result, eligible }) => (
+          <label key={student.id} className={`voucher-row ${!eligible ? 'opacity-60' : ''}`}>
+            <input
+              type="checkbox"
+              checked={eligible && selectedSet.has(String(student.id))}
+              disabled={!eligible}
+              onChange={() => toggle(student.id)}
+            />
+            <span>
+              {student.name}
+              <small>{student.className} · Reg. {student.regNo} · {!eligible ? 'No marks entered yet' : `${result?.total || 0}/${result?.maximum || 0}`}</small>
+            </span>
+            <strong>{eligible && result ? `${result.percentage.toFixed(1)}%` : 'Pending'}</strong>
+          </label>
+        ))}
+      </div>
+    </Card>
+  )
 }
 
 function FeeRegisterPrint({ preview, state }) {
   const students = preview.students || []
   const month = preview.month || ''
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
-  const bills = preview.bills || new Map()
+  const bills = preview.bills || state.bills || new Map()
   const printDate = new Date().toLocaleDateString('en-GB')
 
   let totalBilled = 0
@@ -8366,19 +9435,27 @@ function FeeRegisterPrint({ preview, state }) {
   let totalRemaining = 0
 
   const rows = students.map((student) => {
-    const b = bills.get ? bills.get(String(student.id)) : state.bills.find((x) => String(x.studentId) === String(student.id) && x.month === month) || {}
-    const charges = (Number(b.tuition || 0) - Number(b.siblingDiscount || 0)) + Number(b.paperFund || 0) + Number(b.examFee || 0) + Number(b.otherCharges || 0)
-    const arrears = Number(b.arrears || 0)
-    const total = Number(b.totalPayable || charges + arrears)
-    const received = Number(b.received || 0)
-    const remaining = Number(b.remaining ?? Math.max(0, total - received))
-    const status = b.noFee ? 'No Fee' : remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid'
+    const acc = resolveStudentMonthAccount({
+      student,
+      bills,
+      payments: state.payments || [],
+      settings,
+      month,
+      advanceCredits: state.advanceCredits || [],
+    })
+    totalBilled += acc.totalPayable
+    totalReceived += acc.alreadyReceived
+    totalRemaining += acc.remaining
 
-    totalBilled += total
-    totalReceived += received
-    totalRemaining += remaining
-
-    return { student, charges, arrears, total, received, remaining, status }
+    return {
+      student,
+      charges: acc.charges,
+      arrears: acc.arrears,
+      total: acc.totalPayable,
+      received: acc.alreadyReceived,
+      remaining: acc.remaining,
+      status: acc.status,
+    }
   })
 
   return (
@@ -8442,18 +9519,53 @@ function FeeRegisterPrint({ preview, state }) {
   )
 }
 
-function PrintPreview({ preview, students: allStudents, state, month, onClose }) {
+export function PrintPreview({ preview, students: allStudents, state, month, onClose }) {
+  const [forceReceipt, setForceReceipt] = useState(Boolean(preview?.isReceipt))
   const students = preview.students || []
   const printMonth = preview.month || month
+  const effectiveSettings = { ...DEFAULT_SETTINGS, ...state.settings }
+  const isReceiptMode = Boolean(forceReceipt || preview?.isReceipt)
+
+  const resolvedRows = students.map((student) => {
+    const rawBill = (state.bills || []).find((item) =>
+      (String(item.studentId) === String(student.id) || String(item.studentId) === String(student.regNo)) && item.month === printMonth
+    ) || calculateStudentBill(student, {
+      month: printMonth,
+      feeRates: state.settings.feeRates,
+      settings: effectiveSettings,
+    })
+    const account = resolveStudentMonthAccount({
+      student,
+      bill: rawBill,
+      payments: state.payments || [],
+      settings: effectiveSettings,
+      month: printMonth,
+      advanceCredits: state.advanceCredits || [],
+    })
+    const combinedBill = {
+      ...rawBill,
+      charges: account.charges,
+      arrears: account.arrears,
+      advanceCreditApplied: account.advanceCreditApplied,
+      totalPayable: account.totalPayable,
+      received: account.alreadyReceived,
+      alreadyReceived: account.alreadyReceived,
+      remaining: account.remaining,
+      paymentStatus: account.status,
+      noFee: account.noFee,
+    }
+    const eligible = canPrintVoucher(student, printMonth, { account, settings: effectiveSettings })
+    return { student, bill: combinedBill, account, eligible }
+  })
 
   const isSingleVoucher = preview.type === 'vouchers' && students.length === 1
-  const isNoFeeSingle = isSingleVoucher && !canPrintVoucher(students[0], state?.settings)
+  const singleRow = resolvedRows[0]
+  const isNoFeeSingle = isSingleVoucher && Boolean(singleRow?.account?.noFee)
+  const isPaidSingleBlock = isSingleVoucher && !isNoFeeSingle && singleRow?.account?.status === 'Paid' && !isReceiptMode
 
-  const slips = students.map((student) => ({
-    student,
-    bill: state.bills.find((item) => String(item.studentId) === String(student.id) && item.month === printMonth)
-      || calculateStudentBill(student, { month: printMonth, feeRates: state.settings.feeRates, settings: { ...DEFAULT_SETTINGS, ...state.settings } }),
-  })).filter(({ student, bill }) => canPrintVoucher(student, state?.settings) && Number(bill.totalPayable) > 0)
+  const slips = isReceiptMode
+    ? resolvedRows.filter(({ account }) => !account.noFee)
+    : resolvedRows.filter(({ eligible }) => eligible)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
 
   const slipsPerPage = Number(state?.settings?.slipsPerPage) || 4
@@ -8480,17 +9592,37 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
     )
   }
 
+  if (isPaidSingleBlock) {
+    return (
+      <div className="modal-overlay print-modal" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+          <div className="flex items-center gap-3 text-emerald-700">
+            <CheckCircle2 size={24} />
+            <h3 className="text-lg font-bold text-slate-900">Already paid</h3>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {students[0].name} has already paid for {printMonth}. Print the receipt instead?
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={onClose}>Close</Button>
+            <Button variant="primary" icon={Printer} onClick={() => setForceReceipt(true)}>Print receipt</Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   const content = (
     <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="print-preview-modal">
         <div className="print-modal-heading">
           <div>
             <span className="eyebrow">PRINT STATION</span>
-            <h2>{preview.title}</h2>
+            <h2>{isReceiptMode ? `Fee Receipt · ${printMonth}` : preview.title}</h2>
             <p>{preview.summary}</p>
           </div>
           <div>
-            <button className="print-button" onClick={() => window.print()}>
+            <button className="print-button" disabled={preview.type === 'vouchers' && slips.length === 0} onClick={() => window.print()}>
               <Printer size={17} />Print now
             </button>
             <button className="icon-button" onClick={onClose}>
@@ -8504,9 +9636,15 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
           data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
         >
           {preview.type === 'vouchers' ? (
-            slips.map(({ student, bill }) => (
-              <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} />
-            ))
+            slips.length > 0 ? (
+              slips.map(({ student, bill }) => (
+                <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} />
+              ))
+            ) : (
+              <div className="p-8 text-center text-sm text-slate-600">
+                No eligible vouchers to print for {printMonth}. Everybody selected has already paid or has No Fee status.
+              </div>
+            )
           ) : preview.type === 'results' ? (
             students.map((student) => (
               <ResultCard
@@ -8543,14 +9681,24 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
                   </tr>
                 </thead>
                 <tbody>
-                  {students.map((student) => (
-                    <tr key={student.id}>
-                      <td>{student.name}</td>
-                      <td>{student.className}</td>
-                      <td>{student.regNo}</td>
-                      <td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td>
-                    </tr>
-                  ))}
+                  {students.map((student) => {
+                    const acc = resolveStudentMonthAccount({
+                      student,
+                      bills: state.bills || [],
+                      payments: state.payments || [],
+                      settings: effectiveSettings,
+                      month: printMonth,
+                      advanceCredits: state.advanceCredits || [],
+                    })
+                    return (
+                      <tr key={student.id}>
+                        <td>{student.name}</td>
+                        <td>{student.className}</td>
+                        <td>{student.regNo}</td>
+                        <td>{formatMoney(acc.remaining)}</td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -8578,7 +9726,7 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
         >
           {preview.type === 'vouchers' ? (
             slips.map(({ student, bill }) => (
-              <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} />
+              <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} />
             ))
           ) : preview.type === 'results' ? (
             students.map((student) => (
@@ -8616,14 +9764,24 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
                   </tr>
                 </thead>
                 <tbody>
-                  {students.map((student) => (
-                    <tr key={student.id}>
-                      <td>{student.name}</td>
-                      <td>{student.className}</td>
-                      <td>{student.regNo}</td>
-                      <td>{formatMoney(state.bills.find((item) => String(item.studentId) === String(student.id))?.remaining || 0)}</td>
-                    </tr>
-                  ))}
+                  {students.map((student) => {
+                    const acc = resolveStudentMonthAccount({
+                      student,
+                      bills: state.bills || [],
+                      payments: state.payments || [],
+                      settings: effectiveSettings,
+                      month: printMonth,
+                      advanceCredits: state.advanceCredits || [],
+                    })
+                    return (
+                      <tr key={student.id}>
+                        <td>{student.name}</td>
+                        <td>{student.className}</td>
+                        <td>{student.regNo}</td>
+                        <td>{formatMoney(acc.remaining)}</td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -8635,14 +9793,70 @@ function PrintPreview({ preview, students: allStudents, state, month, onClose })
   )
 }
 
-function FeeSlip({ student, bill, settings, month }) {
+export function FeeSlip({ student, bill, settings, month, isReceipt = false }) {
   const printDate = new Date().toLocaleDateString('en-GB')
-  return <article className="fee-slip"><div className="slip-header"><img src={settings.logo || '/ams_logo.png'} alt="" /><div><strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong><b>Fee Slip</b></div></div><div className="slip-meta"><span>Receipt No. {bill.receiptNo || 'Pending'}</span><span>Due: {calculateDueDate(settings.dueDateDay || 18, month)}</span><span>Print Date: {printDate}</span></div><h2>{student.name}</h2><div className="slip-details"><span>Father: <strong>{student.fatherName}</strong></span><span>Class: <strong>{student.className}</strong></span><span>Reg. No: <strong>{student.regNo}</strong></span></div><table><tbody><tr><td>1. Arrears</td><td>{formatMoney(bill.arrears)}</td></tr><tr><td>2. Monthly Fee</td><td>{formatMoney(bill.tuition - bill.siblingDiscount)}</td></tr><tr><td>3. Exam Fee</td><td>{formatMoney(bill.examFee)}</td></tr><tr><td>4. Paper Fund</td><td>{formatMoney(bill.paperFund)}</td></tr><tr className="slip-total"><td>Total amount</td><td>{formatMoney(bill.totalPayable)}</td></tr><tr><td>Received amount</td><td>{formatMoney(bill.received || 0)}</td></tr><tr><td>Remaining amount</td><td>{formatMoney(bill.remaining ?? bill.totalPayable)}</td></tr></tbody></table><div className="slip-signatures"><span>Signature: ______________</span><span>Received on: ___________</span></div>{settings.showUrduSlipNote !== false && <p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p>}</article>
+  const charges = bill.charges !== undefined
+    ? Number(bill.charges)
+    : Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
+      + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
+  const arrears = Number(bill.arrears || 0)
+  const advanceCredit = Number(bill.advanceCreditApplied || 0)
+  const totalPayable = Number(bill.totalPayable ?? Math.max(0, charges + arrears - advanceCredit))
+  const received = Number(bill.received ?? bill.alreadyReceived ?? 0)
+  const remaining = Number(bill.remaining ?? Math.max(0, totalPayable - received))
+
+  return (
+    <article className="fee-slip">
+      <div className="slip-header">
+        <img src={settings.logo || '/ams_logo.png'} alt="" />
+        <div>
+          <strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong>
+          <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'} · {month}</b>
+        </div>
+      </div>
+      <div className="slip-meta">
+        <span>Receipt No. {bill.receiptNo || 'Pending'}</span>
+        <span>Due: {calculateDueDate(settings.dueDateDay || 18, month)}</span>
+        <span>Print Date: {printDate}</span>
+      </div>
+      <h2>{student.name}</h2>
+      <div className="slip-details">
+        <span>Father: <strong>{student.fatherName}</strong></span>
+        <span>Class: <strong>{student.className}</strong></span>
+        <span>Reg. No: <strong>{student.regNo}</strong></span>
+      </div>
+      <table>
+        <tbody>
+          <tr><td>Charges</td><td>{formatMoney(charges)}</td></tr>
+          <tr><td>Arrears</td><td>{formatMoney(arrears)}</td></tr>
+          {advanceCredit > 0 && (
+            <tr><td>Advance credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
+          )}
+          <tr className="slip-total"><td>Total payable</td><td>{formatMoney(totalPayable)}</td></tr>
+          {(received > 0 || isReceipt) && (
+            <tr><td>Already received</td><td>{formatMoney(received)}</td></tr>
+          )}
+          <tr className="slip-total">
+            <td>{isReceipt && remaining === 0 ? 'Balance due (Paid in full)' : 'Remaining to pay'}</td>
+            <td>{formatMoney(remaining)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="slip-signatures">
+        <span>Signature: ______________</span>
+        <span>Received on: ___________</span>
+      </div>
+      {settings.showUrduSlipNote !== false && (
+        <p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p>
+      )}
+    </article>
+  )
 }
 
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
   const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
   const status = result ? (result.isPassed ? 'Pass' : result.isAllAbsent ? 'Absent' : 'Fail') : 'Pending'
+  const showOral = (result?.marks || []).some((m) => Number(m.maxOral || 0) > 0)
   return (
     <article className="result-card-print">
       <div className="print-school-header">
@@ -8664,7 +9878,7 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
           <tr>
             <th>Subject</th>
             <th>Written</th>
-            <th>Oral</th>
+            {showOral && <th>Oral</th>}
             <th>Subject Total</th>
           </tr>
         </thead>
@@ -8680,7 +9894,7 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
                 <tr key={mark.subject}>
                   <td>{mark.subject || 'Subject'}</td>
                   <td>—</td>
-                  <td>—</td>
+                  {showOral && <td>—</td>}
                   <td>—</td>
                 </tr>
               )
@@ -8689,7 +9903,7 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
               <tr key={mark.subject}>
                 <td>{mark.subject || 'Subject'}</td>
                 <td>{absent ? 'ABS' : `${mark.written || 0} / ${maxWritten}`}</td>
-                <td>{absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td>
+                {showOral && <td>{maxOral === 0 ? '—' : absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td>}
                 <td>{absent ? 'ABS' : `${obtained} / ${maxWritten + maxOral}`}</td>
               </tr>
             )
@@ -8699,12 +9913,12 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
           <tr>
             <th>Grand Total</th>
             <th>{result?.total || 0} / {result?.maximum || 0}</th>
-            <th>Percentage</th>
-            <th>{result?.percentage?.toFixed(2) || '0.00'}% · Grade {result?.grade || '—'}</th>
+            {showOral && <th>Percentage</th>}
+            <th>{!showOral ? `${result?.percentage?.toFixed(2) || '0.00'}% · ` : ''}{showOral ? `${result?.percentage?.toFixed(2) || '0.00'}% · ` : ''}Grade {result?.grade || '—'}</th>
           </tr>
           <tr>
             <th>Position</th>
-            <th colSpan="3">{result?.position && result.position !== '-' ? `#${result.position}` : '—'}</th>
+            <th colSpan={showOral ? '3' : '2'}>{result?.position && result.position !== '-' ? `#${result.position}` : '—'}</th>
           </tr>
         </tfoot>
       </table>
@@ -8721,6 +9935,15 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
 function ResultGazette({ results, term, session, settings }) {
   const [sortField, setSortField] = useState('position')
   const subjects = [...new Set(results.flatMap((result) => (result.marks || []).map((mark) => mark.subject)))]
+  const subjectHasOral = Object.fromEntries(
+    subjects.map((sub) => [
+      sub,
+      results.some((r) => {
+        const m = r.marks?.find((item) => item.subject === sub)
+        return Number(m?.maxOral || 0) > 0
+      }),
+    ])
+  )
 
   const sortedResults = useMemo(() => {
     const list = [...results]
@@ -8730,7 +9953,6 @@ function ResultGazette({ results, term, session, settings }) {
     if (sortField === 'regNo') {
       return list.sort((a, b) => naturalCompare(a.student.regNo, b.student.regNo))
     }
-    // Default: position / passing first, then failed by total descending, then absent
     return list.sort((a, b) => {
       if (a.isPassed && !b.isPassed) return -1
       if (!a.isPassed && b.isPassed) return 1
@@ -8789,7 +10011,9 @@ function ResultGazette({ results, term, session, settings }) {
             <tr>
               <th rowSpan="2">Reg. No.</th>
               <th rowSpan="2">Student</th>
-              {subjects.map((subject) => <th key={subject} colSpan="3">{subject}</th>)}
+              {subjects.map((subject) => (
+                <th key={subject} colSpan={subjectHasOral[subject] ? '3' : '2'}>{subject}</th>
+              ))}
               <th rowSpan="2">Grand Total</th>
               <th rowSpan="2">%</th>
               <th rowSpan="2">Grade</th>
@@ -8797,11 +10021,12 @@ function ResultGazette({ results, term, session, settings }) {
               <th rowSpan="2">Position</th>
             </tr>
             <tr>
-              {subjects.flatMap((subject) => [
-                <th key={`${subject}-written`}>Written</th>,
-                <th key={`${subject}-oral`}>Oral</th>,
-                <th key={`${subject}-total`}>Total</th>,
-              ])}
+              {subjects.flatMap((subject) => {
+                const cols = [<th key={`${subject}-written`}>Written</th>]
+                if (subjectHasOral[subject]) cols.push(<th key={`${subject}-oral`}>Oral</th>)
+                cols.push(<th key={`${subject}-total`}>Total</th>)
+                return cols
+              })}
             </tr>
           </thead>
           <tbody>
@@ -8831,18 +10056,21 @@ function ResultGazette({ results, term, session, settings }) {
                     const absent = Boolean(mark?.absent || mark?.isAbsent)
                     const notEntered = Boolean(mark?.notEntered)
                     const totalMaximum = Number(mark?.maxWritten || 0) + Number(mark?.maxOral || 0)
+                    const hasOral = subjectHasOral[name]
                     if (notEntered) {
-                      return [
-                        <td key={`${result.id}-${name}-written`}>—</td>,
-                        <td key={`${result.id}-${name}-oral`}>—</td>,
-                        <td key={`${result.id}-${name}-total`}>—</td>,
-                      ]
+                      const cells = [<td key={`${result.id}-${name}-written`}>—</td>]
+                      if (hasOral) cells.push(<td key={`${result.id}-${name}-oral`}>—</td>)
+                      cells.push(<td key={`${result.id}-${name}-total`}>—</td>)
+                      return cells
                     }
-                    return [
+                    const cells = [
                       <td key={`${result.id}-${name}-written`}>{absent ? 'ABS' : `${mark?.written || 0} / ${mark?.maxWritten || 0}`}</td>,
-                      <td key={`${result.id}-${name}-oral`}>{absent ? 'ABS' : `${mark?.oral || 0} / ${mark?.maxOral || 0}`}</td>,
-                      <td key={`${result.id}-${name}-total`}>{absent ? 'ABS' : `${Number(mark?.written || 0) + Number(mark?.oral || 0)} / ${totalMaximum}`}</td>,
                     ]
+                    if (hasOral) {
+                      cells.push(<td key={`${result.id}-${name}-oral`}>{Number(mark?.maxOral || 0) === 0 ? '—' : absent ? 'ABS' : `${mark?.oral || 0} / ${mark?.maxOral || 0}`}</td>)
+                    }
+                    cells.push(<td key={`${result.id}-${name}-total`}>{absent ? 'ABS' : `${Number(mark?.written || 0) + Number(mark?.oral || 0)} / ${totalMaximum}`}</td>)
+                    return cells
                   })}
                   <td><strong>{result.total} / {result.maximum}</strong></td>
                   <td><strong>{result.percentage.toFixed(2)}%</strong></td>

@@ -23,7 +23,7 @@ export default function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto animate-fade-in"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose?.()
       }}
@@ -31,7 +31,7 @@ export default function Modal({
       aria-modal="true"
     >
       <div
-        className={`bg-white w-full ${maxWidth} rounded-2xl shadow-2xl border border-slate-200 p-6 md:p-8 max-h-[92vh] overflow-y-auto my-auto relative ${className}`}
+        className={`bg-white w-full ${maxWidth} rounded-2xl shadow-2xl border border-slate-200 p-4 sm:p-6 md:p-8 max-h-[92vh] overflow-y-auto my-auto relative ${className}`}
       >
         <div className="flex items-start justify-between gap-4 mb-6">
           <div className="space-y-1">

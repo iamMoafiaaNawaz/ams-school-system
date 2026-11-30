@@ -202,7 +202,7 @@ export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = f
 }
 
 export function calculateStudentBill(student, options = {}) {
-  const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [] } = options
+  const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [], advanceCredit = 0 } = options
   const status = student.exemptionStatus || student.exemption_status || student.statusType || student.feeCategory || ''
   const noFeeStatuses = settings.noFeeStatuses || ['Orphan', 'Staff Child']
   const noFee = /^no fee$/i.test(status) || noFeeStatuses.some((item) => new RegExp(item, 'i').test(status))
@@ -227,7 +227,10 @@ export function calculateStudentBill(student, options = {}) {
     : 0
   const other = money(student.other)
   const arrears = money(previousRemaining ?? student.previousRemaining)
-  const net = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other + arrears
+  const charges = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other
+  const grossPayable = noFee ? 0 : charges + arrears
+  const appliedCredit = noFee ? 0 : Math.min(grossPayable, money(advanceCredit))
+  const net = noFee ? 0 : Math.max(0, grossPayable - appliedCredit)
 
   const computedReceived = options.received !== undefined
     ? money(options.received)
@@ -241,7 +244,10 @@ export function calculateStudentBill(student, options = {}) {
     paperFund: noFee ? 0 : paperFund,
     examFee: noFee ? 0 : examFee,
     other: noFee ? 0 : other,
+    charges,
     arrears: noFee ? 0 : arrears,
+    advanceCredit: appliedCredit,
+    advanceCreditApplied: appliedCredit,
     totalPayable: net,
     received,
     remaining,
@@ -264,6 +270,7 @@ export function getPaymentStatus(totalPayable, received) {
 
 export function calculateFamilyBills(students, options = {}) {
   const previousRemainingByStudent = options.previousRemainingByStudent || {}
+  const advanceCreditByStudent = options.advanceCreditByStudent || {}
   const familyGroups = new Map()
   for (const student of students) {
     const familyId = student.familyId || student.family_ID || student.family_id || student.fatherName || student.father_name || 'unknown'
@@ -283,9 +290,11 @@ export function calculateFamilyBills(students, options = {}) {
     })
     siblings.forEach((student, index) => {
       const id = String(student.regNo || student.reg_no || student.id || student.studentId || '')
+      const advanceCredit = advanceCreditByStudent[student.id] ?? advanceCreditByStudent[student.regNo] ?? advanceCreditByStudent[id] ?? 0
       const bill = calculateStudentBill(student, {
         ...options,
         previousRemaining: previousRemainingByStudent[student.id] ?? previousRemainingByStudent[student.regNo] ?? previousRemainingByStudent[id] ?? student.previousRemaining ?? options.previousRemaining ?? 0,
+        advanceCredit,
         siblingIndex: index,
       })
       if (student.id) bills.set(String(student.id), bill)

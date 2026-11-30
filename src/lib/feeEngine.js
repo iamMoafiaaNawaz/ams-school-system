@@ -65,11 +65,72 @@ export function isNoFeeStudent(student, settings = DEFAULT_SETTINGS) {
 }
 
 /**
- * Check if fee voucher can be printed for this student.
- * NO FEE students MUST NOT be printable on fee vouchers.
+ * Check if fee voucher can be printed for this student (and optionally month/account).
+ * Eligible: Unpaid or Partial.
+ * NOT eligible: Paid (already received in full) and No Fee.
+ *
+ * Supports:
+ * - canPrintVoucher(student)
+ * - canPrintVoucher(student, settings)
+ * - canPrintVoucher(student, month, { bills, payments, settings, advanceCredits, account })
+ * - canPrintVoucher(student, { month, bills, payments, settings, advanceCredits, account })
  */
-export function canPrintVoucher(student, settings = DEFAULT_SETTINGS) {
-  return !isNoFeeStudent(student, settings)
+export function canPrintVoucher(student, monthOrContext = DEFAULT_SETTINGS, maybeContext = undefined) {
+  if (!student) return false
+
+  let month = ''
+  let context = {}
+
+  if (typeof monthOrContext === 'string') {
+    month = monthOrContext
+    if (maybeContext && typeof maybeContext === 'object') {
+      if ('noFeeStatuses' in maybeContext || 'feeRates' in maybeContext) {
+        context = { settings: maybeContext }
+      } else {
+        context = maybeContext
+      }
+    }
+  } else if (monthOrContext && typeof monthOrContext === 'object') {
+    if ('noFeeStatuses' in monthOrContext || 'feeRates' in monthOrContext) {
+      context = { settings: monthOrContext, ...(typeof maybeContext === 'object' ? maybeContext : {}) }
+    } else {
+      context = monthOrContext
+      month = context.month || ''
+    }
+  }
+
+  const settings = context.settings || DEFAULT_SETTINGS
+  if (isNoFeeStudent(student, settings)) return false
+
+  if (context.account) {
+    const status = context.account.status || context.account.paymentStatus
+    if (status === 'Paid' || status === 'No Fee' || context.account.noFee) return false
+    if (status === 'Unpaid' || status === 'Partial') return true
+  }
+
+  if (context.bills !== undefined || context.payments !== undefined || context.bill !== undefined) {
+    const account = resolveStudentMonthAccount({
+      student,
+      bill: context.bill,
+      bills: context.bills,
+      payments: context.payments,
+      settings,
+      month,
+      advanceCredits: context.advanceCredits,
+    })
+    return !account.noFee && (account.status === 'Unpaid' || account.status === 'Partial')
+  }
+
+  if (context.status || context.paymentStatus) {
+    const status = context.status || context.paymentStatus
+    return status === 'Unpaid' || status === 'Partial'
+  }
+
+  const embeddedStatus = student.paymentStatus || student.accountStatus
+  if (embeddedStatus === 'Paid' || embeddedStatus === 'No Fee') return false
+  if (embeddedStatus === 'Unpaid' || embeddedStatus === 'Partial') return true
+
+  return true
 }
 
 /**
@@ -94,6 +155,30 @@ export function normalizeMonth(value) {
   return Number.isNaN(parsed.getTime())
     ? text
     : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`
+}
+
+export function nextMonthName(month) {
+  if (!month) return ''
+  const normalized = normalizeMonth(month)
+  const ymMatch = normalized.match(/^(\d{4})-(\d{2})$/)
+  const date = ymMatch
+    ? new Date(Number(ymMatch[1]), Number(ymMatch[2]) - 1, 1)
+    : new Date(`${month} 1`)
+  if (Number.isNaN(date.getTime())) return month
+  date.setMonth(date.getMonth() + 1)
+  return new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(date)
+}
+
+export function previousMonthName(month) {
+  if (!month) return ''
+  const normalized = normalizeMonth(month)
+  const ymMatch = normalized.match(/^(\d{4})-(\d{2})$/)
+  const date = ymMatch
+    ? new Date(Number(ymMatch[1]), Number(ymMatch[2]) - 1, 1)
+    : new Date(`${month} 1`)
+  if (Number.isNaN(date.getTime())) return month
+  date.setMonth(date.getMonth() - 1)
+  return new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(date)
 }
 
 /**
@@ -283,7 +368,8 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
     arrears = money(student.previousRemaining ?? 0)
   }
 
-  const totalPayable = charges + arrears
+  const advanceCredit = Math.min(charges + arrears, money(options.advanceCredit ?? 0))
+  const totalPayable = Math.max(0, charges + arrears - advanceCredit)
 
   // Single source of truth for payments
   let alreadyReceived = 0
@@ -296,6 +382,7 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
   }
 
   const remaining = Math.max(0, totalPayable - alreadyReceived)
+  const excessAmount = Math.max(0, alreadyReceived - totalPayable)
   const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
     ? 'Paid'
     : alreadyReceived > 0
@@ -321,9 +408,13 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
     other,
     charges,
     arrears,
+    advanceCredit,
+    advanceCreditApplied: advanceCredit,
     totalPayable,
     alreadyReceived,
     remaining,
+    excessAmount,
+    isOverpaid: excessAmount > 0,
     status,
     noFee: false,
   }
@@ -331,19 +422,52 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
 
 /**
  * Derive account summary dynamically from bill and payments table.
- * All UI values (alreadyReceived, remaining, status) must be derived.
+ * All UI values (alreadyReceived, remaining, status) must be derived here.
  */
-export function deriveStudentAccount(bill, paymentsForStudentMonth = []) {
-  if (bill.noFee) {
+export function deriveStudentAccount(bill = {}, paymentsForStudentMonth = [], options = {}) {
+  const b = bill || {}
+  const noFee = Boolean(b.noFee) || (options.student ? isNoFeeStudent(options.student, options.settings) : false)
+  const carriedForwardCredit = money(options.carriedForwardCredit ?? b.carriedForwardCredit ?? 0)
+  const grossReceived = Array.isArray(paymentsForStudentMonth) && paymentsForStudentMonth.length > 0
+    ? paymentsForStudentMonth.reduce((sum, p) => sum + money(p.amount), 0)
+    : money(b.received ?? b.alreadyReceived ?? 0)
+  const alreadyReceived = Math.max(0, grossReceived - carriedForwardCredit)
+
+  if (noFee) {
+    const excessAmount = alreadyReceived > 0 ? alreadyReceived : 0
     return {
-      alreadyReceived: 0,
+      totalPayable: 0,
+      charges: 0,
+      arrears: 0,
+      advanceCreditApplied: 0,
+      carriedForwardCredit,
+      grossReceived,
+      alreadyReceived,
+      received: alreadyReceived,
       remaining: 0,
+      excessAmount,
+      isOverpaid: excessAmount > 0,
       status: 'No Fee',
+      paymentStatus: 'No Fee',
+      noFee: true,
     }
   }
-  const totalPayable = money(bill.totalPayable)
-  const alreadyReceived = paymentsForStudentMonth.reduce((sum, p) => sum + money(p.amount), 0)
+
+  const arrears = money(b.arrears)
+  const rawCharges = b.charges !== undefined
+    ? money(b.charges)
+    : Math.max(0, money(b.tuition) - money(b.siblingDiscount ?? b.discountAmount))
+      + money(b.paperFund) + money(b.examFee) + money(b.other ?? b.otherCharges)
+  const billHasAdvanceCredit = b.advanceCreditApplied !== undefined || b.advanceCredit !== undefined
+  const advanceCreditApplied = money(b.advanceCreditApplied ?? b.advanceCredit ?? options.advanceCreditApplied ?? 0)
+  const basePayable = b.totalPayable !== undefined
+    ? money(b.totalPayable)
+    : Math.max(0, rawCharges + arrears - (billHasAdvanceCredit ? advanceCreditApplied : 0))
+  const extraCreditToApply = billHasAdvanceCredit ? 0 : money(options.advanceCreditApplied ?? 0)
+  const totalPayable = Math.max(0, basePayable - extraCreditToApply)
+
   const remaining = Math.max(0, totalPayable - alreadyReceived)
+  const excessAmount = Math.max(0, alreadyReceived - totalPayable)
   const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
     ? 'Paid'
     : alreadyReceived > 0
@@ -351,9 +475,116 @@ export function deriveStudentAccount(bill, paymentsForStudentMonth = []) {
     : 'Unpaid'
 
   return {
+    totalPayable,
+    charges: rawCharges,
+    arrears,
+    advanceCreditApplied,
+    carriedForwardCredit,
+    grossReceived,
     alreadyReceived,
+    received: alreadyReceived,
     remaining,
+    excessAmount,
+    isOverpaid: excessAmount > 0,
     status,
+    paymentStatus: status,
+    noFee: false,
+  }
+}
+
+/**
+ * Single cross-screen selector: resolves a student's complete account for a given month
+ * directly from bills, payments, advanceCredits, and settings.
+ */
+export function resolveStudentMonthAccount({
+  student,
+  bill = null,
+  bills = null,
+  payments = null,
+  settings = DEFAULT_SETTINGS,
+  month = '',
+  advanceCredits = [],
+} = {}) {
+  if (!student) {
+    return deriveStudentAccount({}, [], { hasPaymentsArray: Array.isArray(payments) })
+  }
+  const sid = String(student.id ?? student.regNo ?? '')
+  const sreg = String(student.regNo ?? student.id ?? '')
+
+  let matchedBill = bill
+  if (!matchedBill && bills) {
+    if (typeof bills.get === 'function') {
+      const candidate = bills.get(sid) || bills.get(sreg) || null
+      if (candidate && (!month || !candidate.month || candidate.month === month)) {
+        matchedBill = candidate
+      }
+    } else if (Array.isArray(bills)) {
+      matchedBill = bills.find((b) =>
+        (String(b.studentId) === sid || String(b.studentId) === sreg || String(b.regNo || '') === sreg) &&
+        (!month || b.month === month)
+      ) || null
+    }
+  }
+
+  const hasPaymentsArray = Array.isArray(payments)
+  const matchingPayments = hasPaymentsArray
+    ? payments.filter((p) => {
+        const matchesStudent =
+          String(p.studentId || '') === sid ||
+          String(p.regNo || '') === sid ||
+          String(p.studentId || '') === sreg ||
+          String(p.regNo || '') === sreg
+        const matchesMonth = !month || p.month === month
+        return matchesStudent && matchesMonth
+      })
+    : []
+
+  const credits = Array.isArray(advanceCredits) ? advanceCredits : []
+  const carriedForwardCredit = credits
+    .filter((c) =>
+      (String(c.studentId || '') === sid || String(c.regNo || '') === sreg) &&
+      (!month || c.fromMonth === month)
+    )
+    .reduce((sum, c) => sum + money(c.amount), 0)
+  const advanceCreditApplied = credits
+    .filter((c) =>
+      (String(c.studentId || '') === sid || String(c.regNo || '') === sreg) &&
+      (!month || c.toMonth === month)
+    )
+    .reduce((sum, c) => sum + money(c.amount), 0)
+
+  const noFee = isNoFeeStudent(student, settings) || Boolean(matchedBill?.noFee)
+  const effectiveBill = matchedBill || {
+    studentId: sid,
+    regNo: sreg,
+    month,
+    noFee,
+    tuition: noFee ? 0 : getStudentTuition(student, settings, month),
+    totalPayable: noFee ? 0 : getStudentTuition(student, settings, month),
+    charges: noFee ? 0 : getStudentTuition(student, settings, month),
+    arrears: 0,
+  }
+
+  const derived = deriveStudentAccount(effectiveBill, matchingPayments, {
+    student,
+    settings,
+    hasPaymentsArray,
+    carriedForwardCredit,
+    advanceCreditApplied,
+  })
+
+  const latestPaymentDate = matchingPayments.length
+    ? matchingPayments[matchingPayments.length - 1].date
+    : (matchedBill?.paymentDate || '')
+
+  return {
+    ...derived,
+    studentId: sid,
+    regNo: sreg,
+    month,
+    bill: matchedBill,
+    payments: matchingPayments,
+    paymentDate: latestPaymentDate,
   }
 }
 
@@ -463,9 +694,10 @@ export function distributeFamilyPayment(familyMembersWithBills, totalPaymentAmou
 
 /**
  * Owner-only Fee Audit:
- * Recalculates every student's bill from first principles and compares against saved bills.
+ * 1. Recalculates every student's bill from first principles and compares against saved bills.
+ * 2. Checks for any overpayments (Received > Total payable) across saved bills and payments.
  */
-export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBills = [], payments = [], month) {
+export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBills = [], payments = [], month, advanceCredits = []) {
   const activeStudents = students.filter((s) => (s.status || 'Active') === 'Active')
   const familyGroups = new Map()
 
@@ -476,13 +708,15 @@ export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBill
   }
 
   const discrepancies = []
+  const overpayments = []
+  const seenOverpaymentKeys = new Set()
   let verifiedCount = 0
 
   for (const student of activeStudents) {
     const fid = String(student.familyId || student.fatherName || 'unknown')
     const siblings = familyGroups.get(fid) || [student]
 
-    // Find saved bill
+    // Find saved bill for target month
     const savedBill = savedBills.find(
       (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === month
     )
@@ -494,11 +728,45 @@ export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBill
     const prevBill = savedBills.find(
       (b) => (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === previousMonth
     )
+    const prevCreditsApplied = (advanceCredits || [])
+      .filter((c) => (String(c.studentId || '') === String(student.id) || String(c.regNo || '') === String(student.regNo)) && c.toMonth === month)
+      .reduce((s, c) => s + money(c.amount), 0)
 
     const expectedBill = calculateStudentMonthlyBill(student, siblings, settings, month, {
       previousBill: prevBill,
       payments,
+      advanceCredit: prevCreditsApplied,
     })
+
+    // Check overpayment for target month using single source of truth
+    const resolvedCurrent = resolveStudentMonthAccount({
+      student,
+      bill: savedBill || expectedBill,
+      payments,
+      settings,
+      month,
+      advanceCredits,
+    })
+
+    if (resolvedCurrent.excessAmount > 0) {
+      const key = `${student.id}|${month}`
+      seenOverpaymentKeys.add(key)
+      overpayments.push({
+        id: key,
+        studentId: String(student.id),
+        regNo: String(student.regNo || student.id),
+        name: student.name,
+        className: student.className,
+        fatherName: student.fatherName || '',
+        familyId: student.familyId || '',
+        month,
+        totalPayable: resolvedCurrent.totalPayable,
+        received: resolvedCurrent.alreadyReceived,
+        grossReceived: resolvedCurrent.grossReceived,
+        excessAmount: resolvedCurrent.excessAmount,
+        payments: resolvedCurrent.payments,
+      })
+    }
 
     if (!savedBill) {
       discrepancies.push({
@@ -514,7 +782,7 @@ export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBill
     }
 
     const savedPayable = money(savedBill.totalPayable)
-    const savedCharges = money(savedBill.charges ?? (savedBill.tuition - (savedBill.siblingDiscount || 0) + (savedBill.paperFund || 0) + (savedBill.other || 0)))
+    const savedCharges = money(savedBill.charges ?? (savedBill.tuition - (savedBill.siblingDiscount || 0) + (savedBill.paperFund || 0) + (savedBill.examFee || 0) + (savedBill.other || 0)))
 
     const payableMatch = savedPayable === expectedBill.totalPayable
     const chargesMatch = Math.abs(savedCharges - expectedBill.charges) <= 1
@@ -537,10 +805,59 @@ export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBill
     }
   }
 
-  const matches = discrepancies.length === 0
-  const message = matches
-    ? `All fees verified: ${verifiedCount} of ${activeStudents.length} students match the fee engine rules`
-    : `Fee audit found ${discrepancies.length} discrepancy(ies) out of ${activeStudents.length} students`
+  // Also check any other months in savedBills or payments for overpayments so none slip through!
+  const extraMonthPairs = new Map()
+  for (const b of savedBills || []) {
+    if (b.month) extraMonthPairs.set(`${b.studentId}|${b.month}`, { studentId: String(b.studentId), month: b.month, bill: b })
+  }
+  for (const p of payments || []) {
+    const sid = String(p.studentId || p.regNo || '')
+    if (sid && p.month && !extraMonthPairs.has(`${sid}|${p.month}`)) {
+      extraMonthPairs.set(`${sid}|${p.month}`, { studentId: sid, month: p.month, bill: null })
+    }
+  }
+  for (const [key, item] of extraMonthPairs.entries()) {
+    const student = students.find((s) => String(s.id) === item.studentId || String(s.regNo) === item.studentId)
+    if (!student) continue
+    const canonicalKey = `${student.id}|${item.month}`
+    if (seenOverpaymentKeys.has(canonicalKey)) continue
+    const resolved = resolveStudentMonthAccount({
+      student,
+      bill: item.bill,
+      bills: savedBills,
+      payments,
+      settings,
+      month: item.month,
+      advanceCredits,
+    })
+    if (resolved.excessAmount > 0) {
+      seenOverpaymentKeys.add(canonicalKey)
+      overpayments.push({
+        id: canonicalKey,
+        studentId: String(student.id),
+        regNo: String(student.regNo || student.id),
+        name: student.name,
+        className: student.className,
+        fatherName: student.fatherName || '',
+        familyId: student.familyId || '',
+        month: item.month,
+        totalPayable: resolved.totalPayable,
+        received: resolved.alreadyReceived,
+        grossReceived: resolved.grossReceived,
+        excessAmount: resolved.excessAmount,
+        payments: resolved.payments,
+      })
+    }
+  }
+
+  const matches = discrepancies.length === 0 && overpayments.length === 0
+  let message = `All fees verified: ${verifiedCount} of ${activeStudents.length} students match the fee engine rules`
+  if (!matches) {
+    const parts = []
+    if (discrepancies.length) parts.push(`${discrepancies.length} discrepancy(ies)`)
+    if (overpayments.length) parts.push(`${overpayments.length} overpayment(s)`)
+    message = `Fee audit found ${parts.join(' and ')} out of ${activeStudents.length} students`
+  }
 
   return {
     verifiedCount,
@@ -548,5 +865,6 @@ export function auditBills(students = [], settings = DEFAULT_SETTINGS, savedBill
     matches,
     message,
     discrepancies,
+    overpayments,
   }
 }
