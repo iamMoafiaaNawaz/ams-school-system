@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocalAdapter } from './adapter.js'
+import { LocalAdapter, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './adapter.js'
 
 function createStorage() {
   const values = new Map()
@@ -650,5 +650,93 @@ describe('student persistence', () => {
     expect(saved.session).toBe('2026-27')
     expect(saved.term).toBe('Final')
     expect(saved.written).toBe(45)
+  })
+
+  it('removes duplicate rows inside a workbook and against existing register records', async () => {
+    const parsedWithDupes = {
+      students: [
+        { id: '101', regNo: '101', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+        { id: '101', regNo: '101', name: 'Ayesha Duplicate', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+        { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
+      ],
+      bills: [
+        { id: '101-Dec-2026', studentId: '101', month: 'Dec 2026', totalPayable: 1500 },
+        { id: '101-Dec-2026', studentId: '101', month: 'Dec 2026', totalPayable: 1500 },
+        { id: '102-Dec-2026', studentId: '102', month: 'Dec 2026', totalPayable: 1500 },
+      ],
+      payments: [],
+      marks: [],
+      errors: [{ row: 'multiple', message: 'Reg. No. 101 appears more than once.' }],
+    }
+
+    const deduped = removeWorkbookDuplicates(parsedWithDupes)
+    expect(deduped.students).toHaveLength(2)
+    expect(deduped.bills).toHaveLength(2)
+    expect(deduped.errors).toHaveLength(0)
+    expect(deduped.meta.removedWorkbookDuplicates).toBe(1)
+
+    const existingStudents = [{ id: '101', regNo: '101', name: 'Ayesha', familyId: 'F0001', className: 'One' }]
+    const newOnly = removeExistingDuplicatesFromImport(deduped, existingStudents)
+    expect(newOnly.students).toHaveLength(1)
+    expect(newOnly.students[0].regNo).toBe('102')
+    expect(newOnly.bills).toHaveLength(1)
+    expect(newOnly.meta.removedExistingDuplicates).toBe(1)
+  })
+
+  it('supports skip, overwrite, and replace duplicate modes in LocalAdapter.importData', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent({
+      name: 'Original Ayesha',
+      regNo: '101',
+      fatherName: 'Tariq',
+      className: 'One',
+      sex: 'Female',
+    }, 'Owner', 'create')
+
+    // Skip mode: keeps Original Ayesha and adds Bilal
+    await adapter.importData({
+      duplicateMode: 'skip',
+      students: [
+        { id: '101', regNo: '101', name: 'Updated Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'Two', status: 'Active' },
+        { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
+      ],
+      bills: [],
+      payments: [],
+      marks: [],
+    })
+    let state = await adapter.getState()
+    expect(state.students).toHaveLength(2)
+    expect(state.students.find((s) => s.regNo === '101').name).toBe('Original Ayesha')
+
+    // Overwrite mode: updates Ayesha and adds Zara
+    await adapter.importData({
+      duplicateMode: 'overwrite',
+      students: [
+        { id: '101', regNo: '101', name: 'Updated Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'Two', status: 'Active' },
+        { id: '103', regNo: '103', name: 'Zara', fatherName: 'Noor', familyId: 'F0003', className: 'One', status: 'Active' },
+      ],
+      bills: [],
+      payments: [],
+      marks: [],
+    })
+    state = await adapter.getState()
+    expect(state.students).toHaveLength(3)
+    expect(state.students.find((s) => s.regNo === '101').name).toBe('Updated Ayesha')
+    expect(state.students.find((s) => s.regNo === '101').className).toBe('Two')
+
+    // Replace mode: clears old records and keeps only incoming
+    await adapter.importData({
+      duplicateMode: 'replace',
+      students: [
+        { id: '201', regNo: '201', name: 'Fresh Student', fatherName: 'Ali', familyId: 'F0010', className: 'Nursery', status: 'Active' },
+      ],
+      bills: [],
+      payments: [],
+      marks: [],
+    })
+    state = await adapter.getState()
+    expect(state.students).toHaveLength(1)
+    expect(state.students[0].regNo).toBe('201')
   })
 })

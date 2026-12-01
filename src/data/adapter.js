@@ -219,7 +219,7 @@ const HEADER_FIELD_ALIASES = {
 
 const cleanHeaderKey = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
-const CLASS_TAB_NAME_REGEX = /^(?:class\s*[-:]?\s*|grade\s*[-:]?\s*|std\s*[-:]?\s*)?(?:play\s*group|pg|p\.?g\.?|nursery|nur|prep|kg|k\.?g\.?(?:\s*[12i]+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleventh|twelfth|1st|2nd|3rd|[4-9]th|10th|[1-9]|10)(?:\s*[a-d])?$/i
+const CLASS_TAB_NAME_REGEX = /^(?:class\s*[-:]?\s*|grade\s*[-:]?\s*|std\s*[-:]?\s*)?(?:play\s*group|pg[jsl]?|p\.?g\.?|nursery|nur|prep|montessori|kg|k\.?g\.?(?:\s*[12i]+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleventh|twelfth|1st|2nd|3rd|[4-9]th|10th|[1-9]|10)(?:\s*[a-d])?$/i
 const NON_STUDENT_SHEET_REGEX = /^(?:result|gazette|marks|fee structure|settings|summary|instructions|readme|overview)$/i
 
 function inferClassNameFromSheetTitle(sheetName = '') {
@@ -807,6 +807,128 @@ export function assignMissingFamilyIds(data) {
     ...data,
     students,
     errors: (data.errors || []).filter((error) => error.message !== 'Family ID is missing.'),
+  }
+}
+
+function buildImportRowErrors(students = []) {
+  const errors = []
+  const regIds = new Set()
+  const duplicateIds = new Set()
+  students.forEach((student) => {
+    const regNo = String(student.regNo || student.id || '').trim()
+    if (regNo) {
+      if (regIds.has(regNo)) duplicateIds.add(regNo)
+      regIds.add(regNo)
+    }
+  })
+  students.forEach((student, index) => {
+    const regNo = String(student.regNo || student.id || '').trim()
+    if (!student.name || !regNo) errors.push({ row: index + 2, message: 'Student name and Reg. No. are required.' })
+    if (!student.familyId) errors.push({ row: index + 2, message: 'Family ID is missing.' })
+  })
+  for (const regNo of duplicateIds) {
+    errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
+  }
+  return errors
+}
+
+export function removeWorkbookDuplicates(data) {
+  if (!data || !Array.isArray(data.students)) return data
+  const seenStudents = new Set()
+  const keptStudents = []
+  let removedCount = 0
+
+  for (const student of data.students) {
+    const key = String(student.regNo || student.id || '').trim()
+    if (key && seenStudents.has(key)) {
+      removedCount += 1
+      continue
+    }
+    if (key) seenStudents.add(key)
+    keptStudents.push(student)
+  }
+
+  const seenBills = new Set()
+  const keptBills = (data.bills || []).filter((bill) => {
+    const key = String(bill.id || `${bill.studentId}-${bill.month}`)
+    if (seenBills.has(key)) return false
+    seenBills.add(key)
+    return true
+  })
+
+  const seenPayments = new Set()
+  const keptPayments = (data.payments || []).filter((payment) => {
+    const key = String(payment.id || '')
+    if (key && seenPayments.has(key)) return false
+    if (key) seenPayments.add(key)
+    return true
+  })
+
+  const seenMarks = new Set()
+  const keptMarks = (data.marks || []).filter((mark) => {
+    const key = String(mark.id || '')
+    if (key && seenMarks.has(key)) return false
+    if (key) seenMarks.add(key)
+    return true
+  })
+
+  return {
+    ...data,
+    students: keptStudents,
+    bills: keptBills,
+    payments: keptPayments,
+    marks: keptMarks,
+    errors: buildImportRowErrors(keptStudents),
+    meta: {
+      ...(data.meta || {}),
+      removedWorkbookDuplicates: removedCount,
+    },
+  }
+}
+
+export function removeExistingDuplicatesFromImport(data, existingStudents = []) {
+  if (!data || !Array.isArray(data.students)) return data
+  const existingIds = new Set(
+    (existingStudents || []).map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean),
+  )
+  const keptStudents = []
+  const keptIdSet = new Set()
+  let removedCount = 0
+
+  for (const student of data.students) {
+    const key = String(student.regNo || student.id || '').trim()
+    if (key && existingIds.has(key)) {
+      removedCount += 1
+      continue
+    }
+    if (key) keptIdSet.add(key)
+    keptStudents.push(student)
+  }
+
+  const keptBills = (data.bills || []).filter((bill) => {
+    const sid = String(bill.studentId || bill.regNo || '').trim()
+    return sid && keptIdSet.has(sid)
+  })
+  const keptPayments = (data.payments || []).filter((payment) => {
+    const sid = String(payment.studentId || payment.regNo || '').trim()
+    return sid && keptIdSet.has(sid)
+  })
+  const keptMarks = (data.marks || []).filter((mark) => {
+    const sid = String(mark.studentId || '').trim()
+    return sid && keptIdSet.has(sid)
+  })
+
+  return {
+    ...data,
+    students: keptStudents,
+    bills: keptBills,
+    payments: keptPayments,
+    marks: keptMarks,
+    errors: buildImportRowErrors(keptStudents),
+    meta: {
+      ...(data.meta || {}),
+      removedExistingDuplicates: removedCount,
+    },
   }
 }
 
@@ -2191,18 +2313,107 @@ export class LocalAdapter {
 
   async importData(data) {
     if (!this.memory) await this.initialize()
+    const duplicateMode = String(data.duplicateMode || 'replace').toLowerCase()
+    const workingData = data.removeDuplicates ? removeWorkbookDuplicates(data) : data
+    const incomingStudents = workingData.students || []
     const duplicates = new Set()
     const seen = new Set()
-    for (const student of data.students || []) {
-      if (seen.has(student.regNo)) duplicates.add(student.regNo)
-      seen.add(student.regNo)
+    for (const student of incomingStudents) {
+      const key = String(student.regNo || student.id || '').trim()
+      if (seen.has(key)) duplicates.add(key)
+      seen.add(key)
     }
-    if (duplicates.size) throw new Error(`Duplicate Reg. No. values: ${[...duplicates].join(', ')}. Fix the Excel file before importing.`)
-    this.memory.students = data.students || []
-    this.memory.bills = data.bills || []
-    this.memory.marks = data.marks || []
-    this.memory.payments = data.payments || []
-    this.memory.settings = { ...this.memory.settings, ...data.settings }
+    if (duplicates.size) throw new Error(`Duplicate Reg. No. values: ${[...duplicates].join(', ')}. Fix the Excel file or click Remove Duplicates before importing.`)
+
+    const incomingBills = workingData.bills || []
+    const incomingPayments = workingData.payments || []
+    const incomingMarks = workingData.marks || []
+
+    if (duplicateMode === 'skip') {
+      const existingIds = new Set((this.memory.students || []).map((s) => String(s.regNo || s.id || '').trim()))
+      const newStudents = incomingStudents.filter((s) => !existingIds.has(String(s.regNo || s.id || '').trim()))
+      const newIdSet = new Set(newStudents.map((s) => String(s.regNo || s.id || '').trim()))
+      const existingBillIds = new Set((this.memory.bills || []).map((b) => String(b.id)))
+      const existingPaymentIds = new Set((this.memory.payments || []).map((p) => String(p.id)))
+      const existingMarkIds = new Set((this.memory.marks || []).map((m) => String(m.id)))
+
+      this.memory.students = [...(this.memory.students || []), ...newStudents]
+      this.memory.bills = [
+        ...(this.memory.bills || []),
+        ...incomingBills.filter((b) => newIdSet.has(String(b.studentId || b.regNo || '').trim()) && !existingBillIds.has(String(b.id))),
+      ]
+      this.memory.payments = [
+        ...(this.memory.payments || []),
+        ...incomingPayments.filter((p) => newIdSet.has(String(p.studentId || p.regNo || '').trim()) && !existingPaymentIds.has(String(p.id))),
+      ]
+      this.memory.marks = [
+        ...(this.memory.marks || []),
+        ...incomingMarks.filter((m) => newIdSet.has(String(m.studentId || '').trim()) && !existingMarkIds.has(String(m.id))),
+      ]
+      this.memory.settings = {
+        ...this.memory.settings,
+        ...(workingData.settings || {}),
+        feeRates: { ...(this.memory.settings?.feeRates || {}), ...(workingData.settings?.feeRates || {}) },
+      }
+      this.memory.initialized = true
+      this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${newStudents.length} new students (${incomingStudents.length - newStudents.length} duplicates skipped)`, oldValue: null, newValue: null })
+      await this.persist()
+      return this.getState()
+    }
+
+    if (duplicateMode === 'overwrite') {
+      const incomingById = new Map(incomingStudents.map((s) => [String(s.regNo || s.id || '').trim(), s]))
+      const mergedStudents = (this.memory.students || []).map((existing) => {
+        const key = String(existing.regNo || existing.id || '').trim()
+        return incomingById.has(key) ? incomingById.get(key) : existing
+      })
+      const existingIds = new Set((this.memory.students || []).map((s) => String(s.regNo || s.id || '').trim()))
+      for (const student of incomingStudents) {
+        const key = String(student.regNo || student.id || '').trim()
+        if (!existingIds.has(key)) mergedStudents.push(student)
+      }
+
+      const incomingBillsById = new Map(incomingBills.map((b) => [String(b.id), b]))
+      const mergedBills = (this.memory.bills || []).map((b) => (incomingBillsById.has(String(b.id)) ? incomingBillsById.get(String(b.id)) : b))
+      const existingBillIds = new Set((this.memory.bills || []).map((b) => String(b.id)))
+      for (const bill of incomingBills) {
+        if (!existingBillIds.has(String(bill.id))) mergedBills.push(bill)
+      }
+
+      const incomingPayById = new Map(incomingPayments.map((p) => [String(p.id), p]))
+      const mergedPayments = (this.memory.payments || []).map((p) => (incomingPayById.has(String(p.id)) ? incomingPayById.get(String(p.id)) : p))
+      const existingPayIds = new Set((this.memory.payments || []).map((p) => String(p.id)))
+      for (const pay of incomingPayments) {
+        if (!existingPayIds.has(String(pay.id))) mergedPayments.push(pay)
+      }
+
+      const incomingMarksById = new Map(incomingMarks.map((m) => [String(m.id), m]))
+      const mergedMarks = (this.memory.marks || []).map((m) => (incomingMarksById.has(String(m.id)) ? incomingMarksById.get(String(m.id)) : m))
+      const existingMarkIds = new Set((this.memory.marks || []).map((m) => String(m.id)))
+      for (const mark of incomingMarks) {
+        if (!existingMarkIds.has(String(mark.id))) mergedMarks.push(mark)
+      }
+
+      this.memory.students = mergedStudents
+      this.memory.bills = mergedBills
+      this.memory.payments = mergedPayments
+      this.memory.marks = mergedMarks
+      this.memory.settings = {
+        ...this.memory.settings,
+        ...(workingData.settings || {}),
+        feeRates: { ...(this.memory.settings?.feeRates || {}), ...(workingData.settings?.feeRates || {}) },
+      }
+      this.memory.initialized = true
+      this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${incomingStudents.length} students (updated duplicates & added new)`, oldValue: null, newValue: null })
+      await this.persist()
+      return this.getState()
+    }
+
+    this.memory.students = incomingStudents
+    this.memory.bills = incomingBills
+    this.memory.marks = incomingMarks
+    this.memory.payments = incomingPayments
+    this.memory.settings = { ...this.memory.settings, ...workingData.settings }
     this.memory.initialized = true
     this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${this.memory.students.length} students`, oldValue: null, newValue: null })
     await this.persist()
@@ -2557,12 +2768,14 @@ export class SheetsAdapter extends LocalAdapter {
       bills: data.bills || [],
       payments: data.payments || [],
       marks: data.marks || [],
+      duplicateMode: data.duplicateMode || 'overwrite',
+      removeDuplicates: Boolean(data.removeDuplicates),
       ...(data.settings?.feeRates && Object.keys(data.settings.feeRates).length
         ? { settings: { feeRates: data.settings.feeRates } }
         : {}),
     }
     if (!navigator.onLine) {
-      await super.importData(data)
+      await super.importData({ ...data, duplicateMode: payload.duplicateMode })
       this.enqueue('importData', { ...payload, user: 'Owner' })
       return this.getState()
     }

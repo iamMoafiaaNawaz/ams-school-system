@@ -278,6 +278,76 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(parsed.students[1]).toMatchObject({ name: 'Ali Noor', fatherName: 'Noor Muhammad', className: 'One' })
       expect(parsed.students[2]).toMatchObject({ name: 'Hamza Iqbal', fatherName: 'Iqbal Hussain', className: 'Two' })
     })
+
+    it('offers one-click duplicate removal and duplicate mode options when records already exist', () => {
+      const onRemoveWorkbookDuplicates = vi.fn()
+      const onRemoveExistingDuplicates = vi.fn()
+      const setDuplicateMode = vi.fn()
+
+      const importedWithFileDupes = {
+        students: [
+          { id: '101', regNo: '101', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+          { id: '101', regNo: '101', name: 'Ayesha Copy', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+          { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
+        ],
+      }
+
+      const { rerender } = render(
+        <ImportPage
+          state={{ students: [{ id: '101', regNo: '101', name: 'Ayesha' }] }}
+          importType="fee"
+          setImportType={vi.fn()}
+          importTerm="First Term"
+          setImportTerm={vi.fn()}
+          imported={importedWithFileDupes}
+          errors={[{ row: 'multiple', message: 'Reg. No. 101 appears more than once.' }]}
+          onFile={vi.fn()}
+          onImport={vi.fn()}
+          onFixFamilies={vi.fn()}
+          duplicateMode="overwrite"
+          setDuplicateMode={setDuplicateMode}
+          onRemoveWorkbookDuplicates={onRemoveWorkbookDuplicates}
+          onRemoveExistingDuplicates={onRemoveExistingDuplicates}
+        />
+      )
+
+      const removeFileDupBtn = screen.getByRole('button', { name: /Remove duplicate rows from file/i })
+      fireEvent.click(removeFileDupBtn)
+      expect(onRemoveWorkbookDuplicates).toHaveBeenCalledTimes(1)
+
+      rerender(
+        <ImportPage
+          state={{ students: [{ id: '101', regNo: '101', name: 'Ayesha' }] }}
+          importType="fee"
+          setImportType={vi.fn()}
+          importTerm="First Term"
+          setImportTerm={vi.fn()}
+          imported={{
+            students: [
+              { id: '101', regNo: '101', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+              { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
+            ],
+          }}
+          errors={[]}
+          onFile={vi.fn()}
+          onImport={vi.fn()}
+          onFixFamilies={vi.fn()}
+          duplicateMode="overwrite"
+          setDuplicateMode={setDuplicateMode}
+          onRemoveWorkbookDuplicates={onRemoveWorkbookDuplicates}
+          onRemoveExistingDuplicates={onRemoveExistingDuplicates}
+        />
+      )
+
+      expect(screen.getByText(/Duplicate Check: 1 student already in register · 1 new/i)).toBeTruthy()
+      const removeExistingBtn = screen.getByRole('button', { name: /Remove 1 duplicate from preview/i })
+      fireEvent.click(removeExistingBtn)
+      expect(onRemoveExistingDuplicates).toHaveBeenCalledTimes(1)
+
+      const skipRadio = screen.getByRole('radio', { name: /Skip duplicates & import new/i })
+      fireEvent.click(skipRadio)
+      expect(setDuplicateMode).toHaveBeenCalledWith('skip')
+    })
   })
 })
 

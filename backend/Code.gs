@@ -836,49 +836,110 @@ function deleteStudent(data, identity) {
 }
 
 function importData(data, identity) {
-  const students = data.students || [];
-  if (!students.length) throw new Error('No student rows found to import.');
+  const rawStudents = Array.isArray(data.students) ? data.students : [];
+  if (!rawStudents.length) throw new Error('No student rows found to import.');
 
-  const studentsSheet = sheetFor('Students');
-  const existingStudents = records(studentsSheet);
-  const existingIds = new Set(existingStudents.map(function (row) { return String(row.Student_ID); }));
-  const imported = new Set();
-  students.forEach(function (student) {
+  const duplicateMode = String(data.duplicateMode || 'overwrite').toLowerCase();
+  const removeDuplicates = Boolean(data.removeDuplicates);
+
+  const seenInFile = new Set();
+  const students = [];
+  rawStudents.forEach(function (student) {
     const id = String(student.regNo || student.id || '').trim();
-    if (!id || existingIds.has(id) || imported.has(id)) {
-      throw new Error('Missing or duplicate Reg. No. ' + id + '. Correct the workbook or remove existing duplicates before import.');
+    if (!id) {
+      throw new Error('Missing Reg. No. on one or more rows. Correct the workbook before import.');
     }
-    imported.add(id);
+    if (seenInFile.has(id)) {
+      if (removeDuplicates) return;
+      throw new Error('Duplicate Reg. No. ' + id + ' inside the Excel file. Remove duplicates before import.');
+    }
+    seenInFile.add(id);
+    students.push(student);
   });
 
-  // Prepare Families lookup and batch rows
+  const studentsSheet = sheetFor('Students');
   const familiesSheet = sheetFor('Families');
-  const existingFamilies = records(familiesSheet);
+  const billingSheet = sheetFor('Monthly_Billing');
+  const paymentsSheet = sheetFor('Payments');
+
+  if (duplicateMode === 'replace') {
+    if (studentsSheet.getLastRow() > 1) studentsSheet.getRange(2, 1, studentsSheet.getLastRow() - 1, HEADERS.Students.length).clearContent();
+    if (familiesSheet.getLastRow() > 1) familiesSheet.getRange(2, 1, familiesSheet.getLastRow() - 1, HEADERS.Families.length).clearContent();
+    if (billingSheet.getLastRow() > 1) billingSheet.getRange(2, 1, billingSheet.getLastRow() - 1, HEADERS.Monthly_Billing.length).clearContent();
+    if (paymentsSheet.getLastRow() > 1) paymentsSheet.getRange(2, 1, paymentsSheet.getLastRow() - 1, HEADERS.Payments.length).clearContent();
+    SpreadsheetApp.flush();
+  }
+
+  const studentValues = studentsSheet.getDataRange().getValues();
+  const studentHeaders = studentValues.length ? studentValues[0].map(String) : HEADERS.Students;
+  const existingStudentRows = studentValues.length > 1 ? studentValues.slice(1) : [];
+  const studentIdCol = Math.max(0, studentHeaders.indexOf('Student_ID'));
+  const studentClassCol = Math.max(0, studentHeaders.indexOf('Class'));
+  const studentRollCol = Math.max(0, studentHeaders.indexOf('Roll_No'));
+
+  const existingIds = new Set();
+  const studentRowIndexById = new Map();
+  const classRollMax = {};
+
+  existingStudentRows.forEach(function (row, idx) {
+    const sid = String(row[studentIdCol] || '').trim();
+    if (sid) {
+      existingIds.add(sid);
+      studentRowIndexById.set(sid, idx);
+    }
+    const cls = String(row[studentClassCol] || '');
+    const r = Number(row[studentRollCol]) || 0;
+    if (r > (classRollMax[cls] || 0)) classRollMax[cls] = r;
+  });
+
+  const targetStudents = duplicateMode === 'skip'
+    ? students.filter(function (student) {
+        const id = String(student.regNo || student.id || '').trim();
+        return !existingIds.has(id);
+      })
+    : students;
+
+  const skippedCount = students.length - targetStudents.length;
+  if (!targetStudents.length) {
+    logActivity(identity, 'Imported Excel workbook', 'Students', '', '0 new (' + skippedCount + ' duplicates skipped)');
+    return { imported: 0, updated: 0, skipped: skippedCount };
+  }
+
+  // Prepare Families lookup and batch rows
+  const familyValues = familiesSheet.getDataRange().getValues();
+  const familyHeaders = familyValues.length ? familyValues[0].map(String) : HEADERS.Families;
+  const existingFamilyRows = familyValues.length > 1 ? familyValues.slice(1) : [];
   const familyIdByFather = new Map();
   const existingFamilyIds = new Set();
+  const familyRowIndexById = new Map();
   let maxFamilyNum = 0;
-  existingFamilies.forEach(function (f) {
-    const fid = String(f.Family_ID || '');
-    existingFamilyIds.add(fid);
-    if (f.Father_Name) familyIdByFather.set(String(f.Father_Name).trim().toLowerCase(), fid);
+
+  existingFamilyRows.forEach(function (row, idx) {
+    const fid = String(row[0] || '').trim();
+    const father = String(row[1] || '').trim();
+    if (fid) {
+      existingFamilyIds.add(fid);
+      familyRowIndexById.set(fid, idx);
+    }
+    if (father) familyIdByFather.set(father.toLowerCase(), fid);
     const num = Number(fid.replace(/\D/g, '')) || 0;
     if (num > maxFamilyNum) maxFamilyNum = num;
   });
 
   const famFormat = settingsMap().familyIdFormat || 'F####';
   const newFamilyRows = [];
-  const classRollMax = {};
-  existingStudents.forEach(function (row) {
-    const cls = String(row.Class || '');
-    const r = Number(row.Roll_No) || 0;
-    if (r > (classRollMax[cls] || 0)) classRollMax[cls] = r;
-  });
+  let updatedFamilies = false;
 
   const nowIso = new Date().toISOString();
   const newStudentRows = [];
+  let updatedStudentsCount = 0;
+  let insertedStudentsCount = 0;
 
-  students.forEach(function (student) {
+  const targetStudentIds = new Set();
+
+  targetStudents.forEach(function (student) {
     const id = String(student.regNo || student.id || '').trim();
+    targetStudentIds.add(id);
     const name = String(student.name || ('Student ' + id)).trim();
     const fatherName = String(student.fatherName || '').trim() || '—';
     const className = String(student.className || 'General').trim();
@@ -898,6 +959,12 @@ function importData(data, identity) {
     if (!existingFamilyIds.has(familyId)) {
       existingFamilyIds.add(familyId);
       newFamilyRows.push([familyId, fatherName, '', '', nowIso]);
+    } else if (duplicateMode === 'overwrite' && familyRowIndexById.has(familyId) && fatherName && fatherName !== '—') {
+      const fIdx = familyRowIndexById.get(familyId);
+      if (String(existingFamilyRows[fIdx][1] || '') !== fatherName) {
+        existingFamilyRows[fIdx][1] = fatherName;
+        updatedFamilies = true;
+      }
     }
 
     let rollNo = String(student.rollNo || '').trim();
@@ -920,57 +987,119 @@ function importData(data, identity) {
       rollNo: rollNo,
       status: student.status || 'Active',
     }));
-    newStudentRows.push(HEADERS.Students.map(function (h) { return mapped[h] ?? ''; }));
+    const rowArr = studentHeaders.map(function (h) { return mapped[h] ?? ''; });
+
+    if (duplicateMode === 'overwrite' && studentRowIndexById.has(id)) {
+      existingStudentRows[studentRowIndexById.get(id)] = rowArr;
+      updatedStudentsCount += 1;
+    } else {
+      studentRowIndexById.set(id, existingStudentRows.length + newStudentRows.length);
+      newStudentRows.push(rowArr);
+      insertedStudentsCount += 1;
+    }
   });
 
+  if (updatedFamilies && existingFamilyRows.length) {
+    familiesSheet.getRange(2, 1, existingFamilyRows.length, familyHeaders.length).setValues(existingFamilyRows);
+  }
   if (newFamilyRows.length) {
     familiesSheet.getRange(familiesSheet.getLastRow() + 1, 1, newFamilyRows.length, HEADERS.Families.length).setValues(newFamilyRows);
   }
+  if (updatedStudentsCount > 0 && existingStudentRows.length) {
+    studentsSheet.getRange(2, 1, existingStudentRows.length, studentHeaders.length).setValues(existingStudentRows);
+  }
   if (newStudentRows.length) {
-    studentsSheet.getRange(studentsSheet.getLastRow() + 1, 1, newStudentRows.length, HEADERS.Students.length).setValues(newStudentRows);
+    studentsSheet.getRange(studentsSheet.getLastRow() + 1, 1, newStudentRows.length, studentHeaders.length).setValues(newStudentRows);
   }
 
   // Batch import initial bills if supplied
   const bills = Array.isArray(data.bills) ? data.bills : [];
   if (bills.length) {
-    const billingSheet = sheetFor('Monthly_Billing');
-    const existingLedgerIds = new Set(records(billingSheet).map(function (r) { return String(r.Ledger_ID); }));
-    const newBillRows = [];
-    bills.forEach(function (bill) {
-      const lid = String(bill.id || (bill.studentId + '-' + String(bill.month || '').replace(/\s+/g, '-')));
-      if (!lid || existingLedgerIds.has(lid)) return;
-      existingLedgerIds.add(lid);
-      const mappedBill = mapRecord('Monthly_Billing', Object.assign({}, bill, { id: lid }));
-      newBillRows.push(HEADERS.Monthly_Billing.map(function (h) { return mappedBill[h] ?? ''; }));
+    const billValues = billingSheet.getDataRange().getValues();
+    const billHeaders = billValues.length ? billValues[0].map(String) : HEADERS.Monthly_Billing;
+    const existingBillRows = billValues.length > 1 ? billValues.slice(1) : [];
+    const billIndexById = new Map();
+    existingBillRows.forEach(function (r, idx) {
+      const lid = String(r[0] || '').trim();
+      if (lid) billIndexById.set(lid, idx);
     });
+    const newBillRows = [];
+    let updatedBills = false;
+
+    bills.forEach(function (bill) {
+      const sid = String(bill.studentId || bill.regNo || '').trim();
+      if (duplicateMode === 'skip' && sid && !targetStudentIds.has(sid)) return;
+      const lid = String(bill.id || (bill.studentId + '-' + String(bill.month || '').replace(/\s+/g, '-')));
+      if (!lid) return;
+      const mappedBill = mapRecord('Monthly_Billing', Object.assign({}, bill, { id: lid }));
+      const rowArr = billHeaders.map(function (h) { return mappedBill[h] ?? ''; });
+      if (billIndexById.has(lid)) {
+        if (duplicateMode === 'overwrite') {
+          existingBillRows[billIndexById.get(lid)] = rowArr;
+          updatedBills = true;
+        }
+        return;
+      }
+      billIndexById.set(lid, existingBillRows.length + newBillRows.length);
+      newBillRows.push(rowArr);
+    });
+    if (updatedBills && existingBillRows.length) {
+      billingSheet.getRange(2, 1, existingBillRows.length, billHeaders.length).setValues(existingBillRows);
+    }
     if (newBillRows.length) {
-      billingSheet.getRange(billingSheet.getLastRow() + 1, 1, newBillRows.length, HEADERS.Monthly_Billing.length).setValues(newBillRows);
+      billingSheet.getRange(billingSheet.getLastRow() + 1, 1, newBillRows.length, billHeaders.length).setValues(newBillRows);
     }
   }
 
   // Batch import initial payments if supplied
   const payments = Array.isArray(data.payments) ? data.payments : [];
   if (payments.length) {
-    const paymentsSheet = sheetFor('Payments');
-    const existingPaymentIds = new Set(records(paymentsSheet).map(function (r) { return String(r.Payment_ID); }));
-    const newPayRows = [];
-    payments.forEach(function (pay) {
-      const pid = String(pay.id || Utilities.getUuid());
-      if (existingPaymentIds.has(pid)) return;
-      existingPaymentIds.add(pid);
-      const mappedPay = mapRecord('Payments', Object.assign({}, pay, { id: pid }));
-      newPayRows.push(HEADERS.Payments.map(function (h) { return mappedPay[h] ?? ''; }));
+    const payValues = paymentsSheet.getDataRange().getValues();
+    const payHeaders = payValues.length ? payValues[0].map(String) : HEADERS.Payments;
+    const existingPayRows = payValues.length > 1 ? payValues.slice(1) : [];
+    const payIndexById = new Map();
+    existingPayRows.forEach(function (r, idx) {
+      const pid = String(r[0] || '').trim();
+      if (pid) payIndexById.set(pid, idx);
     });
+    const newPayRows = [];
+    let updatedPays = false;
+
+    payments.forEach(function (pay) {
+      const sid = String(pay.studentId || pay.regNo || '').trim();
+      if (duplicateMode === 'skip' && sid && !targetStudentIds.has(sid)) return;
+      const pid = String(pay.id || Utilities.getUuid());
+      const mappedPay = mapRecord('Payments', Object.assign({}, pay, { id: pid }));
+      const rowArr = payHeaders.map(function (h) { return mappedPay[h] ?? ''; });
+      if (payIndexById.has(pid)) {
+        if (duplicateMode === 'overwrite') {
+          existingPayRows[payIndexById.get(pid)] = rowArr;
+          updatedPays = true;
+        }
+        return;
+      }
+      payIndexById.set(pid, existingPayRows.length + newPayRows.length);
+      newPayRows.push(rowArr);
+    });
+    if (updatedPays && existingPayRows.length) {
+      paymentsSheet.getRange(2, 1, existingPayRows.length, payHeaders.length).setValues(existingPayRows);
+    }
     if (newPayRows.length) {
-      paymentsSheet.getRange(paymentsSheet.getLastRow() + 1, 1, newPayRows.length, HEADERS.Payments.length).setValues(newPayRows);
+      paymentsSheet.getRange(paymentsSheet.getLastRow() + 1, 1, newPayRows.length, payHeaders.length).setValues(newPayRows);
     }
   }
 
   if (data.settings && data.settings.feeRates && Object.keys(data.settings.feeRates).length) {
     saveSettings({ settings: { feeRates: data.settings.feeRates } }, identity);
   }
-  logActivity(identity, 'Imported Excel workbook', 'Students', '', String(students.length));
-  return { imported: students.length };
+  logActivity(
+    identity,
+    'Imported Excel workbook',
+    'Students',
+    '',
+    insertedStudentsCount + ' added, ' + updatedStudentsCount + ' updated, ' + skippedCount + ' skipped (' + duplicateMode + ')'
+  );
+  return { imported: insertedStudentsCount, updated: updatedStudentsCount, skipped: skippedCount };
 }
 
 function restoreBackup(backup, identity) {

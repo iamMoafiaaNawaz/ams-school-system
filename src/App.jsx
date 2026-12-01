@@ -8,7 +8,7 @@ import {
   Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
-import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseResultWorkbook, parseWorkbook } from './data/adapter.js'
+import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseResultWorkbook, parseWorkbook, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './data/adapter.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -168,6 +168,7 @@ function AppContent() {
   const [importResultRows, setImportResultRows] = useState(null)
   const [importingData, setImportingData] = useState(false)
   const [importFeedback, setImportFeedback] = useState('')
+  const [importDuplicateMode, setImportDuplicateMode] = useState('overwrite')
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
@@ -459,6 +460,8 @@ function AppContent() {
       setImportMapping({})
       setImportRows(null)
       setImportErrors([])
+      setImportFeedback('')
+      setImportDuplicateMode('overwrite')
     })
   }
 
@@ -644,6 +647,7 @@ function AppContent() {
         setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
         setImportRows(parsed)
         setImportErrors(parsed.errors)
+        setImportDuplicateMode('overwrite')
       }
     } catch (error) {
       setImportFeedback(`Could not read this workbook: ${error.message}`)
@@ -726,6 +730,34 @@ function AppContent() {
     flash('Missing family IDs were assigned automatically. Review the updated preview before importing.')
   }
 
+  const removeDuplicateRowsInImport = () => {
+    if (!importRows) return
+    setImportFeedback('')
+    const cleaned = removeWorkbookDuplicates(importRows)
+    setImportRows(cleaned)
+    setImportErrors(cleaned.errors)
+    const removed = cleaned.meta?.removedWorkbookDuplicates || 0
+    flash(
+      removed > 0
+        ? `Removed ${removed} duplicate row${removed === 1 ? '' : 's'} from the Excel preview.`
+        : 'No duplicate rows remained in the preview.'
+    )
+  }
+
+  const removeExistingDuplicatesInImport = () => {
+    if (!importRows) return
+    setImportFeedback('')
+    const cleaned = removeExistingDuplicatesFromImport(importRows, state?.students || [])
+    setImportRows(cleaned)
+    setImportErrors(cleaned.errors)
+    const removed = cleaned.meta?.removedExistingDuplicates || 0
+    flash(
+      removed > 0
+        ? `Removed ${removed} already-imported student${removed === 1 ? '' : 's'} from the preview. ${cleaned.students.length} new record${cleaned.students.length === 1 ? '' : 's'} ready to import.`
+        : 'No existing duplicate records were found in the preview.'
+    )
+  }
+
   const importWorkbook = async () => {
     if (!importRows || importErrors.length || importingData) return
     setImportingData(true)
@@ -734,6 +766,7 @@ function AppContent() {
       const totalStudents = importRows.students.length
       const sanitizedImport = {
         ...importRows,
+        duplicateMode: importDuplicateMode,
         students: (importRows.students || []).map((s) => ({
           ...s,
           fatherName: String(s.fatherName || '').trim() || '—',
@@ -741,7 +774,7 @@ function AppContent() {
           sex: String(s.sex || '').trim() || 'Male',
         })),
       }
-      await dataAdapter.importData(sanitizedImport)
+      const res = await dataAdapter.importData(sanitizedImport)
       await refresh()
       setImportBuffer(null)
       setImportInspection(null)
@@ -749,8 +782,13 @@ function AppContent() {
       setImportMapping({})
       setImportRows(null)
       setImportErrors([])
+      setImportDuplicateMode('overwrite')
       setPage('Students')
-      flash(`${totalStudents} student records imported successfully.`)
+      if (res && typeof res.imported === 'number' && (res.updated || res.skipped)) {
+        flash(`Import complete: ${res.imported} added, ${res.updated || 0} updated, ${res.skipped || 0} skipped.`)
+      } else {
+        flash(`${totalStudents} student records imported successfully.`)
+      }
     } catch (error) {
       const msg = error?.message || 'Could not import records to server.'
       setImportFeedback(`Import failed: ${msg}`)
@@ -978,7 +1016,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} importing={importingData} importError={importFeedback} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -9854,6 +9892,8 @@ export function ImportPage({
   imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse,
   resultImported, resultInspection, selectedResultSheet, onReparseResult,
   onFile, onImport, onImportResults, onClearResults, onFixFamilies,
+  duplicateMode = 'overwrite', setDuplicateMode,
+  onRemoveWorkbookDuplicates, onRemoveExistingDuplicates,
   importing = false, importError = ''
 }) {
   const isResultMode = importType === 'result'
@@ -9883,6 +9923,32 @@ export function ImportPage({
   const headers = inspection?.sheetsMeta?.[activeSheet]?.headers || imported?.meta?.headers || []
   const currentMapping = Object.keys(mapping || {}).length ? mapping : (imported?.meta?.mapping || {})
   const hasFamilyErrors = (errors || []).some((error) => error.message === 'Family ID is missing.')
+  const hasDuplicateErrors = (errors || []).some((error) => /appears more than once\./i.test(error.message))
+
+  const existingIdSet = useMemo(() => new Set(
+    (state?.students || []).map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean)
+  ), [state?.students])
+
+  const workbookRegCounts = useMemo(() => {
+    const counts = new Map()
+    for (const s of imported?.students || []) {
+      const reg = String(s.regNo || s.id || '').trim()
+      if (reg) counts.set(reg, (counts.get(reg) || 0) + 1)
+    }
+    return counts
+  }, [imported?.students])
+
+  const existingMatches = useMemo(() => (
+    (imported?.students || []).filter((s) => existingIdSet.has(String(s.regNo || s.id || '').trim()))
+  ), [imported?.students, existingIdSet])
+
+  const newRecords = useMemo(() => (
+    (imported?.students || []).filter((s) => !existingIdSet.has(String(s.regNo || s.id || '').trim()))
+  ), [imported?.students, existingIdSet])
+
+  const effectiveImportCount = existingMatches.length > 0 && duplicateMode === 'skip'
+    ? newRecords.length
+    : (imported?.students?.length || 0)
 
   return (
     <section className="panel import-panel space-y-5">
@@ -10200,10 +10266,90 @@ export function ImportPage({
             </div>
           )}
 
-          {hasFamilyErrors && (
-            <button type="button" className="secondary-button" onClick={onFixFamilies}>
-              Assign missing family IDs automatically
-            </button>
+          {(hasFamilyErrors || hasDuplicateErrors) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {hasFamilyErrors && (
+                <button type="button" className="secondary-button" onClick={onFixFamilies}>
+                  Assign missing family IDs automatically
+                </button>
+              )}
+              {hasDuplicateErrors && onRemoveWorkbookDuplicates && (
+                <button type="button" className="secondary-button" onClick={onRemoveWorkbookDuplicates}>
+                  <Trash2 size={14} /> Remove duplicate rows from file
+                </button>
+              )}
+            </div>
+          )}
+
+          {existingMatches.length > 0 && (
+            <div className="p-4 bg-amber-50/90 border border-amber-300 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-extrabold text-amber-950">
+                    Duplicate Check: {existingMatches.length} student{existingMatches.length === 1 ? '' : 's'} already in register · {newRecords.length} new
+                  </h4>
+                  <p className="text-[11px] font-medium text-amber-900 mt-0.5">
+                    Some Reg. Nos. from this Excel file already exist in your school register from an earlier import. Choose how to proceed:
+                  </p>
+                </div>
+                {onRemoveExistingDuplicates && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={onRemoveExistingDuplicates}
+                  >
+                    <Trash2 size={14} /> Remove {existingMatches.length} duplicate{existingMatches.length === 1 ? '' : 's'} from preview
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'overwrite' ? 'bg-white border-blue-600 ring-2 ring-blue-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
+                  <input
+                    type="radio"
+                    name="duplicateMode"
+                    value="overwrite"
+                    checked={duplicateMode === 'overwrite'}
+                    onChange={() => setDuplicateMode?.('overwrite')}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block text-slate-900">Update duplicates & import all ({imported.students.length})</strong>
+                    <span className="text-[11px] text-slate-600">Updates {existingMatches.length} existing student{existingMatches.length === 1 ? '' : 's'} and adds {newRecords.length} new.</span>
+                  </span>
+                </label>
+
+                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'skip' ? 'bg-white border-blue-600 ring-2 ring-blue-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
+                  <input
+                    type="radio"
+                    name="duplicateMode"
+                    value="skip"
+                    checked={duplicateMode === 'skip'}
+                    onChange={() => setDuplicateMode?.('skip')}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block text-slate-900">Skip duplicates & import new ({newRecords.length})</strong>
+                    <span className="text-[11px] text-slate-600">Keeps existing {existingMatches.length} unchanged and adds only new students.</span>
+                  </span>
+                </label>
+
+                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'replace' ? 'bg-white border-rose-600 ring-2 ring-rose-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
+                  <input
+                    type="radio"
+                    name="duplicateMode"
+                    value="replace"
+                    checked={duplicateMode === 'replace'}
+                    onChange={() => setDuplicateMode?.('replace')}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block text-slate-900">Clear old data & import all ({imported.students.length})</strong>
+                    <span className="text-[11px] text-slate-600">Removes previously imported records first and imports all rows fresh.</span>
+                  </span>
+                </label>
+              </div>
+            </div>
           )}
 
           <div className="table-wrap">
@@ -10216,19 +10362,36 @@ export function ImportPage({
                   <th>Class</th>
                   <th>Reg. No.</th>
                   <th>Status</th>
+                  {(existingIdSet.size > 0 || hasDuplicateErrors) && <th>Import check</th>}
                 </tr>
               </thead>
               <tbody>
-                {imported.students.slice(0, 10).map((student) => (
-                  <tr key={student.id}>
-                    <td>{student.name}</td>
-                    <td>{student.fatherName || '—'}</td>
-                    <td>{student.familyId || <span className="amount-red">Missing</span>}</td>
-                    <td>{student.className}</td>
-                    <td>{student.regNo}</td>
-                    <td>{student.status}</td>
-                  </tr>
-                ))}
+                {imported.students.slice(0, 10).map((student, idx) => {
+                  const regKey = String(student.regNo || student.id || '').trim()
+                  const isFileDup = (workbookRegCounts.get(regKey) || 0) > 1
+                  const isExistingDup = existingIdSet.has(regKey)
+                  return (
+                    <tr key={`${student.id}-${idx}`}>
+                      <td>{student.name}</td>
+                      <td>{student.fatherName || '—'}</td>
+                      <td>{student.familyId || <span className="amount-red">Missing</span>}</td>
+                      <td>{student.className}</td>
+                      <td>{student.regNo}</td>
+                      <td>{student.status}</td>
+                      {(existingIdSet.size > 0 || hasDuplicateErrors) && (
+                        <td>
+                          {isFileDup ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-900">Duplicate in file</span>
+                          ) : isExistingDup ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">Already in register</span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900">New</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -10242,20 +10405,33 @@ export function ImportPage({
           {errors.length > 0 && (
             <div role="status" className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-amber-950">
               <span>
-                Import button is locked because {errors.length} row issue{errors.length === 1 ? '' : 's'} above need attention{hasFamilyErrors ? ' (missing Family IDs)' : ''}.
+                Import button is locked because {errors.length} row issue{errors.length === 1 ? '' : 's'} above need attention{hasFamilyErrors ? ' (missing Family IDs)' : hasDuplicateErrors ? ' (duplicate Reg. Nos.)' : ''}.
               </span>
-              {hasFamilyErrors && (
-                <button type="button" className="secondary-button" onClick={onFixFamilies}>
-                  Auto-fix missing Family IDs & unlock Import
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {hasFamilyErrors && (
+                  <button type="button" className="secondary-button" onClick={onFixFamilies}>
+                    Auto-fix missing Family IDs & unlock Import
+                  </button>
+                )}
+                {hasDuplicateErrors && onRemoveWorkbookDuplicates && (
+                  <button type="button" className="secondary-button" onClick={onRemoveWorkbookDuplicates}>
+                    Remove Duplicate Rows & unlock Import
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {existingMatches.length > 0 && duplicateMode === 'skip' && effectiveImportCount === 0 && (
+            <div role="status" className="p-3 bg-slate-100 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800">
+              All {imported.students.length} students in this file already exist in your school register. Select <strong>Update duplicates & import all</strong> or <strong>Clear old data & import all</strong> above to re-import them.
             </div>
           )}
 
           <button
             type="button"
             className="primary-button import-submit"
-            disabled={importing || errors.length > 0 || !imported.students.length}
+            disabled={importing || errors.length > 0 || !imported.students.length || effectiveImportCount === 0}
             onClick={onImport}
           >
             {importing ? (
@@ -10264,7 +10440,7 @@ export function ImportPage({
               </>
             ) : (
               <>
-                <CheckCircle2 size={17} />Import {imported.students.length} students
+                <CheckCircle2 size={17} />{existingMatches.length > 0 && duplicateMode === 'skip' ? `Import ${effectiveImportCount} new students` : `Import ${imported.students.length} students`}
               </>
             )}
           </button>
