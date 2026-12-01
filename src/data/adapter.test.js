@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocalAdapter, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './adapter.js'
+import { LocalAdapter, SheetsAdapter, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './adapter.js'
 
 function createStorage() {
   const values = new Map()
@@ -738,5 +738,67 @@ describe('student persistence', () => {
     state = await adapter.getState()
     expect(state.students).toHaveLength(1)
     expect(state.students[0].regNo).toBe('201')
+  })
+
+  it('recovers automatically in SheetsAdapter.importData when a legacy Apps Script throws Missing or duplicate Reg. No. 26045', async () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn() })
+    vi.stubGlobal('navigator', { onLine: true })
+
+    const liveState = {
+      students: [{ id: '26045', regNo: '26045', name: 'Existing Student', fatherName: 'Parent A', familyId: 'F0045', className: 'One', status: 'Active' }],
+      families: [{ Family_ID: 'F0045', Father_Name: 'Parent A' }],
+      bills: [],
+      payments: [],
+      marks: [],
+      settings: { feeRates: { One: 1500 } },
+    }
+
+    const calls = []
+    const sheetsFetch = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ action: body.action, data: body.data })
+      if (body.action === 'getAllData') {
+        return { ok: true, json: async () => ({ ok: true, data: liveState }) }
+      }
+      if (body.action === 'importData') {
+        const hasExisting = (body.data.students || []).some((s) => s.regNo === '26045')
+        if (hasExisting) {
+          return { ok: true, json: async () => ({ ok: false, error: 'Missing or duplicate Reg. No. 26045. Correct the workbook or remove existing duplicates before import.' }) }
+        }
+        return { ok: true, json: async () => ({ ok: true, data: { imported: body.data.students.length } }) }
+      }
+      if (body.action === 'restoreBackup') {
+        return { ok: true, json: async () => ({ ok: true, data: { restored: true, students: body.data.backup.students.length } }) }
+      }
+      return { ok: true, json: async () => ({ ok: true, data: {} }) }
+    })
+    vi.stubGlobal('fetch', sheetsFetch)
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    const workbookPayload = {
+      students: [
+        { id: '26045', regNo: '26045', name: 'Updated Student', fatherName: 'Parent A', familyId: 'F0045', className: 'Two', status: 'Active' },
+        { id: '26046', regNo: '26046', name: 'New Student', fatherName: 'Parent B', familyId: 'F0046', className: 'Two', status: 'Active' },
+      ],
+      bills: [],
+      payments: [],
+      marks: [],
+    }
+
+    // Overwrite mode falls back cleanly to getAllData + restoreBackup with merged students
+    const overwriteRes = await sheets.importData({ ...workbookPayload, duplicateMode: 'overwrite' })
+    expect(overwriteRes).toEqual({ imported: 1, updated: 1, skipped: 0 })
+    const restoreCall = calls.find((c) => c.action === 'restoreBackup')
+    expect(restoreCall).toBeDefined()
+    expect(restoreCall.data.backup.students).toHaveLength(2)
+    expect(restoreCall.data.backup.students.find((s) => s.regNo === '26045').name).toBe('Updated Student')
+
+    // Skip mode pre-filters existing 26045 so importData only sends 26046
+    calls.length = 0
+    const skipRes = await sheets.importData({ ...workbookPayload, duplicateMode: 'skip' })
+    expect(skipRes).toEqual({ imported: 1 })
+    const skipImportCall = calls.find((c) => c.action === 'importData')
+    expect(skipImportCall.data.students).toHaveLength(1)
+    expect(skipImportCall.data.students[0].regNo).toBe('26046')
   })
 })

@@ -2763,23 +2763,192 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async importData(data) {
-    const payload = {
-      students: data.students || [],
-      bills: data.bills || [],
-      payments: data.payments || [],
-      marks: data.marks || [],
-      duplicateMode: data.duplicateMode || 'overwrite',
+    const duplicateMode = String(data.duplicateMode || 'overwrite').toLowerCase()
+    const cleanInput = data.removeDuplicates ? removeWorkbookDuplicates(data) : data
+    const token = localStorage.getItem('ams-sheets-token') || ''
+
+    const buildPayload = (dataset) => ({
+      students: dataset.students || [],
+      bills: dataset.bills || [],
+      payments: dataset.payments || [],
+      marks: dataset.marks || [],
+      duplicateMode,
       removeDuplicates: Boolean(data.removeDuplicates),
-      ...(data.settings?.feeRates && Object.keys(data.settings.feeRates).length
-        ? { settings: { feeRates: data.settings.feeRates } }
+      ...(dataset.settings?.feeRates && Object.keys(dataset.settings.feeRates).length
+        ? { settings: { feeRates: dataset.settings.feeRates } }
         : {}),
-    }
+    })
+
     if (!navigator.onLine) {
-      await super.importData({ ...data, duplicateMode: payload.duplicateMode })
-      this.enqueue('importData', { ...payload, user: 'Owner' })
+      await super.importData({ ...cleanInput, duplicateMode })
+      this.enqueue('importData', { ...buildPayload(cleanInput), user: 'Owner' })
       return this.getState()
     }
-    return this.request('importData', { ...payload, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+
+    let initialData = cleanInput
+    if (duplicateMode === 'skip') {
+      const knownStudents = this.memory?.students?.length
+        ? this.memory.students
+        : ((await this.getState()).students || [])
+      initialData = removeExistingDuplicatesFromImport(cleanInput, knownStudents)
+      if (!initialData.students.length) {
+        return { imported: 0, updated: 0, skipped: (cleanInput.students || []).length }
+      }
+    }
+
+    const payload = buildPayload(initialData)
+    try {
+      return await this.request('importData', { ...payload, user: 'Owner' }, token)
+    } catch (error) {
+      const msg = String(error?.message || '')
+      if (!/Missing or duplicate Reg\. No\.|already exists|Duplicate Reg\. No\./i.test(msg)) {
+        throw error
+      }
+
+      const liveState = await this.getState()
+      const liveStudents = liveState.students || []
+      const liveExistingIds = new Set(
+        liveStudents.map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean),
+      )
+
+      if (duplicateMode === 'skip') {
+        const filtered = removeExistingDuplicatesFromImport(cleanInput, liveStudents)
+        if (!filtered.students.length) {
+          return { imported: 0, updated: 0, skipped: (cleanInput.students || []).length }
+        }
+        const retryRes = await this.request('importData', { ...buildPayload(filtered), user: 'Owner' }, token)
+        return {
+          imported: retryRes?.imported ?? filtered.students.length,
+          updated: 0,
+          skipped: (cleanInput.students || []).length - filtered.students.length,
+        }
+      }
+
+      const incomingStudents = cleanInput.students || []
+      const incomingBills = cleanInput.bills || []
+      const incomingPayments = cleanInput.payments || []
+      const incomingMarks = cleanInput.marks || []
+
+      let nextStudents = []
+      let nextBills = []
+      let nextPayments = []
+      let nextMarks = []
+      let updatedCount = 0
+      let addedCount = 0
+
+      if (duplicateMode === 'replace') {
+        nextStudents = incomingStudents
+        nextBills = incomingBills
+        nextPayments = incomingPayments
+        nextMarks = incomingMarks.length ? incomingMarks : (liveState.marks || [])
+        addedCount = incomingStudents.length
+      } else {
+        const incomingById = new Map(
+          incomingStudents.map((s) => [String(s.regNo || s.id || '').trim(), s]),
+        )
+        nextStudents = liveStudents.map((existing) => {
+          const key = String(existing.regNo || existing.id || '').trim()
+          if (incomingById.has(key)) {
+            updatedCount += 1
+            return { ...existing, ...incomingById.get(key), id: key, regNo: key }
+          }
+          return existing
+        })
+        for (const student of incomingStudents) {
+          const key = String(student.regNo || student.id || '').trim()
+          if (!liveExistingIds.has(key)) {
+            addedCount += 1
+            nextStudents.push(student)
+          }
+        }
+
+        const incomingBillsById = new Map(incomingBills.map((b) => [String(b.id), b]))
+        nextBills = (liveState.bills || []).map((b) => (incomingBillsById.has(String(b.id)) ? incomingBillsById.get(String(b.id)) : b))
+        const existingBillIds = new Set((liveState.bills || []).map((b) => String(b.id)))
+        for (const bill of incomingBills) {
+          if (!existingBillIds.has(String(bill.id))) nextBills.push(bill)
+        }
+
+        const incomingPayById = new Map(incomingPayments.map((p) => [String(p.id), p]))
+        nextPayments = (liveState.payments || []).map((p) => (incomingPayById.has(String(p.id)) ? incomingPayById.get(String(p.id)) : p))
+        const existingPayIds = new Set((liveState.payments || []).map((p) => String(p.id)))
+        for (const pay of incomingPayments) {
+          if (!existingPayIds.has(String(pay.id))) nextPayments.push(pay)
+        }
+
+        const incomingMarksById = new Map(incomingMarks.map((m) => [String(m.id), m]))
+        nextMarks = (liveState.marks || []).map((m) => (incomingMarksById.has(String(m.id)) ? incomingMarksById.get(String(m.id)) : m))
+        const existingMarkIds = new Set((liveState.marks || []).map((m) => String(m.id)))
+        for (const mark of incomingMarks) {
+          if (!existingMarkIds.has(String(mark.id))) nextMarks.push(mark)
+        }
+      }
+
+      const familyMap = new Map()
+      if (duplicateMode !== 'replace') {
+        for (const fam of liveState.families || []) {
+          const fid = String(fam.Family_ID || fam.familyId || fam.id || '').trim()
+          if (fid) {
+            familyMap.set(fid, {
+              id: fid,
+              familyId: fid,
+              fatherName: fam.Father_Name || fam.fatherName || '',
+              contactNo: fam.Contact_No || fam.contactNo || '',
+              address: fam.Address || fam.address || '',
+              createdOn: fam.Created_On || fam.createdOn || new Date().toISOString(),
+            })
+          }
+        }
+      }
+      for (const student of nextStudents) {
+        const fid = String(student.familyId || '').trim()
+        if (!fid) continue
+        const existingFam = familyMap.get(fid)
+        if (existingFam) {
+          if (student.fatherName && student.fatherName !== '—') existingFam.fatherName = student.fatherName
+        } else {
+          familyMap.set(fid, {
+            id: fid,
+            familyId: fid,
+            fatherName: student.fatherName || '—',
+            contactNo: '',
+            address: '',
+            createdOn: new Date().toISOString(),
+          })
+        }
+      }
+
+      const backup = {
+        ...liveState,
+        students: nextStudents,
+        families: [...familyMap.values()],
+        bills: nextBills,
+        payments: nextPayments,
+        marks: nextMarks,
+        settings: {
+          ...(liveState.settings || {}),
+          feeRates: { ...(liveState.settings?.feeRates || {}), ...(cleanInput.settings?.feeRates || {}) },
+        },
+      }
+
+      try {
+        await this.request('restoreBackup', { backup }, token)
+        return { imported: addedCount, updated: updatedCount, skipped: 0 }
+      } catch (restoreError) {
+        if (duplicateMode === 'overwrite') {
+          const toUpdate = incomingStudents.filter((s) => liveExistingIds.has(String(s.regNo || s.id || '').trim()))
+          for (const student of toUpdate) {
+            await this.request('saveStudent', { student, mode: 'update' }, token)
+          }
+          const newOnly = removeExistingDuplicatesFromImport(cleanInput, liveStudents)
+          if (newOnly.students.length) {
+            await this.request('importData', { ...buildPayload(newOnly), user: 'Owner' }, token)
+          }
+          return { imported: newOnly.students.length, updated: toUpdate.length, skipped: 0 }
+        }
+        throw restoreError
+      }
+    }
   }
 
   async importResults({ marks, term }) {
