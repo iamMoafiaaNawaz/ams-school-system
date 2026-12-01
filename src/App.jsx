@@ -211,7 +211,9 @@ function AppContent() {
 
   useEffect(() => {
     let cancelled = false
-    dataAdapter.initialize()
+    const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(getActiveSession()?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
+    const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
+    initPromise
       .then((next) => {
         if (!cancelled) {
           setState(next)
@@ -219,6 +221,17 @@ function AppContent() {
         }
       })
       .catch((error) => {
+        if (hasSheetsSession && /session expired|sign in/i.test(error?.message || '')) {
+          setActiveSession(null)
+          if (!cancelled) {
+            setRole('')
+            setUsername('')
+          }
+          dataAdapter.initialize().then((fallback) => {
+            if (!cancelled) setState(fallback)
+          }).catch(() => {})
+          return
+        }
         if (!cancelled) setLoadError(error.message || 'Could not open the school register.')
       })
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
@@ -278,7 +291,7 @@ function AppContent() {
 
   // Run fake-name migration when Owner is logged in and state has loaded
   useEffect(() => {
-    if (role !== 'Owner' || !state) return
+    if (role !== 'Owner' || !state || import.meta.env.VITE_DATA_MODE === 'sheets') return
     try {
       const result = migrateFakeNames()
       if (result.migrated > 0) setMigrationCount(result.migrated)
@@ -1447,14 +1460,30 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
 }
 
 function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
-  const [role, setRole] = useState('Admin')
+  const isSheetsMode = import.meta.env.VITE_DATA_MODE === 'sheets'
+  const [role, setRole] = useState('Owner')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(getLockoutState)
-  const [users, setUsers] = useState(() => listLocalUsers())
+  const [users] = useState(() => (isSheetsMode ? [] : listLocalUsers()))
   const [selectedUserKey, setSelectedUserKey] = useState('')
+  const [sheetsAccountName, setSheetsAccountName] = useState(() => {
+    try { return localStorage.getItem('ams-sheets-last-user-Owner') || '' } catch { return '' }
+  })
+
+  const switchRole = (nextRole) => {
+    setRole(nextRole)
+    setError('')
+    if (isSheetsMode) {
+      try {
+        setSheetsAccountName(localStorage.getItem(`ams-sheets-last-user-${nextRole}`) || '')
+      } catch {
+        setSheetsAccountName('')
+      }
+    }
+  }
 
   const roleUsers = useMemo(() => {
     return users.filter((u) => u.role === role && u.active !== false)
@@ -1486,6 +1515,11 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
       setError(`Login is locked. Please wait ${lockout.remainingSeconds} seconds.`)
       return
     }
+    const targetName = isSheetsMode ? sheetsAccountName.trim() : (effectiveSelectedUser?.name || role)
+    if (isSheetsMode && !targetName) {
+      setError(`Enter your ${role} account name to sign in.`)
+      return
+    }
     if (!password.trim()) {
       setError('Enter your password to open the school office.')
       return
@@ -1493,8 +1527,10 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     setSubmitting(true)
     setError('')
     try {
-      const targetName = effectiveSelectedUser?.name || role
       await onLogin(role, targetName, password)
+      if (isSheetsMode) {
+        try { localStorage.setItem(`ams-sheets-last-user-${role}`, targetName) } catch { /* silent */ }
+      }
     } catch (loginError) {
       setError(loginError.message)
       setLockout(getLockoutState())
@@ -1502,6 +1538,8 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
       setSubmitting(false)
     }
   }
+
+  const loginDisabled = lockout.isLocked || (!isSheetsMode && roleUsers.length === 0)
 
   return (
     <div className="login-page">
@@ -1514,6 +1552,11 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
               <p>Choose your account and enter your password.</p>
+              {isSheetsMode && (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                  <CheckCircle2 size={12} /> Connected to School Cloud Server
+                </div>
+              )}
             </div>
 
             {lockout.isLocked && (
@@ -1533,7 +1576,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => { setRole('Owner'); setError('') }}
+                    onClick={() => switchRole('Owner')}
                     disabled={lockout.isLocked}
                     className={`role-card-owner p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
                       role === 'Owner'
@@ -1561,7 +1604,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
 
                   <button
                     type="button"
-                    onClick={() => { setRole('Admin'); setError('') }}
+                    onClick={() => switchRole('Admin')}
                     disabled={lockout.isLocked}
                     className={`role-card-admin p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
                       role === 'Admin'
@@ -1589,10 +1632,21 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                 </div>
               </div>
 
-              {/* Select User Name if multiple or show active name */}
+              {/* Select User Name if multiple or enter name in Sheets cloud mode */}
               <div className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-700">Account holder</span>
-                {roleUsers.length > 1 ? (
+                {isSheetsMode ? (
+                  <input
+                    type="text"
+                    value={sheetsAccountName}
+                    onChange={(e) => { setSheetsAccountName(e.target.value); setError('') }}
+                    placeholder={role === 'Owner' ? 'Enter Owner name (e.g. Moafia)' : 'Enter Admin name'}
+                    disabled={lockout.isLocked}
+                    className="w-full h-11 px-3.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    autoComplete="username"
+                    autoFocus
+                  />
+                ) : roleUsers.length > 1 ? (
                   <select
                     className="w-full h-11 px-3 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
                     value={effectiveSelectedUser?.name || ''}
@@ -1623,12 +1677,12 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     placeholder="Enter password"
-                    disabled={lockout.isLocked || roleUsers.length === 0}
+                    disabled={loginDisabled}
                     onChange={(event) => {
                       setPassword(event.target.value)
                       setError('')
                     }}
-                    autoFocus
+                    autoFocus={!isSheetsMode}
                   />
                   <button
                     type="button"
@@ -1647,7 +1701,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <button
                 type="submit"
                 className="primary-button login-submit"
-                disabled={submitting || lockout.isLocked || roleUsers.length === 0}
+                disabled={submitting || loginDisabled}
               >
                 <span>{submitting ? 'Verifying...' : 'Open school office'}</span>
                 <ChevronRight size={18} />
@@ -8305,10 +8359,10 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   }
 
   useEffect(() => {
-    if (section === 'Users and security') {
+    if (section === 'Users and security' && isOwner) {
       refreshUsers()
     }
-  }, [section])
+  }, [section, isOwner])
 
   const handleAddUser = async (e) => {
     e.preventDefault()
