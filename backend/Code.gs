@@ -494,14 +494,40 @@ function importResults(data, identity) {
   if (!marks.length) throw new Error('No exam marks found in the imported file.');
   const marksSheet = sheetFor('Marks');
   const term = String(data.term || marks[0].term || 'First Term');
+  const values = marksSheet.getDataRange().getValues();
+  const headers = values.length ? values[0].map(String) : HEADERS.Marks;
+  const existingData = values.length > 1 ? values.slice(1) : [];
+  const rowIndexById = new Map();
+  existingData.forEach(function (row, idx) {
+    const id = String(row[0] || '');
+    if (id) rowIndexById.set(id, idx);
+  });
+
+  const newRows = [];
+  let updatedExisting = false;
   marks.forEach(function (source) {
     const mark = Object.assign({}, source, { term: source.term || term });
     if (!mark.id) mark.id = [mark.studentId, mark.term, mark.subject].join('-').replace(/\s+/g, '_');
     mark.written = mark.absent ? 0 : Number(mark.written || 0);
     mark.oral = mark.absent ? 0 : Number(mark.oral || 0);
     mark.total = mark.written + mark.oral;
-    upsert(marksSheet, mapRecord('Marks', mark), null, mark.id);
+    const mapped = mapRecord('Marks', mark);
+    const rowArr = headers.map(function (h) { return mapped[h] ?? ''; });
+    if (rowIndexById.has(mark.id)) {
+      existingData[rowIndexById.get(mark.id)] = rowArr;
+      updatedExisting = true;
+    } else {
+      rowIndexById.set(mark.id, existingData.length + newRows.length);
+      newRows.push(rowArr);
+    }
   });
+
+  if (updatedExisting && existingData.length) {
+    marksSheet.getRange(2, 1, existingData.length, headers.length).setValues(existingData);
+  }
+  if (newRows.length) {
+    marksSheet.getRange(marksSheet.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
+  }
   logActivity(identity, 'Imported Examination Results', 'Marks/' + term, '', String(marks.length) + ' marks');
   return { imported: marks.length, term: term };
 }
@@ -811,15 +837,138 @@ function deleteStudent(data, identity) {
 
 function importData(data, identity) {
   const students = data.students || [];
-  const existingIds = new Set(records(sheetFor('Students')).map(function (row) { return String(row.Student_ID); }));
+  if (!students.length) throw new Error('No student rows found to import.');
+
+  const studentsSheet = sheetFor('Students');
+  const existingStudents = records(studentsSheet);
+  const existingIds = new Set(existingStudents.map(function (row) { return String(row.Student_ID); }));
   const imported = new Set();
   students.forEach(function (student) {
-    const id = String(student.regNo || student.id || '');
-    if (!id || existingIds.has(id) || imported.has(id)) throw new Error('Missing or duplicate Reg. No. ' + id + '. Correct the workbook or remove existing duplicates before import.');
+    const id = String(student.regNo || student.id || '').trim();
+    if (!id || existingIds.has(id) || imported.has(id)) {
+      throw new Error('Missing or duplicate Reg. No. ' + id + '. Correct the workbook or remove existing duplicates before import.');
+    }
     imported.add(id);
   });
-  students.forEach(function (student) { saveStudent(student, identity); });
-  if (data.settings) saveSettings({ settings: data.settings }, identity);
+
+  // Prepare Families lookup and batch rows
+  const familiesSheet = sheetFor('Families');
+  const existingFamilies = records(familiesSheet);
+  const familyIdByFather = new Map();
+  const existingFamilyIds = new Set();
+  let maxFamilyNum = 0;
+  existingFamilies.forEach(function (f) {
+    const fid = String(f.Family_ID || '');
+    existingFamilyIds.add(fid);
+    if (f.Father_Name) familyIdByFather.set(String(f.Father_Name).trim().toLowerCase(), fid);
+    const num = Number(fid.replace(/\D/g, '')) || 0;
+    if (num > maxFamilyNum) maxFamilyNum = num;
+  });
+
+  const famFormat = settingsMap().familyIdFormat || 'F####';
+  const newFamilyRows = [];
+  const classRollMax = {};
+  existingStudents.forEach(function (row) {
+    const cls = String(row.Class || '');
+    const r = Number(row.Roll_No) || 0;
+    if (r > (classRollMax[cls] || 0)) classRollMax[cls] = r;
+  });
+
+  const nowIso = new Date().toISOString();
+  const newStudentRows = [];
+
+  students.forEach(function (student) {
+    const id = String(student.regNo || student.id || '').trim();
+    const name = String(student.name || ('Student ' + id)).trim();
+    const fatherName = String(student.fatherName || '').trim() || '—';
+    const className = String(student.className || 'General').trim();
+    const sex = String(student.sex || 'Male').trim();
+
+    let familyId = String(student.familyId || '').trim();
+    if (!familyId) {
+      const fKey = fatherName.toLowerCase();
+      if (fatherName !== '—' && familyIdByFather.has(fKey)) {
+        familyId = familyIdByFather.get(fKey);
+      } else {
+        maxFamilyNum += 1;
+        familyId = formatFamilyId(famFormat, maxFamilyNum);
+        if (fatherName !== '—') familyIdByFather.set(fKey, familyId);
+      }
+    }
+    if (!existingFamilyIds.has(familyId)) {
+      existingFamilyIds.add(familyId);
+      newFamilyRows.push([familyId, fatherName, '', '', nowIso]);
+    }
+
+    let rollNo = String(student.rollNo || '').trim();
+    if (!rollNo) {
+      classRollMax[className] = (classRollMax[className] || 0) + 1;
+      rollNo = String(classRollMax[className]);
+    } else {
+      const n = Number(rollNo) || 0;
+      if (n > (classRollMax[className] || 0)) classRollMax[className] = n;
+    }
+
+    const mapped = mapRecord('Students', Object.assign({}, student, {
+      id: id,
+      regNo: id,
+      name: name,
+      fatherName: fatherName,
+      className: className,
+      sex: sex,
+      familyId: familyId,
+      rollNo: rollNo,
+      status: student.status || 'Active',
+    }));
+    newStudentRows.push(HEADERS.Students.map(function (h) { return mapped[h] ?? ''; }));
+  });
+
+  if (newFamilyRows.length) {
+    familiesSheet.getRange(familiesSheet.getLastRow() + 1, 1, newFamilyRows.length, HEADERS.Families.length).setValues(newFamilyRows);
+  }
+  if (newStudentRows.length) {
+    studentsSheet.getRange(studentsSheet.getLastRow() + 1, 1, newStudentRows.length, HEADERS.Students.length).setValues(newStudentRows);
+  }
+
+  // Batch import initial bills if supplied
+  const bills = Array.isArray(data.bills) ? data.bills : [];
+  if (bills.length) {
+    const billingSheet = sheetFor('Monthly_Billing');
+    const existingLedgerIds = new Set(records(billingSheet).map(function (r) { return String(r.Ledger_ID); }));
+    const newBillRows = [];
+    bills.forEach(function (bill) {
+      const lid = String(bill.id || (bill.studentId + '-' + String(bill.month || '').replace(/\s+/g, '-')));
+      if (!lid || existingLedgerIds.has(lid)) return;
+      existingLedgerIds.add(lid);
+      const mappedBill = mapRecord('Monthly_Billing', Object.assign({}, bill, { id: lid }));
+      newBillRows.push(HEADERS.Monthly_Billing.map(function (h) { return mappedBill[h] ?? ''; }));
+    });
+    if (newBillRows.length) {
+      billingSheet.getRange(billingSheet.getLastRow() + 1, 1, newBillRows.length, HEADERS.Monthly_Billing.length).setValues(newBillRows);
+    }
+  }
+
+  // Batch import initial payments if supplied
+  const payments = Array.isArray(data.payments) ? data.payments : [];
+  if (payments.length) {
+    const paymentsSheet = sheetFor('Payments');
+    const existingPaymentIds = new Set(records(paymentsSheet).map(function (r) { return String(r.Payment_ID); }));
+    const newPayRows = [];
+    payments.forEach(function (pay) {
+      const pid = String(pay.id || Utilities.getUuid());
+      if (existingPaymentIds.has(pid)) return;
+      existingPaymentIds.add(pid);
+      const mappedPay = mapRecord('Payments', Object.assign({}, pay, { id: pid }));
+      newPayRows.push(HEADERS.Payments.map(function (h) { return mappedPay[h] ?? ''; }));
+    });
+    if (newPayRows.length) {
+      paymentsSheet.getRange(paymentsSheet.getLastRow() + 1, 1, newPayRows.length, HEADERS.Payments.length).setValues(newPayRows);
+    }
+  }
+
+  if (data.settings && data.settings.feeRates && Object.keys(data.settings.feeRates).length) {
+    saveSettings({ settings: { feeRates: data.settings.feeRates } }, identity);
+  }
   logActivity(identity, 'Imported Excel workbook', 'Students', '', String(students.length));
   return { imported: students.length };
 }

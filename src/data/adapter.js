@@ -2435,12 +2435,21 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async importData(data) {
+    const payload = {
+      students: data.students || [],
+      bills: data.bills || [],
+      payments: data.payments || [],
+      marks: data.marks || [],
+      ...(data.settings?.feeRates && Object.keys(data.settings.feeRates).length
+        ? { settings: { feeRates: data.settings.feeRates } }
+        : {}),
+    }
     if (!navigator.onLine) {
       await super.importData(data)
-      this.enqueue('importData', { ...data, user: 'Owner' })
+      this.enqueue('importData', { ...payload, user: 'Owner' })
       return this.getState()
     }
-    return this.request('importData', { ...data, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+    return this.request('importData', { ...payload, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async importResults({ marks, term }) {

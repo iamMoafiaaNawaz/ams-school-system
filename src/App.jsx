@@ -166,6 +166,8 @@ function AppContent() {
   const [importResultInspection, setImportResultInspection] = useState(null)
   const [importResultSheet, setImportResultSheet] = useState('')
   const [importResultRows, setImportResultRows] = useState(null)
+  const [importingData, setImportingData] = useState(false)
+  const [importFeedback, setImportFeedback] = useState('')
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
@@ -623,6 +625,7 @@ function AppContent() {
 
   const handleExcelFile = async (file) => {
     if (!file) return
+    setImportFeedback('')
     try {
       const buffer = await file.arrayBuffer()
       const inspection = inspectWorkbook(buffer)
@@ -643,12 +646,14 @@ function AppContent() {
         setImportErrors(parsed.errors)
       }
     } catch (error) {
+      setImportFeedback(`Could not read this workbook: ${error.message}`)
       flash(`Could not read this workbook: ${error.message}`, 'error')
     }
   }
 
   const reparseResultImport = ({ sheetName, term } = {}) => {
     if (!importResultBuffer) return
+    setImportFeedback('')
     try {
       const targetSheet = sheetName || importResultSheet || importResultInspection?.sheetNames?.[0] || ''
       const targetTerm = term || importTerm
@@ -657,13 +662,17 @@ function AppContent() {
       setImportTerm(targetTerm)
       setImportResultRows(parsed)
     } catch (error) {
+      setImportFeedback(`Could not re-parse result sheet: ${error.message}`)
       flash(`Could not re-parse result sheet: ${error.message}`, 'error')
     }
   }
 
   const importResultsWorkbook = async () => {
-    if (!importResultRows || !importResultRows.marks.length) return
+    if (!importResultRows || !importResultRows.marks.length || importingData) return
+    setImportingData(true)
+    setImportFeedback('')
     try {
+      const totalMarks = importResultRows.marks.length
       await dataAdapter.importResults({ marks: importResultRows.marks, term: importTerm })
       await refresh()
       setImportResultBuffer(null)
@@ -671,9 +680,13 @@ function AppContent() {
       setImportResultSheet('')
       setImportResultRows(null)
       setPage('Results')
-      flash(`${importResultRows.marks.length} exam marks imported successfully for ${importTerm}.`)
+      flash(`${totalMarks} exam marks imported successfully for ${importTerm}.`)
     } catch (error) {
-      flash(`Result import failed: ${error.message}`, 'error')
+      const msg = error?.message || 'Could not import exam marks.'
+      setImportFeedback(`Result import failed: ${msg}`)
+      flash(`Result import failed: ${msg}`, 'error')
+    } finally {
+      setImportingData(false)
     }
   }
 
@@ -689,6 +702,7 @@ function AppContent() {
 
   const reparseImport = ({ sheetName, mapping } = {}) => {
     if (!importBuffer) return
+    setImportFeedback('')
     try {
       const targetSheet = sheetName || importSheet || importInspection?.suggestedStudentSheet || ''
       const nextMapping = mapping || importInspection?.suggestedMappingBySheet?.[targetSheet] || {}
@@ -698,12 +712,14 @@ function AppContent() {
       setImportRows(parsed)
       setImportErrors(parsed.errors)
     } catch (error) {
+      setImportFeedback(`Could not re-parse sheet: ${error.message}`)
       flash(`Could not re-parse sheet: ${error.message}`, 'error')
     }
   }
 
   const fixMissingFamilies = () => {
     if (!importRows) return
+    setImportFeedback('')
     const corrected = assignMissingFamilyIds(importRows)
     setImportRows(corrected)
     setImportErrors(corrected.errors)
@@ -711,9 +727,21 @@ function AppContent() {
   }
 
   const importWorkbook = async () => {
-    if (!importRows || importErrors.length) return
+    if (!importRows || importErrors.length || importingData) return
+    setImportingData(true)
+    setImportFeedback('')
     try {
-      await dataAdapter.importData(importRows)
+      const totalStudents = importRows.students.length
+      const sanitizedImport = {
+        ...importRows,
+        students: (importRows.students || []).map((s) => ({
+          ...s,
+          fatherName: String(s.fatherName || '').trim() || '—',
+          className: String(s.className || '').trim() || 'General',
+          sex: String(s.sex || '').trim() || 'Male',
+        })),
+      }
+      await dataAdapter.importData(sanitizedImport)
       await refresh()
       setImportBuffer(null)
       setImportInspection(null)
@@ -722,9 +750,13 @@ function AppContent() {
       setImportRows(null)
       setImportErrors([])
       setPage('Students')
-      flash(`${importRows.students.length} student records imported successfully.`)
+      flash(`${totalStudents} student records imported successfully.`)
     } catch (error) {
-      flash(`Import failed: ${error.message}`, 'error')
+      const msg = error?.message || 'Could not import records to server.'
+      setImportFeedback(`Import failed: ${msg}`)
+      flash(`Import failed: ${msg}`, 'error')
+    } finally {
+      setImportingData(false)
     }
   }
 
@@ -946,7 +978,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={setImportType} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -9821,7 +9853,8 @@ export function ImportPage({
   importTerm, setImportTerm,
   imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse,
   resultImported, resultInspection, selectedResultSheet, onReparseResult,
-  onFile, onImport, onImportResults, onClearResults, onFixFamilies
+  onFile, onImport, onImportResults, onClearResults, onFixFamilies,
+  importing = false, importError = ''
 }) {
   const isResultMode = importType === 'result'
   const sheetNames = isResultMode ? (resultInspection?.sheetNames || []) : (inspection?.sheetNames || [])
@@ -10035,13 +10068,27 @@ export function ImportPage({
             </table>
           </div>
 
+          {importError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900">
+              {importError}
+            </div>
+          )}
+
           <button
             type="button"
             className="primary-button import-submit"
-            disabled={!resultImported.marks.length}
+            disabled={importing || !resultImported.marks.length}
             onClick={onImportResults}
           >
-            <CheckCircle2 size={17} />Import {resultImported.marks.length} exam marks for {importTerm}
+            {importing ? (
+              <>
+                <RefreshCw size={17} className="animate-spin" />Importing to server… Please wait
+              </>
+            ) : (
+              <>
+                <CheckCircle2 size={17} />Import {resultImported.marks.length} exam marks for {importTerm}
+              </>
+            )}
           </button>
         </div>
       )}
@@ -10160,13 +10207,40 @@ export function ImportPage({
             </table>
           </div>
 
+          {importError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900">
+              {importError}
+            </div>
+          )}
+
+          {errors.length > 0 && (
+            <div role="status" className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-amber-950">
+              <span>
+                Import button is locked because {errors.length} row issue{errors.length === 1 ? '' : 's'} above need attention{hasFamilyErrors ? ' (missing Family IDs)' : ''}.
+              </span>
+              {hasFamilyErrors && (
+                <button type="button" className="secondary-button" onClick={onFixFamilies}>
+                  Auto-fix missing Family IDs & unlock Import
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             className="primary-button import-submit"
-            disabled={errors.length > 0 || !imported.students.length}
+            disabled={importing || errors.length > 0 || !imported.students.length}
             onClick={onImport}
           >
-            <CheckCircle2 size={17} />Import {imported.students.length} students
+            {importing ? (
+              <>
+                <RefreshCw size={17} className="animate-spin" />Importing to server… Please wait
+              </>
+            ) : (
+              <>
+                <CheckCircle2 size={17} />Import {imported.students.length} students
+              </>
+            )}
           </button>
         </div>
       )}

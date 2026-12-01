@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { FeeRegister, PrintPreview, ResultsPage } from './App.jsx'
+import { FeeRegister, ImportPage, PrintPreview, ResultsPage } from './App.jsx'
 import {
   DEFAULT_SETTINGS,
   canPrintVoucher,
@@ -163,4 +163,60 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(screen.getAllByText(/September 2026/i).length).toBeGreaterThan(0)
     })
   })
+
+  describe('14.4 ImportPage Error Feedback, Family ID Unlock Banner & Loading State', () => {
+    it('explains why Import is locked when Family IDs are missing and shows busy/error states cleanly', () => {
+      const onFixFamilies = vi.fn()
+      const onImport = vi.fn()
+      const imported = {
+        students: [
+          { id: '101', regNo: '101', name: 'Ayesha', fatherName: '', familyId: '', className: 'One', status: 'Active' },
+        ],
+      }
+      const errors = [{ row: 2, message: 'Family ID is missing.' }]
+
+      const { rerender } = render(
+        <ImportPage
+          importType="fee"
+          setImportType={vi.fn()}
+          importTerm="First Term"
+          setImportTerm={vi.fn()}
+          imported={imported}
+          errors={errors}
+          onFile={vi.fn()}
+          onImport={onImport}
+          onFixFamilies={onFixFamilies}
+          importing={false}
+          importError=""
+        />
+      )
+
+      expect(screen.getByText(/Import button is locked because 1 row issue above need attention \(missing Family IDs\)/i)).toBeTruthy()
+      const unlockBtn = screen.getByRole('button', { name: 'Auto-fix missing Family IDs & unlock Import' })
+      fireEvent.click(unlockBtn)
+      expect(onFixFamilies).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: /Import 1 students/i }).disabled).toBe(true)
+
+      rerender(
+        <ImportPage
+          importType="fee"
+          setImportType={vi.fn()}
+          importTerm="First Term"
+          setImportTerm={vi.fn()}
+          imported={{ students: [{ ...imported.students[0], familyId: 'F0001' }] }}
+          errors={[]}
+          onFile={vi.fn()}
+          onImport={onImport}
+          onFixFamilies={onFixFamilies}
+          importing={true}
+          importError="Import failed: Missing or duplicate Reg. No. 101"
+        />
+      )
+
+      expect(screen.getByRole('alert').textContent).toContain('Missing or duplicate Reg. No. 101')
+      const busyBtn = screen.getByRole('button', { name: /Importing to server/i })
+      expect(busyBtn.disabled).toBe(true)
+    })
+  })
 })
+
