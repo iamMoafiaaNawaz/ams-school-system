@@ -1,61 +1,45 @@
-# Connect AMS to Google Sheets
+# Connect AMS to School Google Account & Deploy Free on Vercel
 
-This guide is for the school Owner. You will create a private Google Sheet and publish its Apps Script as a web app. Keep the Sheet in the Owner's Google account. Do not share the spreadsheet itself with the school Admin.
+This architecture keeps your **source code & hosting** on your personal GitHub/Vercel account while keeping **all live school records and automatic backups** safely inside the dedicated **School Google Account**.
 
-## 1. Create the school spreadsheet
+---
 
-1. Sign in to the Google account that will own school records.
+## Part 1 — Setup in the School Google Account (Database + Auto Backups)
+
+1. Sign in to the **School Google Account** (for example `amsmodelschool@gmail.com`).
 2. Open [Google Sheets](https://sheets.google.com) and create a **Blank spreadsheet**.
-3. Give it a clear name, such as **AMS Model School Records**.
-4. Leave the spreadsheet open.
+3. Name it **AMS Model School Records**.
+4. In the spreadsheet menu, click **Extensions → Apps Script**.
+5. Delete any starter code in `Code.gs`, paste the full contents of `backend/Code.gs`, and click **Save**.
+6. Using the function selector dropdown at the top of Apps Script, run these functions in order (approve Google permissions when prompted):
+   - `setupSchoolSheets` (creates all tabs: `Families`, `Students`, `Fee_Structure`, `Settings`, `Monthly_Billing`, `Payments`, `Subjects_Config`, `Marks`, `Users`, `Activity_History`)
+   - `seedFeeStructure` (loads default class fee rates)
+   - `setupOwner` (enter the Owner display name and a 10+ character password)
+   - `createAdmin` (enter the staff Admin display name and a 10+ character password)
+   - `enableDailyAutoBackup` (creates the **`AMS School Backups`** folder in Google Drive and automatically saves a daily snapshot every night at 11 PM)
+7. Deploy the backend Web App:
+   - Click **Deploy → New deployment** → Gear icon → **Web app**
+   - **Execute as:** `Me` (the School Google Account)
+   - **Who has access:** `Anyone` (the sheet itself remains completely private; the app checks login tokens & roles)
+   - Click **Deploy** and copy the **Web app URL** ending in `/exec`.
 
-## 2. Add the backend script
+---
 
-1. In the spreadsheet, select **Extensions → Apps Script**.
-2. In the editor, open `Code.gs`, remove the example text, and paste the full contents of this folder's `Code.gs`.
-3. Press **Save** and name the Apps Script project **AMS Model School Backend**.
-4. In the function list at the top, select `setupSchoolSheets` and press **Run**. Review and approve Google's permission prompt for this spreadsheet.
-5. Select `seedFeeStructure` and press **Run** to add the default class fee rates.
-6. Select `setupOwner` and press **Run**. In the prompts, enter an Owner's name and a unique password (10 or more characters). The password is stored as a salted SHA-256 hash, not plain text. Run `setupOwner` only once.
-7. Select `createAdmin` and press **Run**. Enter a distinct name and password for the Admin account.
+## Part 2 — Deploy Free Forever on Vercel (Using Your Personal GitHub Account)
 
-## 3. Deploy it as a web app
+1. Sign in to [Vercel](https://vercel.com) with your personal **GitHub** account.
+2. Click **Add New → Project** and select your repository (`iamMoafiaaNawaz/ams-school-system`), branch `design-overhaul` (or `main`).
+3. Open **Environment Variables** and add these two variables:
+   - `VITE_DATA_MODE` = `sheets`
+   - `VITE_APPS_SCRIPT_URL` = *(paste the `/exec` URL copied from Part 1)*
+4. Click **Deploy**. Your app will be live on a free permanent `https://...vercel.app` link.
 
-1. In the Apps Script editor, press **Deploy → New deployment**.
-2. Select the gear icon next to **Select type**, then choose **Web app**.
-3. For **Execute as**, select **Me** (the spreadsheet Owner).
-4. For **Who has access**, select **Anyone**. The spreadsheet itself stays private; the app checks the user's login and role.
-5. Press **Deploy** and approve the additional permission prompt if requested.
-6. Copy the **Web app URL** ending in `/exec`. Keep it private; paste it into the website settings, not into a public message.
+---
 
-When you change `Code.gs` later, select **Deploy → Manage deployments → Edit**, choose **New version**, and deploy the updated version.
+## Part 3 — First-Time School Setup & Installing as an App
 
-## 4. Connect the website
-
-For a local development run, copy the project's `.env.example` to `.env.local` and set:
-
-```text
-VITE_DATA_MODE=sheets
-VITE_APPS_SCRIPT_URL=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
-```
-
-Replace the example URL with the URL you copied. Restart the local development server. In Vercel, create these same two environment variables in **Project → Settings → Environment Variables**, then redeploy the site.
-
-At sign-in, use the name and role (`Owner` or `Admin`) created in the Sheet. The Admin should use the web app only, never the Sheet itself.
-
-## 5. Store the school workbook
-
-Use the app's Excel Import screen to preview the existing school workbook. Check row errors, duplicate Reg. No. values, family IDs, rates and imported marks before importing. Download an Excel backup after each important change.
-
-`setupSchoolSheets` creates sheets with these header rows: Families, Students, Fee_Structure, Settings, Monthly_Billing, Payments, Subjects_Config, Marks, Users and Activity_History. It leaves an incompatible non-empty header row unchanged and reports an error rather than replacing data.
-
-## Troubleshooting
-
-- **Login rejected:** check that the spelling, selected role and password match the Users sheet. Passwords are case-sensitive.
-- **The web app reports a header problem:** do not rename or rearrange the first row. Restore the documented column names before trying again.
-- **Settings or fee rates appear empty:** run `setupSchoolSheets` and `seedFeeStructure` from the Owner's Apps Script editor.
-- **The site still uses local records:** check `VITE_DATA_MODE`, the exact `/exec` URL and the Vercel deployment's build environment, then restart or redeploy.
-- **Google deployment updated but the old code runs:** deploy a new version from **Manage deployments**.
-- **No access to the spreadsheet:** confirm the deployment executes as the spreadsheet Owner and that the Owner approved the Apps Script permissions.
-
-Apps Script and Google Sheets are external services; verify the script deployment and the login/backup workflows with a small test dataset before putting real student information into production.
+1. Open your Vercel URL in Chrome/Edge (PC or mobile) and click **Install App** in the browser bar to install it like a native app.
+2. Sign in with your **Owner** account (`Name` + `Password` you created in `setupOwner`).
+3. Open **Excel Import** once to import your existing student list — all data is now saved permanently on the School Google Account.
+4. From **Results**, teachers can either enter marks directly in the app or export/import class Excel marks sheets.
+5. In **Settings → Backup & restore**, the Owner can trigger **Save Backup to School Google Drive** or **Excel Backup Now** anytime (in addition to automatic nightly Drive backups).

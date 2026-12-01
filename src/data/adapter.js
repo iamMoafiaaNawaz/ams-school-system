@@ -2304,6 +2304,9 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async save(collection, record, user = 'Admin') {
+    if (collection === 'settings') {
+      return this.updateSettings(record, user)
+    }
     const action = collection === 'payments' ? 'recordPayment' : 'saveRecord'
     const data = collection === 'payments'
       ? { studentId: record.studentId, month: record.month, amount: record.amount, date: record.date, familyId: record.familyId }
@@ -2341,9 +2344,12 @@ export class SheetsAdapter extends LocalAdapter {
     return this.request('setStatus', { studentId: id, status, reason }, localStorage.getItem('ams-sheets-token') || '')
   }
 
-  async readmitStudent(payload) {
+  async readmitStudent(studentIdOrPayload, options = {}) {
+    const payload = typeof studentIdOrPayload === 'object' && studentIdOrPayload !== null
+      ? studentIdOrPayload
+      : { studentId: studentIdOrPayload, ...options }
     if (!navigator.onLine) {
-      const updated = await super.readmitStudent(payload)
+      const updated = await super.readmitStudent(studentIdOrPayload, options)
       this.enqueue('readmitStudent', payload)
       return updated
     }
@@ -2453,6 +2459,93 @@ export class SheetsAdapter extends LocalAdapter {
       return this.getState()
     }
     return this.request('clearResultsTerm', { term, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '' }, user = 'Admin') {
+    const payload = { studentId, month, amount: Number(amount), date: date || new Date().toISOString().slice(0, 10), idempotencyKey }
+    if (!navigator.onLine) {
+      const res = await super.recordStudentPayment(payload, user)
+      this.enqueue('recordPayment', payload)
+      return res
+    }
+    return this.request('recordPayment', payload, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async receiveFamilyPayment({ familyId, amount, date, month, user = 'Admin', idempotencyKey = '' }) {
+    const payload = { familyId, amount: Number(amount), date: date || new Date().toISOString().slice(0, 10), month, user, idempotencyKey }
+    if (!navigator.onLine) {
+      const res = await super.receiveFamilyPayment(payload)
+      this.enqueue('receiveFamilyPayment', payload)
+      return res
+    }
+    return this.request('receiveFamilyPayment', payload, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async deletePayment(paymentId, user = 'Admin', role = 'Admin', reason = '') {
+    if (role !== 'Owner') throw new Error('Only the Owner can delete a recorded payment.')
+    if (!navigator.onLine) {
+      const res = await super.deletePayment(paymentId, user, role, reason)
+      this.enqueue('deletePayment', { paymentId, reason })
+      return res
+    }
+    return this.request('deletePayment', { paymentId, reason }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async editPayment(paymentId, newAmount, newDate, user = 'Admin', role = 'Admin', reason = '') {
+    if (role !== 'Owner') throw new Error('Only the Owner can edit a recorded payment.')
+    if (!navigator.onLine) {
+      const res = await super.editPayment(paymentId, newAmount, newDate, user, role, reason)
+      this.enqueue('editPayment', { paymentId, newAmount: Number(newAmount), newDate, reason })
+      return res
+    }
+    return this.request('editPayment', { paymentId, newAmount: Number(newAmount), newDate, reason }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async recalculateBills({ month }, user = 'Admin') {
+    if (!navigator.onLine) {
+      const res = await super.recalculateBills({ month }, user)
+      this.enqueue('recalculateBills', { month })
+      return res
+    }
+    return this.request('recalculateBills', { month }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async listUsers() {
+    if (!navigator.onLine) return super.listUsers()
+    return this.request('listUsers', {}, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async saveUser(userData, actorRole = 'Owner') {
+    if (actorRole !== 'Owner') throw new Error('Only the Owner can manage user accounts.')
+    if (!navigator.onLine) throw new Error('Connect to the internet before updating user accounts.')
+    return this.request('saveUser', userData, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async deactivateUser(userId, actorRole = 'Owner') {
+    if (actorRole !== 'Owner') throw new Error('Only the Owner can deactivate user accounts.')
+    if (!navigator.onLine) throw new Error('Connect to the internet before deactivating user accounts.')
+    return this.request('deactivateUser', { userId }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async removeUser(userId, actorRole = 'Owner') {
+    if (actorRole !== 'Owner') throw new Error('Only the Owner can remove user accounts.')
+    if (!navigator.onLine) throw new Error('Connect to the internet before removing user accounts.')
+    return this.request('removeUser', { userId }, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async promoteClass({ fromClass, targetClass, heldIds = [], user = 'Admin', overrideDestination = false }) {
+    const payload = { fromClass, toClass: targetClass, holdStudentIds: heldIds, overrideDestination }
+    if (!navigator.onLine) {
+      const res = await super.promoteClass({ fromClass, targetClass, heldIds, user, overrideDestination })
+      this.enqueue('promoteClass', payload)
+      return res
+    }
+    return this.request('promoteClass', payload, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async backupNow() {
+    if (!navigator.onLine) throw new Error('Connect to the internet to save a Google Drive backup.')
+    return this.request('backupNow', {}, localStorage.getItem('ams-sheets-token') || '')
   }
 
   async restoreBackup(data, user = 'Owner', role = 'Owner') {

@@ -1,4 +1,6 @@
-const VERSION = '1.0.0';
+const VERSION = '2.0.0';
+const BACKUP_FOLDER_NAME = 'AMS School Backups';
+const MAX_DRIVE_BACKUPS = 60;
 const TOKEN_TTL_SECONDS = 21600;
 const HEADERS = {
   Families: ['Family_ID', 'Father_Name', 'Contact_No', 'Address', 'Created_On'],
@@ -9,7 +11,7 @@ const HEADERS = {
   Payments: ['Payment_ID', 'Family_ID', 'Student_ID', 'Month_Year', 'Amount', 'Date', 'Receipt_No'],
   Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral', 'Order'],
   Marks: ['Marks_ID', 'Student_ID', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent'],
-  Users: ['User_ID', 'Name', 'Role', 'Password_Hash'],
+  Users: ['User_ID', 'Name', 'Role', 'Password_Hash', 'Active', 'Last_Login'],
   Activity_History: ['Log_ID', 'Time', 'User', 'Action', 'Record', 'Old_Value', 'New_Value'],
 };
 
@@ -119,22 +121,26 @@ function setupOwner(name, password) {
     const users = records(sheet);
     if (users.some(function (user) { return user.Role === 'Owner'; })) throw new Error('An Owner account already exists.');
     const salt = Utilities.getUuid();
-    sheet.appendRow([Utilities.getUuid(), name, 'Owner', salt + '$' + hashPassword(salt, password)]);
+    sheet.appendRow([Utilities.getUuid(), name, 'Owner', salt + '$' + hashPassword(salt, password), 'true', '']);
   } finally {
     lock.releaseLock();
   }
 }
 
-function createAdmin() {
+function createAdmin(nameArg, passwordArg) {
   const sheet = sheetFor('Users');
   if (!records(sheet).some(function (user) { return user.Role === 'Owner'; })) throw new Error('Create the Owner account first.');
-  const ui = SpreadsheetApp.getUi();
-  const name = ui.prompt('Admin account', 'Enter the Admin’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
-  const password = ui.prompt('Admin password', 'Enter a password with at least 10 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+  let name = nameArg ? String(nameArg).trim() : '';
+  let password = passwordArg ? String(passwordArg) : '';
+  if (!name || !password) {
+    const ui = SpreadsheetApp.getUi();
+    if (!name) name = ui.prompt('Admin account', 'Enter the Admin’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
+    if (!password) password = ui.prompt('Admin password', 'Enter a password with at least 10 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+  }
   if (!name || password.length < 10) throw new Error('Provide an Admin name and a password with at least 10 characters.');
-  if (records(sheet).some(function (user) { return user.Name.toLowerCase() === name.toLowerCase(); })) throw new Error('That user name already exists.');
+  if (records(sheet).some(function (user) { return String(user.Name).toLowerCase() === name.toLowerCase(); })) throw new Error('That user name already exists.');
   const salt = Utilities.getUuid();
-  sheet.appendRow([Utilities.getUuid(), name, 'Admin', salt + '$' + hashPassword(salt, password)]);
+  sheet.appendRow([Utilities.getUuid(), name, 'Admin', salt + '$' + hashPassword(salt, password), 'true', '']);
 }
 
 function seedFeeStructure() {
@@ -163,9 +169,15 @@ function login(data) {
   const name = String(data.name || '').trim().toLowerCase();
   const role = String(data.role || '').trim();
   if (!['Owner', 'Admin'].includes(role) || !data.password) throw new Error('Enter a valid Owner or Admin account and password.');
-  const users = records(sheetFor('Users'));
-  const user = users.find(function (entry) { return entry.Name.toLowerCase() === name && entry.Role === role; });
+  const userSheet = sheetFor('Users');
+  const users = records(userSheet);
+  const user = users.find(function (entry) { return String(entry.Name || '').toLowerCase() === name && entry.Role === role; });
   if (!user || !verifyPassword(String(user.Password_Hash || ''), String(data.password))) throw new Error('The name, role or password is not correct.');
+  if (user.Active === false || String(user.Active).toLowerCase() === 'false') {
+    throw new Error('This account has been deactivated. Contact the school Owner.');
+  }
+  const found = findByKey(userSheet, 1, user.User_ID);
+  if (found) userSheet.getRange(found.row, 6).setValue(new Date().toISOString());
   const token = Utilities.getUuid() + Utilities.getUuid();
   CacheService.getScriptCache().put('ams-session-' + token, JSON.stringify({ id: user.User_ID, name: user.Name, role: user.Role }), TOKEN_TTL_SECONDS);
   return { token: token, name: user.Name, role: user.Role };
@@ -219,17 +231,28 @@ function writeAction(action, data, identity) {
       case 'saveStudent': result = saveStudent(data.student || data, identity, data.mode || 'update'); break;
       case 'saveRecord': result = saveRecord(data, identity); break;
       case 'generateBills': result = generateBills(data, identity); break;
+      case 'recalculateBills': result = recalculateBills(data, identity); break;
       case 'recordPayment': result = recordPayment(data, identity); break;
+      case 'receiveFamilyPayment': result = receiveFamilyPayment(data, identity); break;
+      case 'deletePayment': requireRole(identity, ['Owner']); result = deletePayment(data, identity); break;
+      case 'editPayment': requireRole(identity, ['Owner']); result = editPayment(data, identity); break;
       case 'updatePaymentDate': result = updatePaymentDate(data, identity); break;
       case 'saveMarks': result = saveMarks(data, identity); break;
+      case 'importResults': result = importResults(data, identity); break;
+      case 'clearResultsTerm': requireRole(identity, ['Owner', 'Admin']); result = clearResultsTerm(data, identity); break;
       case 'saveSettings': requireRole(identity, ['Owner', 'Admin']); result = saveSettings(data, identity); break;
       case 'changePassword': result = changePassword(data, identity); break;
+      case 'listUsers': requireRole(identity, ['Owner']); result = listUsers(); break;
+      case 'saveUser': requireRole(identity, ['Owner']); result = saveUser(data, identity); break;
+      case 'deactivateUser': requireRole(identity, ['Owner']); result = deactivateUser(data, identity); break;
+      case 'removeUser': requireRole(identity, ['Owner']); result = removeUser(data, identity); break;
       case 'saveSubjectsConfig':
         requireRole(identity, ['Owner', 'Admin']);
         result = saveSubjectsConfig(data, identity);
         break;
       case 'promoteClass': result = promoteClass(data, identity); break;
       case 'setStatus': result = setStatus(data, identity); break;
+      case 'readmitStudent': result = readmitStudent(data, identity); break;
       case 'deleteStudent': requireRole(identity, ['Owner']); result = deleteStudent(data, identity); break;
       case 'importData': result = importData(data, identity); break;
       case 'backupNow': requireRole(identity, ['Owner']); result = backupNow(identity); break;
@@ -359,17 +382,21 @@ function calculateBill(student, month) {
     : storedRates;
   const noFeeStatuses = parseJsonSetting(settings.noFeeStatuses || settings.No_Fee_Statuses, ['Orphan', 'Staff Child']);
   const exemptionStatus = String(student.Exemption_Status || '');
-  const noFee = exemptionStatus.toLowerCase() === 'no fee'
+  const rawDiscountNum = parseFloat(String(student.Discount_Percent || '0').replace(/%/g, '').trim()) || 0;
+  const noFee = rawDiscountNum >= 100
+    || exemptionStatus.toLowerCase() === 'no fee'
+    || /100\s*%|full\s*concession|free\s*education|concession\s*100|waived/i.test(exemptionStatus)
     || noFeeStatuses.some(function (status) { return exemptionStatus.toLowerCase().indexOf(String(status).toLowerCase()) >= 0; });
   const tuition = Number(rates[student.Class] || 0);
   const maximumDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent || 100)));
-  const discountPercent = Math.min(maximumDiscount, Math.max(0, Number(student.Discount_Percent || 0)));
+  const discountPercent = Math.min(maximumDiscount, Math.max(0, rawDiscountNum));
   const siblingChild = Math.max(1, Number(settings.siblingDiscountChild || 3));
   const siblingEnabled = String(settings.siblingDiscountEnabled) !== 'false';
   const siblingPercent = Math.max(0, Math.min(maximumDiscount, Number(settings.siblingDiscountPercent || 50)));
-  const siblingDiscount = noFee ? 0 : position === siblingChild - 1 && siblingEnabled
-    ? Math.round(tuition * siblingPercent / 100)
-    : Math.round(tuition * discountPercent / 100);
+  const effectivePct = position === siblingChild - 1 && siblingEnabled
+    ? Math.max(siblingPercent, discountPercent)
+    : discountPercent;
+  const siblingDiscount = noFee ? 0 : Math.round(tuition * effectivePct / 100);
   const paperMonths = parseJsonSetting(settings.paperFundMonths || settings.Paper_Fund_Months, []);
   const monthName = month.split(' ')[0].toLowerCase();
   const paperRates = matchingRate && matchingRate.paperFundRates
@@ -436,20 +463,24 @@ function recordPayment(data, identity) {
 function saveMarks(data, identity) {
   const marks = Array.isArray(data.marks) ? data.marks : [data.record || data];
   if (!marks.length) throw new Error('There are no marks to save.');
+  const settings = settingsMap();
+  const oralByClass = parseJsonSetting(settings.oralMarksEnabledByClass, {});
+  const subjectRows = records(sheetFor('Subjects_Config'));
   const prepared = marks.map(function (source) {
     const mark = Object.assign({}, source);
     const written = Number(mark.written || 0);
     const oral = Number(mark.oral || 0);
-    const subject = records(sheetFor('Subjects_Config')).find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
+    const subject = subjectRows.find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
     if (!subject) throw new Error('This subject is not configured for the selected class.');
-    const maxWritten = Number(subject.Max_Written);
-    const maxOral = Number(subject.Max_Oral);
+    const oralEnabled = oralByClass[mark.className] === true || Number(subject.Max_Oral || 0) > 0;
+    const maxWritten = Number(subject.Max_Written || 100);
+    const maxOral = oralEnabled ? (Number(subject.Max_Oral || 0) || Number(mark.maxOral || 50)) : 0;
     if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > maxWritten)) throw new Error(mark.subject + ' Written marks must be between 0 and ' + maxWritten + '.');
-    if (!mark.absent && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) throw new Error(mark.subject + ' Oral marks must be between 0 and ' + maxOral + '.');
+    if (!mark.absent && oral > 0 && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) throw new Error(mark.subject + ' Oral marks must be between 0 and ' + maxOral + '.');
     mark.maxWritten = maxWritten;
     mark.maxOral = maxOral;
     mark.written = mark.absent ? 0 : written;
-    mark.oral = mark.absent ? 0 : oral;
+    mark.oral = (mark.absent || !oralEnabled) ? 0 : oral;
     mark.total = mark.written + mark.oral;
     return mark;
   });
@@ -458,13 +489,229 @@ function saveMarks(data, identity) {
   });
 }
 
+function importResults(data, identity) {
+  const marks = Array.isArray(data.marks) ? data.marks : [];
+  if (!marks.length) throw new Error('No exam marks found in the imported file.');
+  const marksSheet = sheetFor('Marks');
+  const term = String(data.term || marks[0].term || 'First Term');
+  marks.forEach(function (source) {
+    const mark = Object.assign({}, source, { term: source.term || term });
+    if (!mark.id) mark.id = [mark.studentId, mark.term, mark.subject].join('-').replace(/\s+/g, '_');
+    mark.written = mark.absent ? 0 : Number(mark.written || 0);
+    mark.oral = mark.absent ? 0 : Number(mark.oral || 0);
+    mark.total = mark.written + mark.oral;
+    upsert(marksSheet, mapRecord('Marks', mark), null, mark.id);
+  });
+  logActivity(identity, 'Imported Examination Results', 'Marks/' + term, '', String(marks.length) + ' marks');
+  return { imported: marks.length, term: term };
+}
+
+function clearResultsTerm(data, identity) {
+  const term = String(data.term || '');
+  if (!term) throw new Error('Specify a term to clear.');
+  const sheet = sheetFor('Marks');
+  const all = records(sheet);
+  const kept = all.filter(function (row) { return String(row.Term_Type) !== term; });
+  replaceBackupRows('Marks', kept);
+  logActivity(identity, 'Cleared Exam Marks', 'Marks/' + term, String(all.length), String(kept.length));
+  return { cleared: all.length - kept.length, term: term };
+}
+
+function listUsers() {
+  return records(sheetFor('Users')).map(function (u) {
+    return {
+      id: String(u.User_ID),
+      name: String(u.Name || ''),
+      role: String(u.Role || 'Admin'),
+      active: u.Active === undefined || u.Active === '' ? true : (u.Active === true || String(u.Active).toLowerCase() !== 'false'),
+      lastLogin: String(u.Last_Login || ''),
+    };
+  });
+}
+
+function saveUser(data, identity) {
+  const sheet = sheetFor('Users');
+  const all = records(sheet);
+  const id = String(data.id || '').trim();
+  const existing = id ? findByKey(sheet, 1, id) : null;
+  if (existing) {
+    const cur = existing.record;
+    const nextName = data.name !== undefined ? String(data.name).trim() : String(cur.Name || '');
+    const nextRole = data.role !== undefined ? String(data.role).trim() : String(cur.Role || 'Admin');
+    const nextActive = data.active !== undefined ? (data.active ? 'true' : 'false') : String(cur.Active === '' ? 'true' : cur.Active);
+    if (!nextName) throw new Error('User name cannot be empty.');
+    if (cur.Role === 'Owner' && (nextRole !== 'Owner' || nextActive === 'false')) {
+      const otherOwners = all.filter(function (u) {
+        return u.Role === 'Owner' && String(u.User_ID) !== id && String(u.Active).toLowerCase() !== 'false';
+      });
+      if (!otherOwners.length) throw new Error('At least one active Owner account must remain.');
+    }
+    let nextHash = String(cur.Password_Hash || '');
+    if (data.password) {
+      if (String(data.password).length < 6) throw new Error('Password must be at least 6 characters.');
+      const salt = Utilities.getUuid();
+      nextHash = salt + '$' + hashPassword(salt, String(data.password));
+    }
+    sheet.getRange(existing.row, 2, 1, 5).setValues([[nextName, nextRole, nextHash, nextActive, String(cur.Last_Login || '')]]);
+    logActivity(identity, 'Updated user', 'Users/' + id, cur.Name + ' (' + cur.Role + ')', nextName + ' (' + nextRole + ')');
+    return { id: id, name: nextName, role: nextRole, active: nextActive !== 'false', lastLogin: String(cur.Last_Login || '') };
+  }
+  const name = String(data.name || '').trim();
+  const role = String(data.role || 'Admin').trim();
+  const password = String(data.password || '');
+  if (!name || password.length < 6) throw new Error('Provide a user name and password (at least 6 characters).');
+  if (all.some(function (u) { return String(u.Name || '').toLowerCase() === name.toLowerCase(); })) {
+    throw new Error('A user with this name already exists.');
+  }
+  const newId = Utilities.getUuid();
+  const salt = Utilities.getUuid();
+  const hash = salt + '$' + hashPassword(salt, password);
+  sheet.appendRow([newId, name, role, hash, 'true', '']);
+  logActivity(identity, 'Created user', 'Users/' + newId, '', name + ' (' + role + ')');
+  return { id: newId, name: name, role: role, active: true, lastLogin: '' };
+}
+
+function deactivateUser(data, identity) {
+  return saveUser({ id: data.userId || data.id, active: false }, identity);
+}
+
+function removeUser(data, identity) {
+  const id = String(data.userId || data.id || '');
+  const sheet = sheetFor('Users');
+  const found = findByKey(sheet, 1, id);
+  if (!found) throw new Error('User not found.');
+  if (found.record.Role === 'Owner') {
+    const otherOwners = records(sheet).filter(function (u) {
+      return u.Role === 'Owner' && String(u.User_ID) !== id && String(u.Active).toLowerCase() !== 'false';
+    });
+    if (!otherOwners.length) throw new Error('Cannot remove the last active Owner account.');
+  }
+  sheet.deleteRow(found.row);
+  logActivity(identity, 'Removed user', 'Users/' + id, String(found.record.Name || ''), '');
+  return { removed: id };
+}
+
+function receiveFamilyPayment(data, identity) {
+  const familyId = String(data.familyId || '');
+  const month = String(data.month || '');
+  const amount = Number(data.amount || 0);
+  if (!familyId || !month || amount <= 0) throw new Error('Select a family, month, and amount greater than zero.');
+  const students = records(sheetFor('Students')).filter(function (s) {
+    return String(s.Family_ID) === familyId && s.Status === 'Active';
+  });
+  const ledger = sheetFor('Monthly_Billing');
+  const bills = records(ledger);
+  let remainingToAllocate = amount;
+  const updated = [];
+  students.forEach(function (student) {
+    if (remainingToAllocate <= 0) return;
+    const bill = bills.find(function (b) { return String(b.Student_ID) === String(student.Student_ID) && b.Month_Year === month; });
+    if (!bill) return;
+    const due = Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0));
+    if (due <= 0) return;
+    const pay = Math.min(due, remainingToAllocate);
+    updated.push(recordPayment({ studentId: student.Student_ID, familyId: familyId, month: month, amount: pay, date: data.date }, identity));
+    remainingToAllocate -= pay;
+  });
+  if (!updated.length) throw new Error('No pending bills found for this family in ' + month + '.');
+  return { allocated: amount - remainingToAllocate, billsUpdated: updated.length };
+}
+
+function recalculateBills(data, identity) {
+  const month = String(data.month || '');
+  if (!month) throw new Error('Specify a month to recalculate.');
+  const billing = sheetFor('Monthly_Billing');
+  const students = records(sheetFor('Students')).filter(function (s) { return s.Status === 'Active'; });
+  let updatedCount = 0;
+  students.forEach(function (student) {
+    const ledgerId = student.Student_ID + '-' + month.replace(/\s+/g, '-');
+    const existing = findByKey(billing, 1, ledgerId);
+    if (!existing) return;
+    const received = Number(existing.record.Received || 0);
+    const fresh = calculateBill(student, month);
+    const remaining = fresh.Total_Payable === 0 ? 0 : Math.max(0, fresh.Total_Payable - received);
+    fresh.Ledger_ID = ledgerId;
+    fresh.Student_ID = student.Student_ID;
+    fresh.Month_Year = month;
+    fresh.Received = received;
+    fresh.Remaining = remaining;
+    fresh.Payment_Status = fresh.Total_Payable === 0 && fresh.Payment_Status === 'No Fee'
+      ? 'No Fee'
+      : (remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid');
+    fresh.Receipt_No = existing.record.Receipt_No || fresh.Receipt_No;
+    upsert(billing, fresh, null, ledgerId);
+    updatedCount += 1;
+  });
+  logActivity(identity, 'Recalculated bills', 'Monthly_Billing/' + month, '', String(updatedCount) + ' bills');
+  return { updated: updatedCount, month: month };
+}
+
+function deletePayment(data, identity) {
+  const paymentId = String(data.paymentId || data.id || '');
+  const sheet = sheetFor('Payments');
+  const found = findByKey(sheet, 1, paymentId);
+  if (!found) throw new Error('Payment record not found.');
+  const rec = found.record;
+  sheet.deleteRow(found.row);
+  const ledger = sheetFor('Monthly_Billing');
+  const billFound = findByKey(ledger, 1, rec.Student_ID + '-' + String(rec.Month_Year).replace(/\s+/g, '-'));
+  if (billFound) {
+    const b = billFound.record;
+    const nextRecv = Math.max(0, Number(b.Received || 0) - Number(rec.Amount || 0));
+    const nextRem = Math.max(0, Number(b.Total_Payable || 0) - nextRecv);
+    const status = nextRem === 0 && Number(b.Total_Payable || 0) > 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
+    upsert(ledger, Object.assign({}, b, { Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+  }
+  logActivity(identity, 'Deleted payment', 'Payments/' + paymentId, JSON.stringify(rec), String(data.reason || ''));
+  return { deleted: paymentId };
+}
+
+function editPayment(data, identity) {
+  const paymentId = String(data.paymentId || data.id || '');
+  const newAmount = Number(data.newAmount);
+  const newDate = String(data.newDate || '');
+  const sheet = sheetFor('Payments');
+  const found = findByKey(sheet, 1, paymentId);
+  if (!found) throw new Error('Payment record not found.');
+  const oldRec = found.record;
+  const diff = newAmount - Number(oldRec.Amount || 0);
+  sheet.getRange(found.row, 5, 1, 2).setValues([[newAmount, newDate || oldRec.Date]]);
+  const ledger = sheetFor('Monthly_Billing');
+  const billFound = findByKey(ledger, 1, oldRec.Student_ID + '-' + String(oldRec.Month_Year).replace(/\s+/g, '-'));
+  if (billFound) {
+    const b = billFound.record;
+    const nextRecv = Math.max(0, Number(b.Received || 0) + diff);
+    const nextRem = Math.max(0, Number(b.Total_Payable || 0) - nextRecv);
+    const status = nextRem === 0 && Number(b.Total_Payable || 0) > 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
+    upsert(ledger, Object.assign({}, b, { Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+  }
+  logActivity(identity, 'Edited payment', 'Payments/' + paymentId, JSON.stringify(oldRec), JSON.stringify({ amount: newAmount, date: newDate }));
+  return { updated: paymentId };
+}
+
+function readmitStudent(data, identity) {
+  const studentId = String(data.studentId || data.id || '');
+  const sheet = sheetFor('Students');
+  const found = findByKey(sheet, 1, studentId);
+  if (!found) throw new Error('Student not found.');
+  const next = Object.assign({}, found.record, {
+    Status: 'Active',
+    Class: data.className || found.record.Class,
+    Roll_No: data.rollNo !== undefined ? data.rollNo : found.record.Roll_No,
+    Leaving_Reason: '',
+  });
+  upsert(sheet, next, null, studentId);
+  logActivity(identity, 'Student Re-admitted', 'Students/' + studentId, JSON.stringify(found.record), JSON.stringify(next));
+  return normalizeStudent(next);
+}
+
 function saveSettings(data, identity) {
   const settings = data.settings || {};
-  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes'];
+  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes', 'rememberMe'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(key) >= 0; })) {
     throw new Error('Only the Owner can change one or more of these settings.');
   }
-  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'grades', 'passPercentage', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
+  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return adminAllowed.indexOf(key) < 0; })) {
     throw new Error('This setting is not available to Admin.');
   }
@@ -622,10 +869,60 @@ function replaceBackupRows(sheetName, rows) {
   }));
 }
 
+function getOrCreateBackupFolder_() {
+  const folders = DriveApp.getFoldersByName(BACKUP_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(BACKUP_FOLDER_NAME);
+}
+
 function backupNow(identity) {
-  const copy = SpreadsheetApp.getActiveSpreadsheet().copy('AMS backup ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
-  logActivity(identity, 'Created backup', 'Google Drive/' + copy.getId(), '', copy.getUrl());
-  return { id: copy.getId(), url: copy.getUrl() };
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HH-mm');
+  const copy = SpreadsheetApp.getActiveSpreadsheet().copy('AMS-Backup-' + stamp);
+  let folderUrl = copy.getUrl();
+  try {
+    const folder = getOrCreateBackupFolder_();
+    const file = DriveApp.getFileById(copy.getId());
+    file.moveTo(folder);
+    folderUrl = folder.getUrl();
+    // Retain latest MAX_DRIVE_BACKUPS snapshots inside the backup folder
+    const files = [];
+    const iter = folder.getFiles();
+    while (iter.hasNext()) {
+      const f = iter.next();
+      if (f.getName().indexOf('AMS-Backup-') === 0) files.push(f);
+    }
+    if (files.length > MAX_DRIVE_BACKUPS) {
+      files.sort(function (a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+      for (let i = MAX_DRIVE_BACKUPS; i < files.length; i++) {
+        files[i].setTrashed(true);
+      }
+    }
+  } catch (err) {
+    // Fallback if DriveApp folder move was skipped
+  }
+  logActivity(identity || { name: 'System', role: 'Owner' }, 'Created Google Drive backup', BACKUP_FOLDER_NAME + '/' + copy.getId(), '', copy.getUrl());
+  return { id: copy.getId(), url: copy.getUrl(), folderUrl: folderUrl, folderName: BACKUP_FOLDER_NAME };
+}
+
+function runScheduledDailyBackup() {
+  return backupNow({ name: 'Auto-Backup (Daily)', role: 'Owner' });
+}
+
+function enableDailyAutoBackup() {
+  const existing = ScriptApp.getProjectTriggers();
+  existing.forEach(function (t) {
+    if (t.getHandlerFunction() === 'runScheduledDailyBackup') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('runScheduledDailyBackup').timeBased().everyDays(1).atHour(23).create();
+  getOrCreateBackupFolder_();
+  return { enabled: true, folder: BACKUP_FOLDER_NAME, schedule: 'Daily at 11 PM' };
+}
+
+function disableDailyAutoBackup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'runScheduledDailyBackup') ScriptApp.deleteTrigger(t);
+  });
+  return { enabled: false };
 }
 
 function normalizeSettings(settings) {
@@ -771,6 +1068,12 @@ function ensureHeader(sheet, headers) {
       && HEADERS.Marks.slice(0, 10).every(function (header, index) { return current[index] === header; })
       && !current[10] && !current[11]) {
     sheet.getRange(1, 11, 1, 2).setValues([['Absent', 'Whole_Term_Absent']]);
+    return;
+  }
+  if (sheet.getName() === 'Users'
+      && HEADERS.Users.slice(0, 4).every(function (header, index) { return current[index] === header; })
+      && !current[4] && !current[5]) {
+    sheet.getRange(1, 5, 1, 2).setValues([['Active', 'Last_Login']]);
     return;
   }
   if (sheet.getLastRow() > 0 && current.some(String)) throw new Error('The header row in “' + sheet.getName() + '” does not match the expected schema.');

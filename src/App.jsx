@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx'
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
   Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, CircleDot,
-  ClipboardList, Clock, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
+  ClipboardList, Clock, Copy, Database, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
   Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
@@ -834,7 +834,12 @@ function AppContent() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <span className="role-pill"><Shield size={15} />{role} access</span>
+          <span
+            className="role-pill"
+            title={role === 'Owner' ? 'Signed in as Owner (Full Access)' : 'Signed in as Admin (Daily Operations — Sign in as Owner for full Settings & Backup access)'}
+          >
+            <Shield size={15} />{role} access
+          </span>
           <button className="nav-link" onClick={handleSignOutClick}>
             <LogOut size={18} />Sign out
           </button>
@@ -9612,6 +9617,30 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
               {section === 'Backup' && (
                 <div className="space-y-5">
+                  {import.meta.env.VITE_DATA_MODE === 'sheets' && isOwner && (
+                    <div className="p-5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
+                      <h4 className="text-sm font-extrabold text-emerald-950">School Google Drive Backup</h4>
+                      <p className="text-xs text-emerald-800">
+                        Save a complete timestamped snapshot copy directly into the <strong>AMS School Backups</strong> folder in your School Google Account Drive.
+                      </p>
+                      <Button
+                        variant="primary"
+                        icon={Database}
+                        onClick={async () => {
+                          try {
+                            const res = await dataAdapter.backupNow()
+                            await refresh()
+                            flash(`Backup saved in School Google Drive (${res?.folderName || 'AMS School Backups'}).`)
+                          } catch (err) {
+                            flash(err.message || 'Google Drive backup failed.', 'error')
+                          }
+                        }}
+                      >
+                        Save Backup to School Google Drive
+                      </Button>
+                    </div>
+                  )}
+
                   <div className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
                     <h4 className="text-sm font-extrabold text-slate-900">Download Complete Archive</h4>
                     <p className="text-xs text-slate-500">
