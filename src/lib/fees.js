@@ -11,6 +11,7 @@ import {
   calculateAncillaryCharges,
   calculateStudentMonthlyBill,
   deriveStudentAccount,
+  resolveStudentMonthAccount,
   distributeFamilyPayment,
   auditBills,
   naturalCompare,
@@ -203,13 +204,11 @@ export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = f
 
 export function calculateStudentBill(student, options = {}) {
   const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [], advanceCredit = 0 } = options
-  const status = student.exemptionStatus || student.exemption_status || student.statusType || student.feeCategory || ''
-  const noFeeStatuses = settings.noFeeStatuses || ['Orphan', 'Staff Child']
-  const noFee = /^no fee$/i.test(status) || noFeeStatuses.some((item) => new RegExp(item, 'i').test(status))
+  const explicitDiscount = Math.min(100, money(student.discountPercent ?? student.discount_percent ?? student.concession ?? student.concessionPercent ?? student.discount ?? 0))
+  const noFee = isNoFeeStudent(student, settings) || explicitDiscount >= 100
   const className = student.className || student.class || ''
   const ratesForMonth = feeScheduleForMonth(settings, month, feeRates)
   const tuition = money(ratesForMonth.feeRates[className] ?? feeRates[className] ?? student.tuition ?? student.classFee ?? student.class_fee ?? 0)
-  const explicitDiscount = Math.min(100, money(student.discountPercent ?? student.discount_percent ?? 0))
   const isThirdSibling = siblingIndex === (Number(settings.siblingDiscountChild ?? 3) - 1)
   const siblingDiscountEnabled = settings.siblingDiscountEnabled !== false
   const maxDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent ?? 100)))
@@ -597,3 +596,178 @@ export function calculateClassStats(classResults = []) {
     distribution,
   }
 }
+
+/**
+ * Standard month parser: converts "October 2026", "2026-10", or Date string to a Date object
+ */
+export function parseMonthYear(str) {
+  if (!str) return new Date()
+  const parts = String(str).trim().split(/\s+/)
+  if (parts.length >= 2) {
+    const monthNames = [
+      'january', 'february', 'march', 'april', 'may', 'june',
+      'july', 'august', 'september', 'october', 'november', 'december',
+    ]
+    const mIdx = monthNames.findIndex((m) => m.startsWith(parts[0].toLowerCase()))
+    const y = parseInt(parts[1], 10)
+    if (mIdx !== -1 && !Number.isNaN(y)) {
+      return new Date(y, mIdx, 1)
+    }
+  }
+  const d = new Date(str)
+  return Number.isNaN(d.getTime()) ? new Date() : d
+}
+
+/**
+ * Computes exact month-by-month breakdown of arrears for a student up to currentMonth.
+ * Returns breakdown of each prior month's charges, already received, and remaining dues.
+ */
+export function getStudentArrearsBreakdown(student, currentMonth, options = {}) {
+  const { bills = [], payments = [], settings = DEFAULT_SETTINGS, advanceCredits = [] } = options
+  if (!student) {
+    return {
+      totalArrears: 0,
+      overdueMonthsCount: 0,
+      breakdown: [],
+      summaryText: '',
+      hasArrears: false,
+    }
+  }
+
+  // Account for current month
+  const currentAcc = resolveStudentMonthAccount({
+    student,
+    bills,
+    payments,
+    settings,
+    month: currentMonth,
+    advanceCredits,
+  })
+
+  const totalArrears = currentAcc.noFee ? 0 : Number(currentAcc.arrears || 0)
+  if (totalArrears <= 0) {
+    return {
+      totalArrears: 0,
+      overdueMonthsCount: 0,
+      breakdown: [],
+      summaryText: '',
+      hasArrears: false,
+      currentAcc,
+    }
+  }
+
+  // Collect distinct months from bills and payments
+  const allMonthsSet = new Set()
+  if (Array.isArray(bills)) {
+    bills.forEach((b) => { if (b.month) allMonthsSet.add(b.month) })
+  } else if (bills && typeof bills.values === 'function') {
+    for (const b of bills.values()) {
+      if (b.month) allMonthsSet.add(b.month)
+    }
+  }
+  if (Array.isArray(payments)) {
+    payments.forEach((p) => { if (p.month) allMonthsSet.add(p.month) })
+  }
+  if (currentMonth) allMonthsSet.add(currentMonth)
+
+  const targetDate = parseMonthYear(currentMonth)
+  const priorMonths = Array.from(allMonthsSet)
+    .filter((m) => {
+      if (!m || m === currentMonth) return false
+      try {
+        const d = parseMonthYear(m)
+        return d < targetDate
+      } catch {
+        return false
+      }
+    })
+    .sort((a, b) => parseMonthYear(a) - parseMonthYear(b))
+
+  const rawBreakdown = []
+
+  for (const m of priorMonths) {
+    const acc = resolveStudentMonthAccount({
+      student,
+      bills,
+      payments,
+      settings,
+      month: m,
+      advanceCredits,
+    })
+    if (acc.noFee) continue
+
+    const monthCharges = Number(acc.charges || 0)
+    const monthPaid = Number(acc.alreadyReceived || 0) + Number(acc.advanceCreditApplied || 0)
+
+    if (monthPaid <= monthCharges) {
+      const monthUnpaid = Math.max(0, monthCharges - monthPaid)
+      if (monthUnpaid > 0) {
+        rawBreakdown.push({
+          month: m,
+          charges: monthCharges,
+          paid: monthPaid,
+          unpaid: monthUnpaid,
+          status: monthPaid > 0 ? 'Partial' : 'Unpaid',
+        })
+      }
+    } else {
+      // Excess paid in this month clears earlier unpaid months in FIFO order
+      let excess = monthPaid - monthCharges
+      for (const prev of rawBreakdown) {
+        if (excess <= 0) break
+        if (prev.unpaid > 0) {
+          const payPrev = Math.min(prev.unpaid, excess)
+          prev.paid += payPrev
+          prev.unpaid -= payPrev
+          prev.status = prev.unpaid > 0 ? 'Partial' : 'Paid'
+          excess -= payPrev
+        }
+      }
+    }
+  }
+
+  const overdueMonths = rawBreakdown.filter((b) => b.unpaid > 0)
+
+  // Reconcile / cap with current totalArrears
+  const adjusted = []
+  let allocated = 0
+
+  for (let i = overdueMonths.length - 1; i >= 0; i--) {
+    if (allocated >= totalArrears) break
+    const item = overdueMonths[i]
+    const needed = totalArrears - allocated
+    const take = Math.min(item.unpaid, needed)
+    if (take > 0) {
+      adjusted.unshift({
+        ...item,
+        unpaid: take,
+      })
+      allocated += take
+    }
+  }
+
+  if (totalArrears > allocated) {
+    const unallocated = totalArrears - allocated
+    adjusted.unshift({
+      month: 'Prior Session / Opening Balance',
+      charges: unallocated,
+      paid: 0,
+      unpaid: unallocated,
+      status: 'Unpaid',
+    })
+  }
+
+  const overdueMonthsCount = adjusted.length
+  const summaryParts = adjusted.map((b) => `${b.month.split(' ')[0]}: Rs. ${b.unpaid.toLocaleString()}`)
+  const summaryText = summaryParts.join(' · ')
+
+  return {
+    totalArrears,
+    overdueMonthsCount,
+    breakdown: adjusted,
+    summaryText,
+    hasArrears: true,
+    currentAcc,
+  }
+}
+

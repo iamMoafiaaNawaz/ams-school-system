@@ -57,11 +57,31 @@ export function isNoFeeStudent(student, settings = DEFAULT_SETTINGS) {
     student.feeCategory ||
     student.category ||
     student.status ||
+    student.remarks ||
+    student.feeRemarks ||
     ''
   ).trim()
   if (/^no\s*fee$/i.test(exemption)) return true
+  if (/100\s*%|full\s*concession|free\s*education|concession\s*100|waived/i.test(exemption)) return true
   const list = settings?.noFeeStatuses || ['Orphan', 'Staff Child']
-  return list.some((status) => new RegExp(`^${status}$|${status}`, 'i').test(exemption))
+  if (list.some((status) => new RegExp(`^${status}$|${status}`, 'i').test(exemption))) return true
+  if (student.isFullConcession === true) return true
+
+  // 100% concession / discount (handles numbers and strings like "100" or "100%")
+  const rawDiscount =
+    student.discountPercent ??
+    student.discount_percent ??
+    student.discount ??
+    student.concession ??
+    student.concessionPercent ??
+    student.feeConcession ??
+    0
+  const discount = typeof rawDiscount === 'string'
+    ? parseFloat(rawDiscount.replace(/%/g, '').trim())
+    : Number(rawDiscount)
+  if (Number.isFinite(discount) && discount >= 100) return true
+
+  return false
 }
 
 /**
@@ -253,14 +273,23 @@ export function calculateDiscounts(student, activeFamilyStudents = [], settings 
   const isSiblingDiscountEnabled = settings?.siblingDiscountEnabled !== false
   const isThirdChild = isSiblingDiscountEnabled && siblingRank === siblingTargetRank
 
+  const rawStudentDiscount = student.discountPercent ?? student.discount_percent ?? student.concession ?? student.concessionPercent ?? student.discount ?? 0
+  const studentDiscount = money(typeof rawStudentDiscount === 'string' ? parseFloat(rawStudentDiscount.replace(/%/g, '').trim()) : rawStudentDiscount)
+
   let discountPercent = 0
   let isSiblingDiscount = false
 
   if (isThirdChild) {
-    discountPercent = money(settings?.siblingDiscountPercent ?? 50)
-    isSiblingDiscount = true
+    const siblingPct = money(settings?.siblingDiscountPercent ?? 50)
+    if (studentDiscount > siblingPct) {
+      discountPercent = studentDiscount
+      isSiblingDiscount = false
+    } else {
+      discountPercent = siblingPct
+      isSiblingDiscount = true
+    }
   } else {
-    discountPercent = money(student.discountPercent ?? student.discount_percent ?? student.discount ?? 0)
+    discountPercent = studentDiscount
   }
 
   const maxDiscount = money(settings?.maxDiscountPercent ?? 100)

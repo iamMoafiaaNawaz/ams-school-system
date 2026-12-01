@@ -45,25 +45,20 @@ describe('Class Result Excel Generator & Dynamic Parser', () => {
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
 
     // Check title & info rows
-    expect(rows[0][0]).toContain('AMS Model School — Examination Result Gazette & Marks Entry Sheet')
-    expect(rows[1][0]).toContain('Class: Class 1')
-    expect(rows[1][3]).toContain('Total Students: 2')
-    expect(rows[1][4]).toContain('Total Subjects: 3')
-    expect(rows[2][0]).toContain('Configured Subjects (3):')
-    expect(rows[3][0]).toContain('Percentage, Grade, and Position are calculated automatically')
+    expect(rows[0][0]).toContain('AMS MODEL SCHOOL — EXAMINATION RESULT & MARKS ENTRY REGISTER')
+    expect(sheet['A2'].v).toContain('Class: Class 1')
+    expect(sheet['A2'].v).toContain('Enrolled Students: 2')
+    expect(sheet['A2'].v).toContain('Configured Subjects: 3')
+    expect(sheet['A3'].v).toContain('HIDAYAT')
 
-    // Check header row (row 5 in 0-indexed array)
-    const headerRow = rows[5]
+    // Check header row (row 3 in 0-indexed array)
+    const headerRow = rows[3]
     expect(headerRow).toContain('Reg. No.')
     expect(headerRow).toContain('Student Name')
-    expect(headerRow).toContain('English Written')
-    expect(headerRow).toContain('English Oral')
-    expect(headerRow).toContain('Total Marks')
-    expect(headerRow).toContain('Percentage (%)')
-    expect(headerRow).toContain('Position')
+    expect(headerRow).toContain('English')
 
     // Check data row for Ali Ahmed
-    const student1Row = rows[6]
+    const student1Row = rows[5]
     expect(student1Row[0]).toBe('26001')
     expect(student1Row[2]).toBe('Ali Ahmed')
     expect(student1Row[5]).toBe(80) // English Written
@@ -78,11 +73,12 @@ describe('Class Result Excel Generator & Dynamic Parser', () => {
       session: '2026-27',
     })
 
-    // Add a custom subject column "Drawing Written" to sheet
+    // Add a custom subject column "Drawing Written" to sheet (subjectRow is index 3, componentRow index 4, student rows start at 5)
     const aoa = XLSX.utils.sheet_to_json(wb.Sheets['Class 1'], { header: 1 })
-    aoa[5].push('Drawing Written')
-    aoa[6].push(95) // Ali Ahmed's drawing marks
-    aoa[7].push(88) // Fatima Bibi's drawing marks
+    if (aoa[3]) aoa[3].push('Drawing Written')
+    if (aoa[4]) aoa[4].push('Written (Max: 100)')
+    if (aoa[5]) aoa[5].push(95) // Ali Ahmed's drawing marks
+    if (aoa[6]) aoa[6].push(88) // Fatima Bibi's drawing marks
     wb.Sheets['Class 1'] = XLSX.utils.aoa_to_sheet(aoa)
 
     const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })

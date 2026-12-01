@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom'
 import * as XLSX from 'xlsx'
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
-  Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign, CircleDot,
-  ClipboardList, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
-  Info, Key, Lock, LogOut, Medal, Menu, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
+  Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, CircleDot,
+  ClipboardList, Clock, Copy, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
+  Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseResultWorkbook, parseWorkbook } from './data/adapter.js'
@@ -17,6 +17,7 @@ import {
   calculateStudentMonthlyBill,
   deriveStudentAccount,
   resolveStudentMonthAccount,
+  getStudentArrearsBreakdown,
   distributeFamilyPayment,
   auditBills,
   naturalCompare,
@@ -366,12 +367,28 @@ function AppContent() {
       const calcBill = calculated.get(key) || calculated.get(regKey) || {}
       const existing = existingBills.get(key) || existingBills.get(regKey) || {}
 
-      const mergedBill = {
-        ...calcBill,
-        ...existing,
-        totalPayable: existing.totalPayable ?? calcBill.totalPayable ?? 0,
-        noFee: Boolean(existing.noFee || calcBill.noFee),
-      }
+      const mergedBill = calcBill.noFee
+        ? {
+            ...calcBill,
+            ...existing,
+            tuition: 0,
+            paperFund: 0,
+            examFee: 0,
+            other: 0,
+            charges: 0,
+            arrears: 0,
+            totalPayable: 0,
+            remaining: 0,
+            noFee: true,
+            paymentStatus: 'No Fee',
+            status: 'No Fee',
+          }
+        : {
+            ...calcBill,
+            ...existing,
+            totalPayable: existing.totalPayable ?? calcBill.totalPayable ?? 0,
+            noFee: Boolean(existing.noFee || calcBill.noFee),
+          }
       const resolved = resolveStudentMonthAccount({
         student,
         bill: mergedBill,
@@ -490,7 +507,12 @@ function AppContent() {
 
   const editStudent = async (form) => {
     try {
-      await dataAdapter.saveStudent({ ...editingStudent, ...form, id: editingStudent.id }, username, 'update')
+      await dataAdapter.saveStudent({
+        ...editingStudent,
+        ...form,
+        discountPercent: Number(form.discountPercent || 0),
+        id: editingStudent.id,
+      }, username, 'update')
       const next = await refresh()
       setSelectedStudent(next.students.find((student) => String(student.id) === String(editingStudent.id)) || null)
       setEditingStudent(null)
@@ -901,7 +923,7 @@ function AppContent() {
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
-            {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} />}
+            {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
@@ -1887,6 +1909,12 @@ function AdmissionModal({
         className: value,
         rollNo: computeNextRoll(value),
       }))
+    } else if (name === 'exemptionStatus') {
+      setForm((curr) => ({
+        ...curr,
+        exemptionStatus: value,
+        discountPercent: value === 'No Fee (100% Concession)' ? 100 : curr.discountPercent,
+      }))
     } else {
       setForm((curr) => ({ ...curr, [name]: value }))
     }
@@ -2078,14 +2106,31 @@ function AdmissionModal({
                 <option value="">Regular fee</option>
                 <option>No Fee (Orphan)</option>
                 <option>No Fee (Staff Child)</option>
+                <option>No Fee (100% Concession)</option>
               </select>
             </label>
 
             <label>
-              Discount %
+              Discount / Concession %
               <NumberField name="discountPercent" value={form.discountPercent} onChange={update} />
             </label>
           </div>
+
+          {(isNoFeeStudent(form, settings) || Number(form.discountPercent || 0) >= 100) ? (
+            <div className="mt-3 p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-semibold text-amber-900 flex items-center gap-2">
+              <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+              <span>
+                100% Concession / No Fee: This student has no monthly fee to pay and fee voucher printing will be blocked.
+              </span>
+            </div>
+          ) : Number(form.discountPercent || 0) > 0 && (
+            <div className="mt-3 p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs font-semibold text-indigo-900 flex items-center gap-2">
+              <Percent size={16} className="text-indigo-600 shrink-0" />
+              <span>
+                Already given concession: {Number(form.discountPercent)}% discount will apply to monthly tuition.
+              </span>
+            </div>
+          )}
 
           {!isEditing && matchedFamily && (
             <div className="mt-4 p-4 bg-emerald-50 border border-emerald-300 rounded-xl space-y-3">
@@ -3222,7 +3267,7 @@ export function ProfilePage({
               <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Voucher cannot be printed. {student.name} is a {student.exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+              Voucher cannot be printed. {student.name} has {student.exemptionStatus || (Number(student.discountPercent || student.concession || 0) >= 100 ? '100% Concession' : 'Staff Child / Orphan')} and has no fee to pay.
             </p>
             <div className="flex justify-end pt-2">
               <Button variant="primary" onClick={() => setVoucherBlockModal(false)}>
@@ -3801,6 +3846,8 @@ export function FeeRegister({
   const [recalculateModal, setRecalculateModal] = useState(null)
   const [voucherBlockModal, setVoucherBlockModal] = useState(null)
   const [paidReceiptModal, setPaidReceiptModal] = useState(null)
+  const [feeTab, setFeeTab] = useState('register') // 'register' | 'arrears'
+  const [arrearsMonthFilter, setArrearsMonthFilter] = useState('All')
   const [guideDismissed, setGuideDismissed] = useState(() => localStorage.getItem('ams-fee-guide-dismissed') === 'true')
 
   const openIndividualVoucher = (student, status) => {
@@ -3891,6 +3938,83 @@ export function FeeRegister({
     }
     return map
   }, [allStudents, bills, state?.payments, state?.settings, state?.advanceCredits, month, drafts])
+
+  // Month-by-month arrears breakdown per student
+  const studentArrearsMap = useMemo(() => {
+    const map = new Map()
+    for (const student of allStudents) {
+      const info = getStudentArrearsBreakdown(student, month, {
+        bills: state?.bills || bills,
+        payments: state?.payments || [],
+        settings: state?.settings,
+        advanceCredits: state?.advanceCredits || [],
+      })
+      map.set(student.id, info)
+    }
+    return map
+  }, [allStudents, state?.bills, bills, state?.payments, state?.settings, state?.advanceCredits, month])
+
+  const arrearsAnalytics = useMemo(() => {
+    const monthTotals = new Map()
+    const rows = []
+    let grandTotalArrears = 0
+    let grandCombinedPayable = 0
+
+    for (const student of students) {
+      const acc = studentAccountData.get(student.id)
+      const arrInfo = studentArrearsMap.get(student.id)
+      if (!acc || !arrInfo || arrInfo.totalArrears <= 0 || acc.isNoFee) continue
+
+      const q = searchQuery.trim().toLowerCase()
+      if (q) {
+        const match =
+          student.name?.toLowerCase().includes(q) ||
+          student.fatherName?.toLowerCase().includes(q) ||
+          String(student.regNo || '').toLowerCase().includes(q) ||
+          String(student.familyId || '').toLowerCase().includes(q)
+        if (!match) continue
+      }
+
+      for (const b of arrInfo.breakdown) {
+        const cur = monthTotals.get(b.month) || { month: b.month, total: 0, count: 0 }
+        cur.total += b.unpaid
+        cur.count += 1
+        monthTotals.set(b.month, cur)
+      }
+
+      if (arrearsMonthFilter !== 'All' && !arrInfo.breakdown.some((b) => b.month === arrearsMonthFilter)) {
+        continue
+      }
+
+      grandTotalArrears += arrInfo.totalArrears
+      grandCombinedPayable += acc.totalPayable
+      rows.push({
+        student,
+        acc,
+        arrInfo,
+      })
+    }
+
+    const monthlySummaries = Array.from(monthTotals.values()).sort((a, b) => {
+      if (a.month.includes('Prior')) return -1
+      if (b.month.includes('Prior')) return 1
+      return parseMonthYear(a.month) - parseMonthYear(b.month)
+    })
+
+    const totalAllStudentsWithArrears = students.filter((s) => {
+      const acc = studentAccountData.get(s.id)
+      const arr = studentArrearsMap.get(s.id)
+      return acc && !acc.isNoFee && arr && arr.totalArrears > 0
+    }).length
+
+    return {
+      rows: rows.sort((a, b) => b.arrInfo.totalArrears - a.arrInfo.totalArrears),
+      monthlySummaries,
+      grandTotalArrears,
+      grandCombinedPayable,
+      totalAllStudentsWithArrears,
+    }
+  }, [students, studentAccountData, studentArrearsMap, searchQuery, arrearsMonthFilter])
 
   const visibleStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -4136,12 +4260,41 @@ export function FeeRegister({
     <div className="space-y-6">
       <PageHeader
         title="Fee Register"
-        subtitle="Review family fee accounts, record monthly collections, and track pending dues."
+        subtitle="Review family fee accounts, record monthly collections, track concession waivers, and inspect month-by-month arrears."
         breadcrumbs={[{ label: 'Dashboard' }, { label: 'Fee Register' }]}
       />
 
+      {/* Fee Register Sub-Tab Switcher (Monthly Register vs Arrears Register) */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-0.5">
+        <button
+          type="button"
+          onClick={() => setFeeTab('register')}
+          className={`flex items-center gap-2 px-4 py-2.5 font-bold text-sm border-b-2 transition-colors whitespace-nowrap ${
+            feeTab === 'register' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <CircleDollarSign size={16} /> Monthly Fee Register
+        </button>
+        <button
+          type="button"
+          onClick={() => setFeeTab('arrears')}
+          className={`flex items-center gap-2 px-4 py-2.5 font-bold text-sm border-b-2 transition-colors whitespace-nowrap ${
+            feeTab === 'arrears' ? 'border-rose-600 text-rose-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Clock size={16} /> Arrears Register (Month-by-Month)
+          {arrearsAnalytics.totalAllStudentsWithArrears > 0 && (
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
+              feeTab === 'arrears' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+            }`}>
+              {arrearsAnalytics.totalAllStudentsWithArrears} pending
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* Dismissible Guide */}
-      {!guideDismissed && (
+      {feeTab === 'register' && !guideDismissed && (
         <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-start gap-3">
             <div className="p-2 bg-blue-600 text-white rounded-xl shadow-xs shrink-0 mt-0.5">
@@ -4220,58 +4373,303 @@ export function FeeRegister({
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
-            <div className="pt-1 sm:pt-6 flex flex-wrap items-center gap-1.5">
-              {['All', 'Received', 'Partial', 'Not received', 'No Fee'].map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => setStatusFilter(chip)}
-                  className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold transition-all ${
-                    statusFilter === chip || (chip === 'Received' && statusFilter === 'Paid') || (chip === 'Not received' && statusFilter === 'Unpaid')
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
+            {feeTab === 'register' && (
+              <div className="pt-1 sm:pt-6 flex flex-wrap items-center gap-1.5">
+                {['All', 'Received', 'Partial', 'Not received', 'No Fee'].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setStatusFilter(chip)}
+                    className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold transition-all ${
+                      statusFilter === chip || (chip === 'Received' && statusFilter === 'Paid') || (chip === 'Not received' && statusFilter === 'Unpaid')
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
+            {feeTab === 'arrears' && (
+              <div className="w-full sm:w-52">
+                <Select
+                  label="Overdue Month Filter"
+                  value={arrearsMonthFilter}
+                  onChange={(e) => setArrearsMonthFilter(e.target.value)}
+                  options={[
+                    { value: 'All', label: 'All Overdue Months' },
+                    ...arrearsAnalytics.monthlySummaries.map((m) => ({
+                      value: m.month,
+                      label: `${m.month} (${formatMoney(m.total)})`,
+                    })),
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-6">
-            <Button
-              variant="secondary"
-              icon={RotateCcw}
-              onClick={handleRecalculateClick}
-              title="Recalculate bills for this month to reflect updated settings"
-            >
-              Recalculate bills for this month
-            </Button>
-            <Button
-              variant="secondary"
-              icon={Printer}
-              onClick={() => {
-                if (onPreview) {
-                  onPreview({
-                    type: 'fee-register',
-                    students: visibleStudents,
-                    bills,
+            {feeTab === 'register' ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={RotateCcw}
+                  onClick={handleRecalculateClick}
+                  title="Recalculate bills for this month to reflect updated settings"
+                >
+                  Recalculate bills
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Printer}
+                  onClick={() => {
+                    if (onPreview) {
+                      onPreview({
+                        type: 'fee-register',
+                        students: visibleStudents,
+                        bills,
+                        month,
+                        title: `Fee Register · ${month}`,
+                        summary: `${classFilter} · ${visibleStudents.length} students`,
+                      })
+                    } else {
+                      window.print()
+                    }
+                  }}
+                >
+                  Print Register
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={Printer}
+                disabled={arrearsAnalytics.rows.length === 0}
+                onClick={() => {
+                  onPreview?.({
+                    type: 'arrears-report',
+                    students: arrearsAnalytics.rows.map((r) => r.student),
+                    arrearsRows: arrearsAnalytics.rows,
                     month,
-                    title: `Fee Register · ${month}`,
-                    summary: `${classFilter} · ${visibleStudents.length} students`,
+                    title: `Student Arrears Register · As of ${month}`,
+                    summary: `${arrearsAnalytics.rows.length} students · Total Arrears ${formatMoney(arrearsAnalytics.grandTotalArrears)}`,
                   })
-                } else {
-                  window.print()
-                }
-              }}
-            >
-              Print Register
-            </Button>
+                }}
+              >
+                Print Arrears Report
+              </Button>
+            )}
           </div>
         </div>
       </Card>
 
-      {!hasBillsThisMonth ? (
+      {feeTab === 'arrears' ? (
+        <div className="space-y-6">
+          {/* Arrears KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <StatCard
+              title="Total Pending Arrears"
+              value={formatMoney(arrearsAnalytics.grandTotalArrears)}
+              caption={`Carried forward before ${month}`}
+              icon={AlertTriangle}
+              color={arrearsAnalytics.grandTotalArrears > 0 ? 'red' : 'emerald'}
+            />
+            <StatCard
+              title="Students With Arrears"
+              value={String(arrearsAnalytics.rows.length)}
+              caption={`${classFilter} · ${arrearsMonthFilter === 'All' ? 'All overdue months' : arrearsMonthFilter}`}
+              icon={Users}
+              color="amber"
+            />
+            <StatCard
+              title="Overdue Months Tracked"
+              value={String(arrearsAnalytics.monthlySummaries.length)}
+              caption={arrearsAnalytics.monthlySummaries[0]?.month || 'No overdue months'}
+              icon={Calendar}
+              color="blue"
+            />
+            <StatCard
+              title="Combined Total Due"
+              value={formatMoney(arrearsAnalytics.grandCombinedPayable)}
+              caption={`Arrears + ${month} fee`}
+              icon={CircleDollarSign}
+              color="slate"
+            />
+          </div>
+
+          {/* Month-by-Month Arrears Breakdown Cards */}
+          {arrearsAnalytics.monthlySummaries.length > 0 && (
+            <Card className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="eyebrow">MONTH-BY-MONTH ARREARS SUMMARY</span>
+                  <h3 className="text-sm font-extrabold text-slate-900">Unpaid dues grouped by the exact month they belong to</h3>
+                </div>
+                {arrearsMonthFilter !== 'All' && (
+                  <Button size="sm" variant="secondary" onClick={() => setArrearsMonthFilter('All')}>
+                    Show All Months
+                  </Button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {arrearsAnalytics.monthlySummaries.map((m) => {
+                  const selected = arrearsMonthFilter === m.month
+                  return (
+                    <button
+                      key={m.month}
+                      type="button"
+                      onClick={() => setArrearsMonthFilter(selected ? 'All' : m.month)}
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        selected
+                          ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                          : 'bg-rose-50/70 hover:bg-rose-100/80 text-slate-900 border-rose-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-xs font-extrabold ${selected ? 'text-rose-100' : 'text-rose-800'}`}>{m.month}</span>
+                        <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${selected ? 'bg-rose-700 text-white' : 'bg-white text-rose-700 border border-rose-200'}`}>
+                          {m.count} {m.count === 1 ? 'student' : 'students'}
+                        </span>
+                      </div>
+                      <div className={`text-base font-black mt-1 ${selected ? 'text-white' : 'text-slate-900'}`}>
+                        {formatMoney(m.total)}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </Card>
+          )}
+
+          {/* Student-by-Student Detailed Arrears Table */}
+          <Card className="p-0 overflow-hidden shadow-sm">
+            {arrearsAnalytics.rows.length > 0 ? (
+              <DataTable wrapClassName="border-0 shadow-none rounded-none">
+                <TableHead>
+                  <TableRow>
+                    <TableHeaderCell className="w-[230px]">Student &amp; Family</TableHeaderCell>
+                    <TableHeaderCell className="min-w-[300px]">Month-by-Month Arrears Detail</TableHeaderCell>
+                    <TableHeaderCell className="text-right w-[130px]">Total Arrears</TableHeaderCell>
+                    <TableHeaderCell className="text-right w-[130px]">{month} Fee</TableHeaderCell>
+                    <TableHeaderCell className="text-right w-[140px]">Total Payable</TableHeaderCell>
+                    <TableHeaderCell className="text-center w-[150px]">Actions</TableHeaderCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {arrearsAnalytics.rows.map(({ student, acc, arrInfo }, idx) => {
+                    const concessionPct = Number(acc.bill?.discountPercent || student.discountPercent || 0)
+                    return (
+                      <TableRow key={student.id} isZebra={idx % 2 === 1}>
+                        <TableCell>
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => onProfile && onProfile(student)}
+                              className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
+                            >
+                              {student.name}
+                            </button>
+                            <span className="text-xs text-slate-500">
+                              Father: {student.fatherName || '—'} · Family {student.familyId || '—'}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              Class {student.className} · Reg. {student.regNo}
+                            </span>
+                            {concessionPct > 0 && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
+                                Already given concession: {concessionPct}%
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col gap-1.5">
+                            {arrInfo.breakdown.map((b) => (
+                              <div
+                                key={b.month}
+                                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50/90 border border-amber-200 text-xs"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                                  <span className="font-extrabold text-slate-900">{b.month}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    b.status === 'Partial' ? 'bg-amber-200 text-amber-900' : 'bg-rose-100 text-rose-800'
+                                  }`}>
+                                    {b.status}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-600 flex items-center gap-2">
+                                  {b.charges > 0 && <span>Fee: {formatMoney(b.charges)}</span>}
+                                  {b.paid > 0 && <span className="text-emerald-700 font-semibold">Paid: {formatMoney(b.paid)}</span>}
+                                  <strong className="text-rose-700 text-xs">Due: {formatMoney(b.unpaid)}</strong>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-black text-rose-700 text-sm">
+                          {formatMoney(arrInfo.totalArrears)}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold text-slate-700">
+                          {formatMoney(acc.chargesThisMonth)}
+                        </TableCell>
+                        <TableCell className="text-right font-black text-slate-900 text-sm">
+                          {formatMoney(acc.totalPayable)}
+                          <span className="block text-[11px] font-semibold text-slate-500">
+                            Rem: {formatMoney(acc.remainingDues)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => {
+                                setSearchQuery(String(student.regNo || student.name))
+                                setStatusFilter('All')
+                                setFeeTab('register')
+                              }}
+                            >
+                              Collect Fee
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentHistoryModal({
+                                student,
+                                month,
+                                payments: state?.payments || [],
+                                totalPayable: acc.totalPayable,
+                              })}
+                              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                              title="Payment history"
+                            >
+                              <HistoryIcon size={16} />
+                            </button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </DataTable>
+            ) : (
+              <div className="p-12 text-center">
+                <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <CheckCircle2 size={28} />
+                </div>
+                <h3 className="text-lg font-extrabold text-slate-900">No pending arrears!</h3>
+                <p className="text-sm text-slate-500 mt-1">
+                  All selected students have zero prior-month arrears as of {month}.
+                </p>
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : !hasBillsThisMonth ? (
         <Card className="p-12 text-center my-6">
           <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
             <CircleDollarSign size={32} />
@@ -4635,6 +5033,15 @@ export function FeeRegister({
                                     <span className="text-xs text-slate-400">
                                       Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
                                     </span>
+                                    {isNoFee ? (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
+                                        100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
+                                      </span>
+                                    ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
+                                        Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
+                                      </span>
+                                    ))}
                                   </div>
                                 </TableCell>
 
@@ -4646,11 +5053,14 @@ export function FeeRegister({
                                         <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
                                           <Info size={13} />
                                         </button>
-                                        <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
+                                        <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-52 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
                                           <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
                                           <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                                          {Number(bill.siblingDiscount || 0) > 0 && (
-                                            <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
+                                          {(Number(bill.siblingDiscount || 0) > 0 || Number(bill.discountAmount || 0) > 0) && (
+                                            <div className="flex justify-between text-emerald-400">
+                                              <span>Concession ({bill.discountPercent || student.discountPercent || 0}%):</span>
+                                              <span>-{formatMoney(bill.siblingDiscount || bill.discountAmount)}</span>
+                                            </div>
                                           )}
                                           {Number(bill.paperFund || 0) > 0 && (
                                             <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
@@ -4670,7 +5080,27 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
+                                <TableCell className="text-right text-slate-600 font-medium">
+                                  {(() => {
+                                    const arrInfo = studentArrearsMap.get(student.id)
+                                    if (arrears <= 0) return <span>{formatMoney(0)}</span>
+                                    return (
+                                      <div className="flex flex-col items-end">
+                                        <span className="font-bold text-rose-700">{formatMoney(arrears)}</span>
+                                        {arrInfo?.summaryText && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setFeeTab('arrears')}
+                                            className="text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 text-right max-w-[140px] truncate"
+                                            title={`Click to open Arrears Tab · ${arrInfo.summaryText}`}
+                                          >
+                                            {arrInfo.summaryText}
+                                          </button>
+                                        )}
+                                      </div>
+                                    )
+                                  })()}
+                                </TableCell>
                                 <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
                                 <TableCell className="text-right">
                                   <span className={`font-bold ${
@@ -4815,6 +5245,15 @@ export function FeeRegister({
                           <span className="text-xs text-slate-400">
                             Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
                           </span>
+                          {isNoFee ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
+                              100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
+                            </span>
+                          ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
+                              Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
+                            </span>
+                          ))}
                         </div>
                       </TableCell>
 
@@ -4826,11 +5265,14 @@ export function FeeRegister({
                               <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
                                 <Info size={13} />
                               </button>
-                              <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-48 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
+                              <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-52 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
                                 <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
                                 <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                                {Number(bill.siblingDiscount || 0) > 0 && (
-                                  <div className="flex justify-between text-emerald-400"><span>Sibling Concession:</span> <span>-{formatMoney(bill.siblingDiscount)}</span></div>
+                                {(Number(bill.siblingDiscount || 0) > 0 || Number(bill.discountAmount || 0) > 0) && (
+                                  <div className="flex justify-between text-emerald-400">
+                                    <span>Concession ({bill.discountPercent || student.discountPercent || 0}%):</span>
+                                    <span>-{formatMoney(bill.siblingDiscount || bill.discountAmount)}</span>
+                                  </div>
                                 )}
                                 {Number(bill.paperFund || 0) > 0 && (
                                   <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
@@ -4850,7 +5292,27 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className="text-right text-slate-600 font-medium">{formatMoney(arrears)}</TableCell>
+                      <TableCell className="text-right text-slate-600 font-medium">
+                        {(() => {
+                          const arrInfo = studentArrearsMap.get(student.id)
+                          if (arrears <= 0) return <span>{formatMoney(0)}</span>
+                          return (
+                            <div className="flex flex-col items-end">
+                              <span className="font-bold text-rose-700">{formatMoney(arrears)}</span>
+                              {arrInfo?.summaryText && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFeeTab('arrears')}
+                                  className="text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 text-right max-w-[140px] truncate"
+                                  title={`Click to open Arrears Tab · ${arrInfo.summaryText}`}
+                                >
+                                  {arrInfo.summaryText}
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })()}
+                      </TableCell>
                       <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
                       <TableCell className="text-right">
                         <span className={`font-bold ${
@@ -5059,7 +5521,7 @@ export function FeeRegister({
               <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Voucher cannot be printed. {voucherBlockModal.student.name} is a {voucherBlockModal.student.exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+              Voucher cannot be printed. {voucherBlockModal.student.name} has {voucherBlockModal.student.exemptionStatus || (Number(voucherBlockModal.student.discountPercent || voucherBlockModal.student.concession || 0) >= 100 ? '100% Concession' : 'Staff Child / Orphan')} and has no fee to pay.
             </p>
             <div className="flex justify-end pt-2">
               <Button variant="primary" onClick={() => setVoucherBlockModal(null)}>OK</Button>
@@ -5454,7 +5916,9 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
                       <input type="checkbox" disabled checked={false} readOnly />
                       <span className="font-bold text-slate-800 break-words">{student.name}</span>
                       <span className="text-slate-500">({student.className})</span>
-                      <span className="text-amber-800 break-words">· {student.exemptionStatus || 'No Fee'} (exempt)</span>
+                      <span className="text-amber-800 break-words">
+                        · {student.exemptionStatus || (Number(student.discountPercent || student.concession || 0) >= 100 ? '100% Concession' : 'No Fee')} (exempt — voucher blocked)
+                      </span>
                     </div>
                     <FeeStatusChip status={account.status} remaining={account.remaining} />
                   </label>
@@ -5470,7 +5934,7 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile }) {
+export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile, refresh, username }) {
   const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
   const availableClasses = ['All Classes', ...mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))]
@@ -5508,24 +5972,44 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [saving, setSaving] = useState(false)
   const [missingMarksModal, setMissingMarksModal] = useState(null)
 
-  const subjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
+  const [oralOverrides, setOralOverrides] = useState({})
+  useEffect(() => {
+    setOralOverrides({})
+  }, [state.settings?.oralMarksEnabledByClass])
+
+  const effectiveOralMap = useMemo(() => ({
+    ...(settings.oralMarksEnabledByClass || {}),
+    ...oralOverrides,
+  }), [settings.oralMarksEnabledByClass, oralOverrides])
+
+  const classListForAll = useMemo(() => availableClasses.filter((c) => c !== 'All Classes'), [availableClasses])
+  const oralMarksEnabled = className !== 'All Classes'
+    ? Boolean(effectiveOralMap[className])
+    : classListForAll.some((c) => Boolean(effectiveOralMap[c]))
+
+  const rawSubjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
+  const subjects = rawSubjects.map((sub) => ({
+    ...sub,
+    maxOral: oralMarksEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+  }))
   const classMarks = state.marks.filter((mark) =>
     (className === 'All Classes' || mark.className === className) && mark.term === term && String(mark.session || selectedSession) === selectedSession,
   )
   const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
-  const selectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
+  const baseSelectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
   const readRows = () => subjects.map((subject) => {
     const existing = classMarks.find((mark) =>
       String(mark.studentId) === String(activeStudent?.id) && mark.subject === subject.subject,
     )
+    const effectiveMaxOral = oralMarksEnabled ? (Number(subject.maxOral) > 0 ? Number(subject.maxOral) : 50) : 0
     return {
       subject: subject.subject,
       written: existing?.written === undefined ? '' : String(existing.written),
-      oral: existing?.oral === undefined ? '' : String(existing.oral),
+      oral: oralMarksEnabled ? (existing?.oral === undefined ? '' : String(existing.oral)) : '0',
       absent: Boolean(existing?.absent || existing?.wholeTermAbsent),
       wholeTermAbsent: Boolean(existing?.wholeTermAbsent),
       maxWritten: Number(subject.maxWritten),
-      maxOral: Number(subject.maxOral),
+      maxOral: effectiveMaxOral,
       passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
     }
   })
@@ -5533,15 +6017,57 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [originalMarks, setOriginalMarks] = useState([])
   const [wholeTermAbsent, setWholeTermAbsent] = useState(false)
   const [errors, setErrors] = useState({})
+  const prevBaseSelectionRef = useRef('')
+  const prevStateMarksRef = useRef(state.marks)
   const dirty = JSON.stringify(draftMarks) !== JSON.stringify(originalMarks)
   useEffect(() => {
     const rows = readRows()
-    setDraftMarks(rows)
-    setOriginalMarks(rows)
-    setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
-    setErrors({})
-    onDirtyChange(false)
-  }, [selectionKey, state.marks])
+    const baseChanged = prevBaseSelectionRef.current !== baseSelectionKey || prevStateMarksRef.current !== state.marks
+    prevBaseSelectionRef.current = baseSelectionKey
+    prevStateMarksRef.current = state.marks
+
+    if (baseChanged) {
+      setDraftMarks(rows)
+      setOriginalMarks(rows)
+      setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
+      setErrors({})
+      onDirtyChange(false)
+    } else {
+      // Only oralMarksEnabled toggled: update maxOral & oral columns while keeping any unsaved written edits
+      setDraftMarks((current) => rows.map((row, idx) => {
+        const prev = current[idx]
+        if (!prev || prev.subject !== row.subject) return row
+        return {
+          ...prev,
+          maxOral: row.maxOral,
+          oral: oralMarksEnabled ? (prev.oral === '0' && row.oral !== '' ? row.oral : prev.oral) : '0',
+        }
+      }))
+      setOriginalMarks(rows)
+    }
+  }, [baseSelectionKey, oralMarksEnabled, state.marks])
+
+  const handleToggleOralMarks = async () => {
+    const nextEnabled = !oralMarksEnabled
+    const nextMap = { ...effectiveOralMap }
+    if (className === 'All Classes') {
+      classListForAll.forEach((cls) => {
+        nextMap[cls] = nextEnabled
+      })
+    } else {
+      nextMap[className] = nextEnabled
+    }
+    setOralOverrides(nextMap)
+    try {
+      await dataAdapter.save('settings', { ...settings, oralMarksEnabledByClass: nextMap }, username || getActiveSession()?.username || 'Owner')
+      flash(nextEnabled
+        ? `Oral marks enabled for ${className === 'All Classes' ? 'all classes' : className}.`
+        : `Oral marks disabled for ${className === 'All Classes' ? 'all classes' : className} (Written only).`)
+      if (refresh) await refresh()
+    } catch (err) {
+      flash(`Could not save setting: ${err.message}`, 'error')
+    }
+  }
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
   useEffect(() => {
     if (!dirty) return undefined
@@ -5600,7 +6126,12 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   }
 
   const classResults = calculateClassResults(classStudents.map((student) => {
-    const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
+    const studentOralEnabled = Boolean(effectiveOralMap[student.className])
+    const rawStudentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || rawSubjects
+    const studentSubjects = rawStudentSubjects.map((sub) => ({
+      ...sub,
+      maxOral: studentOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+    }))
     return {
       id: student.id,
       student,
@@ -5614,9 +6145,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         return {
           subject: subject.subject,
           written: Number(mark?.written || 0),
-          oral: Number(mark?.oral || 0),
+          oral: studentOralEnabled ? Number(mark?.oral || 0) : 0,
           maxWritten: Number(subject.maxWritten),
-          maxOral: Number(subject.maxOral),
+          maxOral: studentOralEnabled ? Number(subject.maxOral) : 0,
           passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
         }
@@ -5844,23 +6375,46 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 />
               </div>
             )}
-            <div className="pt-6">
-              <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold">
+            <div className="pt-2 sm:pt-6 flex flex-wrap items-center gap-2.5">
+              <Badge variant="blue" className="px-3 py-1.5 text-xs font-bold whitespace-nowrap">
                 {classStudents.length} students enrolled
               </Badge>
+              <Button
+                type="button"
+                variant={oralMarksEnabled ? 'primary' : 'secondary'}
+                size="sm"
+                icon={Mic}
+                onClick={handleToggleOralMarks}
+                aria-pressed={oralMarksEnabled}
+                className={`whitespace-nowrap ${oralMarksEnabled ? 'ring-2 ring-blue-500/30 shadow-sm' : 'border-slate-300'}`}
+                title="Click to enable or disable oral marks for this class"
+              >
+                {oralMarksEnabled ? 'Oral Included: ON' : 'Enable Oral Exam (OFF)'}
+              </Button>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-0">
             <Button
               variant="secondary"
+              size="sm"
               icon={FileSpreadsheet}
-              onClick={() => downloadClassResultExcel({ state, className, term, session: selectedSession })}
+              onClick={() => downloadClassResultExcel({
+                state: {
+                  ...state,
+                  settings: { ...settings, oralMarksEnabledByClass: effectiveOralMap },
+                },
+                className,
+                term,
+                session: selectedSession,
+                oralMarksEnabled: className !== 'All Classes' ? oralMarksEnabled : undefined,
+              })}
             >
               Export Result Excel (.xlsx)
             </Button>
             <Button
               variant="secondary"
+              size="sm"
               icon={Printer}
               onClick={() => onPreview({
                 type: 'gazette',
@@ -5876,6 +6430,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
             </Button>
             <Button
               variant="print"
+              size="sm"
               icon={Printer}
               onClick={() => handlePrintResultCards(classStudents, classResults)}
             >
@@ -5915,24 +6470,25 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-auto">
+              <div className="flex items-center gap-2 self-end sm:self-auto flex-nowrap">
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={ChevronDown}
-                  className="rotate-90"
+                  icon={ChevronLeft}
+                  className="whitespace-nowrap shrink-0"
                   disabled={studentIndex <= 0}
                   onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
                 >
                   Previous
                 </Button>
-                <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
+                <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center whitespace-nowrap">
                   {classStudents.length ? `Student ${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
                 </span>
                 <Button
                   variant="secondary"
                   size="sm"
                   icon={ChevronRight}
+                  className="whitespace-nowrap shrink-0"
                   disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
                   onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
                 >
@@ -6146,24 +6702,25 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
 
               {/* Bottom Navigation & Save Footer (repeated at bottom) */}
               <CardFooter className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-nowrap">
                   <Button
                     variant="secondary"
                     size="sm"
-                    icon={ChevronDown}
-                    className="rotate-90"
+                    icon={ChevronLeft}
+                    className="whitespace-nowrap shrink-0"
                     disabled={studentIndex <= 0}
                     onClick={() => selectStudent(classStudents[studentIndex - 1]?.id)}
                   >
                     Previous
                   </Button>
-                  <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center">
+                  <span className="text-xs font-extrabold text-slate-600 px-2 py-1 bg-slate-100 rounded-lg min-w-[70px] text-center whitespace-nowrap">
                     {classStudents.length ? `Student ${studentIndex + 1} of ${classStudents.length}` : '0 of 0'}
                   </span>
                   <Button
                     variant="secondary"
                     size="sm"
                     icon={ChevronRight}
+                    className="whitespace-nowrap shrink-0"
                     disabled={studentIndex < 0 || studentIndex >= classStudents.length - 1}
                     onClick={() => selectStudent(classStudents[studentIndex + 1]?.id)}
                   >
@@ -9859,7 +10416,7 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
             <h3 className="text-lg font-bold text-slate-900">Voucher cannot be printed</h3>
           </div>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Voucher cannot be printed. {students[0].name} is a {students[0].exemptionStatus || 'Staff Child / Orphan'} student and has no fee.
+            Voucher cannot be printed. {students[0].name} has {students[0].exemptionStatus || (Number(students[0].discountPercent || students[0].concession || 0) >= 100 ? '100% Concession' : 'Staff Child / Orphan')} and has no fee to pay.
           </p>
           <div className="flex justify-end pt-2">
             <Button variant="primary" onClick={onClose}>
@@ -9916,9 +10473,19 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
         >
           {preview.type === 'vouchers' ? (
             slips.length > 0 ? (
-              slips.map(({ student, bill }) => (
-                <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} />
-              ))
+              slips.map(({ student, bill }) => {
+                const arrearsDetail = Number(bill.arrears || 0) > 0
+                  ? getStudentArrearsBreakdown(student, printMonth, {
+                      bills: state.bills || [],
+                      payments: state.payments || [],
+                      settings: effectiveSettings,
+                      advanceCredits: state.advanceCredits || [],
+                    }).summaryText
+                  : ''
+                return (
+                  <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} arrearsDetail={arrearsDetail} />
+                )
+              })
             ) : (
               <div className="p-8 text-center text-sm text-slate-600">
                 No eligible vouchers to print for {printMonth}. Everybody selected has already paid or has No Fee status.
@@ -9944,6 +10511,37 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
             />
           ) : preview.type === 'fee-register' ? (
             <FeeRegisterPrint preview={preview} state={state} />
+          ) : preview.type === 'arrears-report' ? (
+            <div className="print-report">
+              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
+              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
+              <h2>{preview.title}</h2>
+              <p>{preview.summary}</p>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Class / Reg. No.</th>
+                    <th>Month-by-Month Arrears Breakdown</th>
+                    <th style={{ textAlign: 'right' }}>Total Arrears</th>
+                    <th style={{ textAlign: 'right' }}>Current + Arrears</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(preview.arrearsRows || []).map(({ student, acc, arrInfo }) => (
+                    <tr key={student.id}>
+                      <td><strong>{student.name}</strong><br /><small>{student.fatherName}</small></td>
+                      <td>{student.className} · {student.regNo}</td>
+                      <td>
+                        {arrInfo.breakdown.map((b) => `${b.month}: ${formatMoney(b.unpaid)}`).join(' | ')}
+                      </td>
+                      <td style={{ textAlign: 'right' }}><strong>{formatMoney(arrInfo.totalArrears)}</strong></td>
+                      <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <div className="print-report">
               <img src={state.settings.logo || '/ams_logo.png'} alt="" />
@@ -10004,9 +10602,19 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
           data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
         >
           {preview.type === 'vouchers' ? (
-            slips.map(({ student, bill }) => (
-              <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} />
-            ))
+            slips.map(({ student, bill }) => {
+              const arrearsDetail = Number(bill.arrears || 0) > 0
+                ? getStudentArrearsBreakdown(student, printMonth, {
+                    bills: state.bills || [],
+                    payments: state.payments || [],
+                    settings: effectiveSettings,
+                    advanceCredits: state.advanceCredits || [],
+                  }).summaryText
+                : ''
+              return (
+                <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} arrearsDetail={arrearsDetail} />
+              )
+            })
           ) : preview.type === 'results' ? (
             students.map((student) => (
               <ResultCard
@@ -10027,6 +10635,37 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
             />
           ) : preview.type === 'fee-register' ? (
             <FeeRegisterPrint preview={preview} state={state} />
+          ) : preview.type === 'arrears-report' ? (
+            <div className="print-report">
+              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
+              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
+              <h2>{preview.title}</h2>
+              <p>{preview.summary}</p>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Class / Reg. No.</th>
+                    <th>Month-by-Month Arrears Breakdown</th>
+                    <th style={{ textAlign: 'right' }}>Total Arrears</th>
+                    <th style={{ textAlign: 'right' }}>Current + Arrears</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(preview.arrearsRows || []).map(({ student, acc, arrInfo }) => (
+                    <tr key={student.id}>
+                      <td><strong>{student.name}</strong><br /><small>{student.fatherName}</small></td>
+                      <td>{student.className} · {student.regNo}</td>
+                      <td>
+                        {arrInfo.breakdown.map((b) => `${b.month}: ${formatMoney(b.unpaid)}`).join(' | ')}
+                      </td>
+                      <td style={{ textAlign: 'right' }}><strong>{formatMoney(arrInfo.totalArrears)}</strong></td>
+                      <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <div className="print-report">
               <img src={state.settings.logo || '/ams_logo.png'} alt="" />
@@ -10072,7 +10711,7 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
   )
 }
 
-export function FeeSlip({ student, bill, settings, month, isReceipt = false }) {
+export function FeeSlip({ student, bill, settings, month, isReceipt = false, arrearsDetail = '' }) {
   const printDate = new Date().toLocaleDateString('en-GB')
   const charges = bill.charges !== undefined
     ? Number(bill.charges)
@@ -10107,7 +10746,17 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false }) {
       <table>
         <tbody>
           <tr><td>Charges</td><td>{formatMoney(charges)}</td></tr>
-          <tr><td>Arrears</td><td>{formatMoney(arrears)}</td></tr>
+          <tr>
+            <td>
+              <span>Arrears</span>
+              {arrears > 0 && (arrearsDetail || bill.arrearsDetail) && (
+                <div style={{ fontSize: '9px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
+                  {arrearsDetail || bill.arrearsDetail}
+                </div>
+              )}
+            </td>
+            <td>{formatMoney(arrears)}</td>
+          </tr>
           {advanceCredit > 0 && (
             <tr><td>Advance credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
           )}

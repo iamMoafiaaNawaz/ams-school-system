@@ -811,6 +811,9 @@ export class LocalAdapter {
 
   async save(collection, record, user = 'Admin') {
     if (!this.memory) await this.initialize()
+    if (collection === 'settings') {
+      return this.updateSettings(record, user)
+    }
     const rows = this.memory[collection]
     if (!Array.isArray(rows)) throw new Error(`Unknown school data collection: ${collection}`)
     const id = String(record.id || record.regNo || record.studentId || record.ledgerId || crypto.randomUUID())
@@ -904,8 +907,12 @@ export class LocalAdapter {
       .filter((item) => item.className === className && String(item.id) !== regNo)
       .reduce((maximum, item) => Math.max(maximum, Number(item.rollNo) || 0), 0) + 1
     const { classFee, tuition, discountedFee, ...cleanStudent } = student
-    return this.save('students', {
+    const normalizedDiscount = discountVal !== undefined && discountVal !== null && discountVal !== ''
+      ? Math.max(0, Math.min(100, Number(discountVal) || 0))
+      : Number(existing?.discountPercent || 0)
+    const savedStudent = await this.save('students', {
       ...cleanStudent,
+      discountPercent: normalizedDiscount,
       id: regNo,
       regNo,
       name,
@@ -915,6 +922,37 @@ export class LocalAdapter {
       familyId,
       rollNo: student.rollNo || existingRoll || String(nextRoll),
     }, user)
+
+    // Keep unpaid / No-Fee bills in sync when student concession or exemption changes
+    if (mode === 'update' && Array.isArray(this.memory.bills) && this.memory.bills.length > 0) {
+      const settings = { ...DEFAULT_SETTINGS, ...this.memory.settings }
+      const activeFamily = this.memory.students.filter((s) => s.familyId === familyId && (s.status || 'Active') === 'Active')
+      let billsChanged = false
+      for (const bill of this.memory.bills) {
+        const matches = String(bill.studentId) === String(savedStudent.id) || String(bill.regNo || '') === String(savedStudent.regNo)
+        if (!matches) continue
+        const paidInMonth = this.memory.payments
+          .filter((p) => (String(p.studentId) === String(savedStudent.id) || String(p.regNo || '') === String(savedStudent.regNo)) && p.month === bill.month)
+          .reduce((s, p) => s + Number(p.amount || 0), 0)
+        if (paidInMonth === 0 || isNoFeeStudent(savedStudent, settings)) {
+          const recalculated = calculateStudentMonthlyBill(savedStudent, activeFamily, settings, bill.month, {
+            previousRemaining: bill.arrears,
+            advanceCredit: bill.advanceCreditApplied ?? bill.advanceCredit ?? 0,
+          })
+          const derived = deriveStudentAccount(recalculated, paidInMonth > 0 ? [{ amount: paidInMonth }] : [], { student: savedStudent, settings })
+          Object.assign(bill, {
+            ...recalculated,
+            received: derived.alreadyReceived,
+            remaining: derived.remaining,
+            paymentStatus: derived.status,
+          })
+          billsChanged = true
+        }
+      }
+      if (billsChanged) await this.persist()
+    }
+
+    return savedStudent
   }
 
   async generateBills({ month, className = '' }, user = 'Admin') {
