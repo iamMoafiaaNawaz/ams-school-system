@@ -197,13 +197,13 @@ function normalizeStudent(row, index) {
 }
 
 const HEADER_FIELD_ALIASES = {
-  name: ['studentname', 'student name', 'name', 'pupilname', 'fullname', 'childname', 'student'],
-  fatherName: ['fathersname', 'fathername', "father's name", 'father name', 'father', 'guardianname', 'guardian', 'fname', 'parentname'],
-  regNo: ['regno', 'reg. no.', 'reg no', 'registrationno', 'registrationnumber', 'admissionno', 'admno', 'studentid', 'grno', 'id'],
-  className: ['class', 'classname', 'class name', 'grade', 'standard', 'section', 'admclass'],
-  sex: ['sex', 'gender', 'mf'],
-  familyId: ['familyid', 'family id', 'family_id', 'familyno', 'familycode', 'householdid'],
-  rollNo: ['rollno', 'roll no', 'rollnumber', 'roll', 'srno', 'serial'],
+  name: ['studentname', 'student name', 'studentsname', "student's name", 'nameofstudent', 'studentfullname', 'name', 'pupilname', 'fullname', 'childname', 'childsname', 'sname', 'student'],
+  fatherName: ['fathersname', 'fathername', "father's name", 'father name', 'father', 'guardianname', 'guardian', 'fname', 'parentname', 'fatherguardianname', 'fatherhusbandname', 'nameofather'],
+  regNo: ['regno', 'reg. no.', 'reg no', 'reg', 'registrationno', 'registrationnumber', 'registration', 'admissionno', 'admno', 'adm', 'studentid', 'grno', 'gr', 'id'],
+  className: ['class', 'classname', 'class name', 'classsec', 'classsection', 'grade', 'standard', 'std', 'cls', 'section', 'admclass'],
+  sex: ['sex', 'gender', 'mf', 'boygirl', 'boysgirls'],
+  familyId: ['familyid', 'family id', 'family_id', 'familyno', 'familycode', 'householdid', 'famid'],
+  rollNo: ['rollno', 'roll no', 'rollnumber', 'roll', 'srno', 'sr', 'sno', 'serial', 'serialno'],
   status: ['status', 'enrolment', 'enrollment', 'state'],
   exemptionStatus: ['exemptionstatus', 'exemption', 'feecategory', 'category', 'concessiontype', 'waiver'],
   discountPercent: ['discount', 'discountpercent', 'discount%', 'concession', 'concession%'],
@@ -219,8 +219,17 @@ const HEADER_FIELD_ALIASES = {
 
 const cleanHeaderKey = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
+const CLASS_TAB_NAME_REGEX = /^(?:class\s*[-:]?\s*|grade\s*[-:]?\s*|std\s*[-:]?\s*)?(?:play\s*group|pg|p\.?g\.?|nursery|nur|prep|kg|k\.?g\.?(?:\s*[12i]+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleventh|twelfth|1st|2nd|3rd|[4-9]th|10th|[1-9]|10)(?:\s*[a-d])?$/i
+const NON_STUDENT_SHEET_REGEX = /^(?:result|gazette|marks|fee structure|settings|summary|instructions|readme|overview)$/i
+
+function inferClassNameFromSheetTitle(sheetName = '') {
+  const trimmed = String(sheetName || '').trim()
+  if (!trimmed || !CLASS_TAB_NAME_REGEX.test(trimmed)) return ''
+  return trimmed.replace(/^class\s*[-:]?\s*/i, '').trim()
+}
+
 function detectHeaderRowIndex(matrix = []) {
-  const limit = Math.min(matrix.length, 15)
+  const limit = Math.min(matrix.length, 30)
   let bestRow = 0
   let bestScore = -1
   const keywordSet = new Set(Object.values(HEADER_FIELD_ALIASES).flat().map(cleanHeaderKey))
@@ -233,7 +242,7 @@ function detectHeaderRowIndex(matrix = []) {
     for (const cell of nonEmpty) {
       const cleaned = cleanHeaderKey(cell)
       if (keywordSet.has(cleaned)) keywordMatches += 3
-      else if (/(name|reg|class|father|family|roll|fee|paid|arrears|gender|sex)/.test(cleaned)) keywordMatches += 1
+      else if (/(name|reg|class|father|family|roll|fee|paid|arrears|gender|sex|adm)/.test(cleaned)) keywordMatches += 1
     }
     const score = keywordMatches * 10 + nonEmpty.length
     if (score > bestScore) {
@@ -246,7 +255,7 @@ function detectHeaderRowIndex(matrix = []) {
 
 function sheetToHeaderRows(sheet, explicitHeaderRow) {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false })
-  if (!matrix.length) return { headerRowIndex: 0, headers: [], rows: [] }
+  if (!matrix.length) return { headerRowIndex: 0, headers: [], rows: [], matrix: [] }
   const headerRowIndex = explicitHeaderRow !== undefined ? Number(explicitHeaderRow) : detectHeaderRowIndex(matrix)
   const rawHeaderRow = Array.isArray(matrix[headerRowIndex]) ? matrix[headerRowIndex] : []
   const seen = new Map()
@@ -256,35 +265,71 @@ function sheetToHeaderRows(sheet, explicitHeaderRow) {
     seen.set(base, count)
     return count === 1 ? base : `${base} (${count})`
   })
+
+  // Record vertical merges (s.c === e.c) so callers can fill merged class/father/family cells safely
+  const verticalMergeValues = new Map()
+  for (const merge of sheet?.['!merges'] || []) {
+    if (merge.s.c !== merge.e.c || merge.s.r <= headerRowIndex) continue
+    const val = String(matrix[merge.s.r]?.[merge.s.c] ?? '').trim()
+    if (!val) continue
+    for (let r = merge.s.r + 1; r <= merge.e.r; r++) {
+      verticalMergeValues.set(`${r}:${merge.s.c}`, val)
+    }
+  }
+
   const rows = []
   for (let r = headerRowIndex + 1; r < matrix.length; r++) {
     const rawRow = Array.isArray(matrix[r]) ? matrix[r] : []
     const hasAnyValue = rawRow.some((cell) => String(cell ?? '').trim() !== '')
     if (!hasAnyValue) continue
     const obj = {}
+    const mergedFallback = {}
     headers.forEach((h, idx) => {
       obj[h] = rawRow[idx] ?? ''
+      if (!String(obj[h]).trim() && verticalMergeValues.has(`${r}:${idx}`)) {
+        mergedFallback[h] = verticalMergeValues.get(`${r}:${idx}`)
+      }
     })
+    Object.defineProperty(obj, '__mergedFallback', { value: mergedFallback, enumerable: false })
     rows.push(obj)
   }
-  return { headerRowIndex, headers, rows }
+  return { headerRowIndex, headers, rows, matrix }
 }
 
 function suggestMappingFromHeaders(headers = []) {
   const mapping = {}
+  const used = new Set()
   const cleanedHeaders = headers.map((h) => ({ raw: h, clean: cleanHeaderKey(h) }))
-  for (const [field, aliases] of Object.entries(HEADER_FIELD_ALIASES)) {
-    const cleanedAliases = aliases.map(cleanHeaderKey)
-    const exact = cleanedHeaders.find((h) => cleanedAliases.includes(h.clean))
+  const fieldOrder = [
+    'name', 'fatherName', 'regNo', 'className', 'familyId', 'sex', 'rollNo',
+    'status', 'exemptionStatus', 'discountPercent', 'admissionDate',
+    'monthlyFee', 'paperFund', 'other', 'totalPayable', 'arrears', 'received', 'paymentDate',
+  ]
+
+  // Pass 1: exact alias matches across all fields (prevents generic partial matches stealing exact columns)
+  for (const field of fieldOrder) {
+    const cleanedAliases = (HEADER_FIELD_ALIASES[field] || []).map(cleanHeaderKey)
+    const exact = cleanedHeaders.find((h) => !used.has(h.raw) && cleanedAliases.includes(h.clean))
     if (exact) {
       mapping[field] = exact.raw
-      continue
+      used.add(exact.raw)
     }
-    const partial = cleanedHeaders.find((h) =>
-      cleanedAliases.some((a) => a.length >= 4 && h.clean.includes(a))
-    )
+  }
+
+  // Pass 2: safe partial matches for remaining unmapped fields
+  for (const field of fieldOrder) {
+    if (mapping[field]) continue
+    const cleanedAliases = (HEADER_FIELD_ALIASES[field] || []).map(cleanHeaderKey)
+    const partial = cleanedHeaders.find((h) => {
+      if (used.has(h.raw)) return false
+      if (field === 'name' && /(father|guardian|parent|mother|class|section|subject|file|sheet)/.test(h.clean)) {
+        return false
+      }
+      return cleanedAliases.some((a) => a.length >= 4 && h.clean.includes(a))
+    })
     if (partial) {
       mapping[field] = partial.raw
+      used.add(partial.raw)
     }
   }
   return mapping
@@ -300,26 +345,41 @@ export function inspectWorkbook(buffer) {
   for (const name of sheetNames) {
     const { headerRowIndex, headers, rows } = sheetToHeaderRows(workbook.Sheets[name])
     const mapping = suggestMappingFromHeaders(headers)
+    const isNonStudentTab = NON_STUDENT_SHEET_REGEX.test(name.trim())
+    const hasStudentIdentity = Boolean(mapping.name || mapping.regNo)
+    const score = isNonStudentTab
+      ? 0
+      : (mapping.name ? 4 : 0) + (mapping.regNo ? 3 : 0) + (mapping.className ? 3 : 0) + (mapping.fatherName ? 2 : 0) + (rows.length > 0 ? 1 : 0)
     sheetsMeta[name] = {
       name,
       headerRowIndex,
       headers,
       rowCount: rows.length,
       sampleRows: rows.slice(0, 5),
-      score: (mapping.name ? 4 : 0) + (mapping.regNo ? 3 : 0) + (mapping.className ? 3 : 0) + (mapping.fatherName ? 2 : 0) + (rows.length > 0 ? 1 : 0),
+      score,
+      isStudentCandidate: !isNonStudentTab && hasStudentIdentity && rows.length > 0,
+      isClassTab: Boolean(inferClassNameFromSheetTitle(name)),
     }
     suggestedMappingBySheet[name] = mapping
   }
 
   const feeEntrySheet = sheetNames.find((n) => /fee entry/i.test(n))
+  const candidateStudentSheets = sheetNames.filter((n) => sheetsMeta[n]?.isStudentCandidate)
+  const combinedRowCount = candidateStudentSheets.reduce((sum, n) => sum + (sheetsMeta[n]?.rowCount || 0), 0)
+  const classTabCount = candidateStudentSheets.filter((n) => sheetsMeta[n]?.isClassTab).length
+  const shouldDefaultCombine = !feeEntrySheet && candidateStudentSheets.length > 1 && (classTabCount >= 2 || candidateStudentSheets.length >= 3)
+
   const sortedByScore = [...sheetNames].sort((a, b) => (sheetsMeta[b]?.score || 0) - (sheetsMeta[a]?.score || 0))
-  const suggestedStudentSheet = feeEntrySheet || sortedByScore[0] || ''
+  const suggestedStudentSheet = feeEntrySheet || (shouldDefaultCombine ? '__ALL__' : sortedByScore[0] || '')
   const suggestedResultSheet = sheetNames.find((n) => /result|gazette|marks/i.test(n)) || ''
 
   return {
     sheetNames,
     sheetsMeta,
     isStandardTemplate,
+    candidateStudentSheets,
+    combinedRowCount,
+    shouldDefaultCombine,
     suggestedStudentSheet,
     suggestedResultSheet,
     suggestedMappingBySheet,
@@ -366,82 +426,134 @@ export function parseWorkbook(buffer, options = {}) {
     for (const regNo of duplicateIds) output.errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
   } else {
     const inspection = inspectWorkbook(buffer)
-    const chosenSheetName = options.sheetName && workbook.Sheets[options.sheetName]
-      ? options.sheetName
-      : inspection.suggestedStudentSheet
-    const chosenSheet = chosenSheetName && workbook.Sheets[chosenSheetName]
+    const requestedSheet = options.sheetName || inspection.suggestedStudentSheet
+    const isCombinedAll = requestedSheet === '__ALL__' && inspection.candidateStudentSheets.length > 0
+    const sheetsToParse = isCombinedAll
+      ? inspection.candidateStudentSheets
+      : [
+          requestedSheet && workbook.Sheets[requestedSheet]
+            ? requestedSheet
+            : (inspection.candidateStudentSheets[0] || inspection.sheetNames[0] || ''),
+        ].filter((n) => n && workbook.Sheets[n])
 
-    if (!chosenSheet) {
+    if (!sheetsToParse.length) {
       output.errors.push({ row: 1, message: 'No worksheet with student records was found in this file.' })
       return output
     }
 
-    const { headerRowIndex, headers, rows } = sheetToHeaderRows(chosenSheet, options.headerRowIndex)
-    const mapping = {
-      ...(inspection.suggestedMappingBySheet[chosenSheetName] || {}),
-      ...(options.mapping || {}),
-    }
-
+    const chosenSheetName = isCombinedAll ? '__ALL__' : sheetsToParse[0]
     const yearPrefix = String(new Date().getFullYear()).slice(-2)
     let autoRegSerial = 1
     let autoGeneratedRegNos = false
     const classCounters = {}
-
     const rawMappedRows = []
-    for (let idx = 0; idx < rows.length; idx++) {
-      const row = rows[idx]
-      const getVal = (field) => {
-        const col = mapping[field]
-        return col ? String(row[col] ?? '').trim() : ''
-      }
-      const name = getVal('name')
-      const rawRegNo = getVal('regNo')
-      if (!name && !rawRegNo) continue
-      // Skip summary/total rows commonly placed at bottom of school Excel sheets
-      if (/^(total|grand total|summary)$/i.test(name)) continue
+    let primaryMeta = { headerRowIndex: 0, headers: [], mapping: {} }
 
-      let regNo = rawRegNo
-      if (!regNo) {
-        regNo = `${yearPrefix}${String(autoRegSerial++).padStart(3, '0')}`
-        autoGeneratedRegNos = true
+    for (let sIdx = 0; sIdx < sheetsToParse.length; sIdx++) {
+      const sheetName = sheetsToParse[sIdx]
+      const sheetObj = workbook.Sheets[sheetName]
+      const { headerRowIndex, headers, rows } = sheetToHeaderRows(sheetObj, options.headerRowIndex)
+      const baseMapping = inspection.suggestedMappingBySheet[sheetName] || {}
+      const overrideMapping = {}
+      if (options.mapping) {
+        const headerSet = new Set(headers)
+        for (const [k, col] of Object.entries(options.mapping)) {
+          if (!col || headerSet.has(col)) overrideMapping[k] = col
+        }
       }
-      const rawSex = getVal('sex').toLowerCase()
-      const sex = rawSex.startsWith('f') || rawSex === 'girl' ? 'Female' : 'Male'
-      const className = getVal('className') || 'General'
-      classCounters[className] = (classCounters[className] || 0) + 1
-      const rawStatus = getVal('status')
-      const rawExemption = getVal('exemptionStatus')
-      const status = /left|passed/i.test(rawStatus) ? rawStatus : 'Active'
-      const exemptionStatus = rawExemption || (/no fee|orphan|staff child/i.test(rawStatus) ? rawStatus : '')
-      const fatherName = getVal('fatherName')
-      const familyId = getVal('familyId')
+      const mapping = { ...baseMapping, ...overrideMapping }
+      if (sIdx === 0) primaryMeta = { headerRowIndex, headers, mapping }
 
-      const studentObj = {
-        id: regNo,
-        regNo,
-        name: name || `Student ${regNo}`,
-        sex,
-        fatherName,
-        familyId,
-        className,
-        rollNo: getVal('rollNo') || String(classCounters[className]),
-        status,
-        exemptionStatus,
-        discountPercent: numeric(getVal('discountPercent')),
-        admissionDate: getVal('admissionDate') || `${new Date().getFullYear()}-04-01`,
-        paperFund: numeric(getVal('paperFund')),
-        other: numeric(getVal('other')),
-        photoLink: '',
+      const sheetFallbackClass = inferClassNameFromSheetTitle(sheetName)
+      let currentSectionClass = ''
+
+      for (let idx = 0; idx < rows.length; idx++) {
+        const row = rows[idx]
+        const merged = row.__mergedFallback || {}
+        const getVal = (field, allowVerticalMerge = false) => {
+          const col = mapping[field]
+          if (!col) return ''
+          const direct = String(row[col] ?? '').trim()
+          if (direct) return direct
+          return allowVerticalMerge ? String(merged[col] ?? '').trim() : ''
+        }
+
+        const name = getVal('name')
+        const rawRegNo = getVal('regNo')
+        const nonEmptyCells = Object.values(row).map((v) => String(v ?? '').trim()).filter(Boolean)
+        const bannerText = nonEmptyCells.length <= 2 ? nonEmptyCells[0] || '' : ''
+        const fatherCandidate = getVal('fatherName', true)
+
+        // Skip repeated header rows inside large registers
+        if (
+          (name && mapping.name && cleanHeaderKey(name) === cleanHeaderKey(mapping.name))
+          || (rawRegNo && mapping.regNo && cleanHeaderKey(rawRegNo) === cleanHeaderKey(mapping.regNo))
+        ) {
+          continue
+        }
+
+        // Detect inline class section heading rows (e.g. "Class One", "Nursery")
+        if (
+          bannerText
+          && !fatherCandidate
+          && !rawRegNo
+          && numeric(getVal('monthlyFee')) === 0
+          && numeric(getVal('totalPayable')) === 0
+          && CLASS_TAB_NAME_REGEX.test(bannerText)
+        ) {
+          currentSectionClass = bannerText.replace(/^class\s*[-:]?\s*/i, '').trim()
+          continue
+        }
+
+        if (!name && !rawRegNo) continue
+        // Skip summary/total rows commonly placed at bottom of school Excel sheets
+        if (/^(total|grand total|summary|sub\s*total)$/i.test(name)) continue
+
+        let regNo = rawRegNo
+        if (!regNo) {
+          regNo = `${yearPrefix}${String(autoRegSerial++).padStart(3, '0')}`
+          autoGeneratedRegNos = true
+        }
+        const rawSex = getVal('sex').toLowerCase()
+        const sex = rawSex.startsWith('f') || rawSex === 'girl' ? 'Female' : 'Male'
+        const className = getVal('className', true) || currentSectionClass || sheetFallbackClass || 'General'
+        classCounters[className] = (classCounters[className] || 0) + 1
+        const rawStatus = getVal('status')
+        const rawExemption = getVal('exemptionStatus')
+        const status = /left|passed/i.test(rawStatus) ? rawStatus : 'Active'
+        const exemptionStatus = rawExemption || (/no fee|orphan|staff child/i.test(rawStatus) ? rawStatus : '')
+        const fatherName = fatherCandidate
+        const familyId = getVal('familyId', true)
+
+        const studentObj = {
+          id: regNo,
+          regNo,
+          name: name || `Student ${regNo}`,
+          sex,
+          fatherName,
+          familyId,
+          className,
+          rollNo: getVal('rollNo') || String(classCounters[className]),
+          status,
+          exemptionStatus,
+          discountPercent: numeric(getVal('discountPercent')),
+          admissionDate: getVal('admissionDate') || `${new Date().getFullYear()}-04-01`,
+          paperFund: numeric(getVal('paperFund')),
+          other: numeric(getVal('other')),
+          photoLink: '',
+          _sourceRow: headerRowIndex + idx + 2,
+          _sourceSheet: sheetName,
+        }
+        output.students.push(studentObj)
+        rawMappedRows.push({
+          student: studentObj,
+          monthlyFee: numeric(getVal('monthlyFee')),
+          totalPayable: numeric(getVal('totalPayable')),
+          arrears: numeric(getVal('arrears')),
+          received: numeric(getVal('received')),
+          paymentDate: getVal('paymentDate'),
+        })
       }
-      output.students.push(studentObj)
-      rawMappedRows.push({
-        student: studentObj,
-        monthlyFee: numeric(getVal('monthlyFee')),
-        totalPayable: numeric(getVal('totalPayable')),
-        arrears: numeric(getVal('arrears')),
-        received: numeric(getVal('received')),
-        paymentDate: getVal('paymentDate'),
-      })
     }
 
     // Extract class fee rates if monthlyFee column exists
@@ -462,8 +574,12 @@ export function parseWorkbook(buffer, options = {}) {
       regIds.add(student.regNo)
     })
     output.students.forEach((student, index) => {
-      if (!student.name || !student.regNo) output.errors.push({ row: headerRowIndex + index + 2, message: 'Student name and Reg. No. are required.' })
-      if (!student.familyId) output.errors.push({ row: headerRowIndex + index + 2, message: 'Family ID is missing.' })
+      const rowNum = student._sourceRow || (primaryMeta.headerRowIndex + index + 2)
+      const rowLabel = isCombinedAll && student._sourceSheet ? `${student._sourceSheet} #${rowNum}` : rowNum
+      if (!student.name || !student.regNo) output.errors.push({ row: rowLabel, message: 'Student name and Reg. No. are required.' })
+      if (!student.familyId) output.errors.push({ row: rowLabel, message: 'Family ID is missing.' })
+      delete student._sourceRow
+      delete student._sourceSheet
     })
     for (const regNo of duplicateIds) output.errors.push({ row: 'multiple', message: `Reg. No. ${regNo} appears more than once.` })
 
@@ -512,9 +628,10 @@ export function parseWorkbook(buffer, options = {}) {
 
     output.meta = {
       sheetName: chosenSheetName,
-      headerRowIndex,
-      headers,
-      mapping,
+      includedSheets: sheetsToParse,
+      headerRowIndex: primaryMeta.headerRowIndex,
+      headers: primaryMeta.headers,
+      mapping: primaryMeta.mapping,
       autoGeneratedRegNos,
       sheetNames: inspection.sheetNames,
       isStandardTemplate: inspection.isStandardTemplate,

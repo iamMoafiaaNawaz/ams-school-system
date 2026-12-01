@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import * as XLSX from 'xlsx'
 import { FeeRegister, ImportPage, PrintPreview, ResultsPage } from './App.jsx'
+import { inspectWorkbook, parseWorkbook } from './data/adapter.js'
 import {
   DEFAULT_SETTINGS,
   canPrintVoucher,
@@ -217,6 +219,66 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       const busyBtn = screen.getByRole('button', { name: /Importing to server/i })
       expect(busyBtn.disabled).toBe(true)
     })
+
+    it('combines multi-sheet class tabs automatically and never confuses Father Name with Student Name', () => {
+      const wb = XLSX.utils.book_new()
+      const nurSheet = XLSX.utils.aoa_to_sheet([
+        ['Sr#', "Father's Name", "Student's Name", 'Adm #', 'Monthly Fee'],
+        ['1', 'Imran Khan', 'Zainab Imran', '401', '1200'],
+        ['2', 'Tariq Ali', 'Bilal Tariq', '402', '1200'],
+      ])
+      const prepSheet = XLSX.utils.aoa_to_sheet([
+        ['Sr#', "Father's Name", "Student's Name", 'Adm #', 'Monthly Fee'],
+        ['1', 'Saeed Ahmed', 'Hina Saeed', '403', '1400'],
+        ['2', 'Kashif Raza', 'Saad Kashif', '404', '1400'],
+      ])
+      XLSX.utils.book_append_sheet(wb, nurSheet, 'Nursery')
+      XLSX.utils.book_append_sheet(wb, prepSheet, 'Prep')
+      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+
+      const inspection = inspectWorkbook(buffer)
+      expect(inspection.shouldDefaultCombine).toBe(true)
+      expect(inspection.candidateStudentSheets).toEqual(['Nursery', 'Prep'])
+
+      const parsed = parseWorkbook(buffer)
+      expect(parsed.meta.sheetName).toBe('__ALL__')
+      expect(parsed.students).toHaveLength(4)
+      expect(parsed.students[0]).toMatchObject({
+        name: 'Zainab Imran',
+        fatherName: 'Imran Khan',
+        regNo: '401',
+        className: 'Nursery',
+      })
+      expect(parsed.students[2]).toMatchObject({
+        name: 'Hina Saeed',
+        fatherName: 'Saeed Ahmed',
+        regNo: '403',
+        className: 'Prep',
+      })
+    })
+
+    it('detects inline class headings, skips repeated header rows, and propagates vertically merged Father Name', () => {
+      const wb = XLSX.utils.book_new()
+      const ws = XLSX.utils.aoa_to_sheet([
+        ['Sr#', 'Student Name', 'Father Name', 'Reg No', 'Monthly Fee'],
+        ['Class One'],
+        ['1', 'Ayesha Noor', 'Noor Muhammad', '501', '1500'],
+        ['2', 'Ali Noor', '', '502', '1500'],
+        ['Class Two'],
+        ['Sr#', 'Student Name', 'Father Name', 'Reg No', 'Monthly Fee'],
+        ['1', 'Hamza Iqbal', 'Iqbal Hussain', '503', '1600'],
+      ])
+      ws['!merges'] = [{ s: { r: 2, c: 2 }, e: { r: 3, c: 2 } }]
+      XLSX.utils.book_append_sheet(wb, ws, 'All Students')
+      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+
+      const parsed = parseWorkbook(buffer)
+      expect(parsed.students).toHaveLength(3)
+      expect(parsed.students[0]).toMatchObject({ name: 'Ayesha Noor', fatherName: 'Noor Muhammad', className: 'One' })
+      expect(parsed.students[1]).toMatchObject({ name: 'Ali Noor', fatherName: 'Noor Muhammad', className: 'One' })
+      expect(parsed.students[2]).toMatchObject({ name: 'Hamza Iqbal', fatherName: 'Iqbal Hussain', className: 'Two' })
+    })
   })
 })
+
 

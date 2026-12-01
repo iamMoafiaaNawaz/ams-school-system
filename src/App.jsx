@@ -705,10 +705,10 @@ function AppContent() {
     setImportFeedback('')
     try {
       const targetSheet = sheetName || importSheet || importInspection?.suggestedStudentSheet || ''
-      const nextMapping = mapping || importInspection?.suggestedMappingBySheet?.[targetSheet] || {}
-      const parsed = parseWorkbook(importBuffer, { sheetName: targetSheet, mapping: nextMapping })
+      const nextMapping = mapping || (targetSheet === '__ALL__' ? undefined : (importInspection?.suggestedMappingBySheet?.[targetSheet] || {}))
+      const parsed = parseWorkbook(importBuffer, { sheetName: targetSheet, ...(nextMapping ? { mapping: nextMapping } : {}) })
       setImportSheet(targetSheet)
-      setImportMapping(parsed.meta?.mapping || nextMapping)
+      setImportMapping(parsed.meta?.mapping || nextMapping || {})
       setImportRows(parsed)
       setImportErrors(parsed.errors)
     } catch (error) {
@@ -10120,6 +10120,11 @@ export function ImportPage({
                     value={activeSheet}
                     onChange={(e) => onReparse?.({ sheetName: e.target.value })}
                   >
+                    {inspection.candidateStudentSheets?.length > 1 && (
+                      <option value="__ALL__">
+                        All Class Sheets Combined ({inspection.candidateStudentSheets.length} sheets, {inspection.combinedRowCount || 0} rows)
+                      </option>
+                    )}
                     {sheetNames.map((name) => (
                       <option key={name} value={name}>
                         {name} ({inspection.sheetsMeta?.[name]?.rowCount || 0} rows)
@@ -10133,6 +10138,27 @@ export function ImportPage({
                   </span>
                 )}
               </div>
+
+              {activeSheet === '__ALL__' && imported.meta?.includedSheets?.length > 1 && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-900">
+                  Combined {imported.meta.includedSheets.length} sheets: {imported.meta.includedSheets.map((s) => `${s} (${inspection.sheetsMeta?.[s]?.rowCount || 0})`).join(', ')}
+                </div>
+              )}
+
+              {activeSheet !== '__ALL__' && inspection.candidateStudentSheets?.length > 1 && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    This Excel file has {inspection.candidateStudentSheets.length} student sheets ({inspection.combinedRowCount} total rows). You are currently viewing only <strong>{activeSheet}</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => onReparse?.({ sheetName: '__ALL__' })}
+                  >
+                    Combine all {inspection.candidateStudentSheets.length} sheets
+                  </button>
+                </div>
+              )}
 
               {headers.length > 0 && (
                 <details open={!imported.meta?.isStandardTemplate || errors.length > 0}>
