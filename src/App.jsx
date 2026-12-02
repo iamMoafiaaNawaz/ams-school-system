@@ -8,7 +8,18 @@ import {
   Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
-import { assignMissingFamilyIds, dataAdapter, inspectWorkbook, parseResultWorkbook, parseWorkbook, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './data/adapter.js'
+import {
+  assignMissingFamilyIds,
+  dataAdapter,
+  detectFamilyConflicts,
+  inspectWorkbook,
+  parseFullWorkbook,
+  parseResultWorkbook,
+  parseWorkbook,
+  removeExistingDuplicatesFromImport,
+  removeWorkbookDuplicates,
+  resolveFamilyIdConflicts,
+} from './data/adapter.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -169,6 +180,7 @@ function AppContent() {
   const [importingData, setImportingData] = useState(false)
   const [importFeedback, setImportFeedback] = useState('')
   const [importDuplicateMode, setImportDuplicateMode] = useState('overwrite')
+  const [importSheetConfig, setImportSheetConfig] = useState({})
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
@@ -633,25 +645,64 @@ function AppContent() {
       const buffer = await file.arrayBuffer()
       const inspection = inspectWorkbook(buffer)
       if (importType === 'result') {
-        const parsed = parseResultWorkbook(buffer, { sheetName: inspection.sheetNames[0], term: importTerm })
+        const targetSheet = inspection.suggestedResultSheet || inspection.sheetNames[0]
+        const parsed = parseResultWorkbook(buffer, { sheetName: targetSheet, term: importTerm })
         setImportResultBuffer(buffer)
         setImportResultInspection(inspection)
-        setImportResultSheet(parsed.meta?.sheetName || inspection.sheetNames[0] || '')
+        setImportResultSheet(parsed.meta?.sheetName || targetSheet || '')
         setImportResultRows(parsed)
-      } else {
-        const parsed = parseWorkbook(buffer)
+      } else if (inspection.hasMultiSheetData) {
+        const parsed = parseFullWorkbook(buffer, {
+          existingStudents: state?.students || [],
+          existingFamilies: state?.families || [],
+          defaultTerm: importTerm,
+          sessionLabel: state?.settings?.sessionLabel,
+        })
         setImportBuffer(buffer)
         setImportInspection(inspection)
+        setImportSheetConfig(parsed.meta?.sheetConfig || {})
+        const chosenSheet = parsed.meta?.studentSheets?.[0] || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
+        setImportSheet(chosenSheet)
+        setImportMapping(inspection.suggestedMappingBySheet?.[chosenSheet] || {})
+        setImportRows(parsed)
+        setImportErrors(parsed.errors || [])
+        setImportDuplicateMode('overwrite')
+      } else {
+        const parsed = parseWorkbook(buffer)
+        const { conflicts } = detectFamilyConflicts(parsed.students, state?.students || [], state?.families || [])
+        setImportBuffer(buffer)
+        setImportInspection(inspection)
+        setImportSheetConfig({})
         const chosenSheet = parsed.meta?.sheetName || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
         setImportSheet(chosenSheet)
         setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
-        setImportRows(parsed)
-        setImportErrors(parsed.errors)
+        setImportRows({ ...parsed, familyConflicts: conflicts })
+        setImportErrors(parsed.errors || [])
         setImportDuplicateMode('overwrite')
       }
     } catch (error) {
       setImportFeedback(`Could not read this workbook: ${error.message}`)
       flash(`Could not read this workbook: ${error.message}`, 'error')
+    }
+  }
+
+  const reparseFullImport = (nextConfig) => {
+    if (!importBuffer) return
+    setImportFeedback('')
+    try {
+      const parsed = parseFullWorkbook(importBuffer, {
+        sheetConfig: nextConfig,
+        existingStudents: state?.students || [],
+        existingFamilies: state?.families || [],
+        defaultTerm: importTerm,
+        sessionLabel: state?.settings?.sessionLabel,
+      })
+      setImportSheetConfig(parsed.meta?.sheetConfig || nextConfig)
+      setImportRows(parsed)
+      setImportErrors(parsed.errors || [])
+    } catch (error) {
+      setImportFeedback(`Could not re-parse multi-sheet workbook: ${error.message}`)
+      flash(`Could not re-parse multi-sheet workbook: ${error.message}`, 'error')
     }
   }
 
@@ -711,10 +762,12 @@ function AppContent() {
       const targetSheet = sheetName || importSheet || importInspection?.suggestedStudentSheet || ''
       const nextMapping = mapping || (targetSheet === '__ALL__' ? undefined : (importInspection?.suggestedMappingBySheet?.[targetSheet] || {}))
       const parsed = parseWorkbook(importBuffer, { sheetName: targetSheet, ...(nextMapping ? { mapping: nextMapping } : {}) })
+      const { conflicts } = detectFamilyConflicts(parsed.students, state?.students || [], state?.families || [])
       setImportSheet(targetSheet)
+      setImportSheetConfig({})
       setImportMapping(parsed.meta?.mapping || nextMapping || {})
-      setImportRows(parsed)
-      setImportErrors(parsed.errors)
+      setImportRows({ ...parsed, familyConflicts: conflicts })
+      setImportErrors(parsed.errors || [])
     } catch (error) {
       setImportFeedback(`Could not re-parse sheet: ${error.message}`)
       flash(`Could not re-parse sheet: ${error.message}`, 'error')
@@ -724,18 +777,33 @@ function AppContent() {
   const fixMissingFamilies = () => {
     if (!importRows) return
     setImportFeedback('')
-    const corrected = assignMissingFamilyIds(importRows)
+    const corrected = assignMissingFamilyIds(importRows, state?.students || [], state?.families || [])
     setImportRows(corrected)
-    setImportErrors(corrected.errors)
-    flash('Missing family IDs were assigned automatically. Review the updated preview before importing.')
+    setImportErrors(corrected.errors || [])
+    flash('Missing family IDs were assigned automatically (avoiding collisions with existing families).')
+  }
+
+  const fixFamilyConflicts = () => {
+    if (!importRows) return
+    setImportFeedback('')
+    const resolved = resolveFamilyIdConflicts(importRows, state?.students || [], state?.families || [])
+    setImportRows(resolved)
+    setImportErrors(resolved.errors || [])
+    const fixed = resolved.meta?.resolvedFamilyConflicts || 0
+    flash(
+      fixed > 0
+        ? `Resolved ${fixed} Family ID conflict${fixed === 1 ? '' : 's'} automatically so existing fathers' names stay protected.`
+        : 'All Family IDs match their father names cleanly.'
+    )
   }
 
   const removeDuplicateRowsInImport = () => {
     if (!importRows) return
     setImportFeedback('')
     const cleaned = removeWorkbookDuplicates(importRows)
-    setImportRows(cleaned)
-    setImportErrors(cleaned.errors)
+    const { conflicts } = detectFamilyConflicts(cleaned.students, state?.students || [], state?.families || [])
+    setImportRows({ ...cleaned, familyConflicts: conflicts })
+    setImportErrors(cleaned.errors || [])
     const removed = cleaned.meta?.removedWorkbookDuplicates || 0
     flash(
       removed > 0
@@ -748,8 +816,9 @@ function AppContent() {
     if (!importRows) return
     setImportFeedback('')
     const cleaned = removeExistingDuplicatesFromImport(importRows, state?.students || [])
-    setImportRows(cleaned)
-    setImportErrors(cleaned.errors)
+    const { conflicts } = detectFamilyConflicts(cleaned.students, state?.students || [], state?.families || [])
+    setImportRows({ ...cleaned, familyConflicts: conflicts })
+    setImportErrors(cleaned.errors || [])
     const removed = cleaned.meta?.removedExistingDuplicates || 0
     flash(
       removed > 0
@@ -759,11 +828,15 @@ function AppContent() {
   }
 
   const importWorkbook = async () => {
-    if (!importRows || importErrors.length || importingData) return
+    const hasStudents = (importRows?.students?.length || 0) > 0
+    const hasExtras = (importRows?.bills?.length || 0) > 0 || (importRows?.marks?.length || 0) > 0
+    if (!importRows || importErrors.length || importingData || (!hasStudents && !hasExtras)) return
     setImportingData(true)
     setImportFeedback('')
     try {
       const totalStudents = importRows.students.length
+      const totalBills = importRows.bills?.length || 0
+      const totalMarks = importRows.marks?.length || 0
       const sanitizedImport = {
         ...importRows,
         duplicateMode: importDuplicateMode,
@@ -779,15 +852,19 @@ function AppContent() {
       setImportBuffer(null)
       setImportInspection(null)
       setImportSheet('')
+      setImportSheetConfig({})
       setImportMapping({})
       setImportRows(null)
       setImportErrors([])
       setImportDuplicateMode('overwrite')
-      setPage('Students')
+      setPage(hasStudents ? 'Students' : (totalMarks > 0 && totalBills === 0 ? 'Results' : 'Fee Register'))
+      const extrasSuffix = (totalBills > 0 || totalMarks > 0)
+        ? ` (${totalBills} fee bills, ${totalMarks} exam marks)`
+        : ''
       if (res && typeof res.imported === 'number' && (res.updated || res.skipped)) {
-        flash(`Import complete: ${res.imported} added, ${res.updated || 0} updated, ${res.skipped || 0} skipped.`)
+        flash(`Import complete: ${res.imported} added, ${res.updated || 0} updated, ${res.skipped || 0} skipped${extrasSuffix}.`)
       } else {
-        flash(`${totalStudents} student records imported successfully.`)
+        flash(`${totalStudents} student records imported successfully${extrasSuffix}.`)
       }
     } catch (error) {
       const msg = error?.message || 'Could not import records to server.'
@@ -1016,7 +1093,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} onReparse={reparseImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -9889,9 +9966,9 @@ export function ImportPage({
   state = null, classes = [],
   importType, setImportType,
   importTerm, setImportTerm,
-  imported, errors, inspection = null, selectedSheet = '', mapping = {}, onReparse,
+  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, onReparse, onReparseFull,
   resultImported, resultInspection, selectedResultSheet, onReparseResult,
-  onFile, onImport, onImportResults, onClearResults, onFixFamilies,
+  onFile, onImport, onImportResults, onClearResults, onFixFamilies, onFixConflicts,
   duplicateMode = 'overwrite', setDuplicateMode,
   onRemoveWorkbookDuplicates, onRemoveExistingDuplicates,
   importing = false, importError = ''
@@ -9949,6 +10026,22 @@ export function ImportPage({
   const effectiveImportCount = existingMatches.length > 0 && duplicateMode === 'skip'
     ? newRecords.length
     : (imported?.students?.length || 0)
+
+  const activeSheetConfig = Object.keys(sheetConfig || {}).length
+    ? sheetConfig
+    : (imported?.meta?.sheetConfig || {})
+  const isMultiSheet = Boolean(imported?.meta?.isMultiSheetImport || Object.keys(activeSheetConfig).length > 1)
+  const familyConflicts = imported?.familyConflicts || []
+  const conflictFamilyIdSet = useMemo(
+    () => new Set(familyConflicts.map((c) => c.familyId)),
+    [familyConflicts],
+  )
+  const multiSheetBillsCount = imported?.bills?.length || 0
+  const multiSheetPaymentsCount = imported?.payments?.length || 0
+  const multiSheetMarksCount = imported?.marks?.length || 0
+  const multiSheetMonths = imported?.meta?.monthsDetected || []
+  const multiSheetTerms = imported?.meta?.termsDetected || []
+  const hasAnyImportableData = effectiveImportCount > 0 || ((imported?.students?.length || 0) === 0 && (multiSheetBillsCount > 0 || multiSheetMarksCount > 0))
 
   return (
     <section className="panel import-panel space-y-5">
@@ -10163,7 +10256,14 @@ export function ImportPage({
       {!isResultMode && imported && (
         <div className="import-preview space-y-4">
           <div className="preview-toolbar">
-            <strong>Preview: {imported.students.length} students found</strong>
+            <div className="flex flex-wrap items-center gap-2">
+              <strong>Preview: {imported.students.length} students found</strong>
+              {isMultiSheet && (multiSheetBillsCount > 0 || multiSheetMarksCount > 0) && (
+                <span className="text-xs font-bold text-blue-800">
+                  ({multiSheetBillsCount} monthly bills · {multiSheetMarksCount} exam marks)
+                </span>
+              )}
+            </div>
             <span className={errors.length ? 'error-indicator' : 'success-indicator'}>
               {errors.length ? `${errors.length} item${errors.length === 1 ? '' : 's'} need attention` : 'Ready to import'}
             </span>
@@ -10172,6 +10272,153 @@ export function ImportPage({
           {imported.meta?.autoGeneratedRegNos && (
             <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs font-medium text-blue-900">
               No Registration Number column was found in this sheet, so temporary Reg. Nos. were automatically generated. You can also map an existing column below.
+            </div>
+          )}
+
+          {isMultiSheet && Object.keys(activeSheetConfig).length > 0 && (
+            <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-extrabold text-blue-950">
+                    Multi-Sheet Workbook Detected ({Object.keys(activeSheetConfig).length} tabs in one Excel file)
+                  </h4>
+                  <p className="text-[11px] font-medium text-blue-900 mt-0.5">
+                    Review or adjust what each tab inside your workbook contains. Students, monthly fee history, arrears, fee structure, and class results will all be imported together.
+                  </p>
+                </div>
+                <span className="text-[11px] font-bold bg-white border border-blue-200 text-blue-900 px-2.5 py-1 rounded-full">
+                  {multiSheetMonths.length ? `${multiSheetMonths.length} month${multiSheetMonths.length === 1 ? '' : 's'} · ` : ''}
+                  {multiSheetTerms.length ? `${multiSheetTerms.join(', ')}` : 'All sheets unified'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Students</span>
+                  <strong className="text-sm text-slate-900">{imported.students.length}</strong>
+                </div>
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Monthly Fee / Arrears</span>
+                  <strong className="text-sm text-slate-900">{multiSheetBillsCount} bills</strong>
+                </div>
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Recorded Payments</span>
+                  <strong className="text-sm text-slate-900">{multiSheetPaymentsCount}</strong>
+                </div>
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Exam Marks</span>
+                  <strong className="text-sm text-slate-900">{multiSheetMarksCount} marks</strong>
+                </div>
+              </div>
+
+              <div className="table-wrap bg-white rounded-xl border border-blue-100">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Sheet Name</th>
+                      <th>Rows</th>
+                      <th>Sheet Role</th>
+                      <th>Month / Exam Term</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(activeSheetConfig).map(([sName, cfg]) => (
+                      <tr key={sName}>
+                        <td>
+                          <strong>{sName}</strong>
+                          {cfg.reason && <div className="text-[10px] text-slate-500">{cfg.reason}</div>}
+                        </td>
+                        <td>{cfg.rowCount || 0}</td>
+                        <td>
+                          <select
+                            aria-label={`Role for ${sName}`}
+                            className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+                            value={cfg.role || 'ignore'}
+                            onChange={(e) => {
+                              const nextRole = e.target.value
+                              onReparseFull?.({
+                                ...activeSheetConfig,
+                                [sName]: { ...cfg, role: nextRole },
+                              })
+                            }}
+                          >
+                            <option value="students">Student Register / Entry</option>
+                            <option value="fee_history">Monthly Fee / Arrears History</option>
+                            <option value="results">Exam Results / Gazette</option>
+                            <option value="fee_structure">Fee Structure Rates</option>
+                            <option value="ignore">Ignore / Skip</option>
+                          </select>
+                        </td>
+                        <td>
+                          {cfg.role === 'fee_history' ? (
+                            <input
+                              type="text"
+                              aria-label={`Month for ${sName}`}
+                              placeholder="e.g. October 2026"
+                              className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 w-36"
+                              value={cfg.month || ''}
+                              onChange={(e) => {
+                                onReparseFull?.({
+                                  ...activeSheetConfig,
+                                  [sName]: { ...cfg, month: e.target.value },
+                                })
+                              }}
+                            />
+                          ) : cfg.role === 'results' ? (
+                            <select
+                              aria-label={`Term for ${sName}`}
+                              className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
+                              value={cfg.term || importTerm}
+                              onChange={(e) => {
+                                onReparseFull?.({
+                                  ...activeSheetConfig,
+                                  [sName]: { ...cfg, term: e.target.value },
+                                })
+                              }}
+                            >
+                              <option value="First Term">First Term</option>
+                              <option value="Mid Term">Mid Term</option>
+                              <option value="Final Term">Final Term</option>
+                            </select>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {familyConflicts.length > 0 && (
+            <div role="alert" className="p-4 bg-rose-50 border border-rose-300 rounded-2xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-extrabold text-rose-950">
+                    Father Name / Family ID Protection: {familyConflicts.length} Family ID conflict{familyConflicts.length === 1 ? '' : 's'} detected
+                  </h4>
+                  <p className="text-[11px] font-medium text-rose-900 mt-0.5">
+                    These Family IDs are shared with a different Father Name in the register or file. Fix them before importing so another family’s Father Name is never overwritten.
+                  </p>
+                </div>
+                {onFixConflicts && (
+                  <button type="button" className="secondary-button" onClick={onFixConflicts}>
+                    Fix Family ID conflicts automatically
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1 text-[11px] text-rose-950">
+                {familyConflicts.slice(0, 6).map((c) => (
+                  <div key={c.familyId}>
+                    <strong>{c.familyId}:</strong> {c.fathers.join(' vs ')}
+                  </div>
+                ))}
+                {familyConflicts.length > 6 && (
+                  <div><strong>+{familyConflicts.length - 6} more Family ID conflicts</strong></div>
+                )}
+              </div>
             </div>
           )}
 
@@ -10370,11 +10617,18 @@ export function ImportPage({
                   const regKey = String(student.regNo || student.id || '').trim()
                   const isFileDup = (workbookRegCounts.get(regKey) || 0) > 1
                   const isExistingDup = existingIdSet.has(regKey)
+                  const hasFamConflict = conflictFamilyIdSet.has(String(student.familyId || '').trim())
                   return (
                     <tr key={`${student.id}-${idx}`}>
                       <td>{student.name}</td>
                       <td>{student.fatherName || '—'}</td>
-                      <td>{student.familyId || <span className="amount-red">Missing</span>}</td>
+                      <td>
+                        {student.familyId ? (
+                          <span className={hasFamConflict ? 'text-rose-700 font-bold' : ''}>
+                            {student.familyId}{hasFamConflict ? ' (Conflict)' : ''}
+                          </span>
+                        ) : <span className="amount-red">Missing</span>}
+                      </td>
                       <td>{student.className}</td>
                       <td>{student.regNo}</td>
                       <td>{student.status}</td>
@@ -10431,7 +10685,7 @@ export function ImportPage({
           <button
             type="button"
             className="primary-button import-submit"
-            disabled={importing || errors.length > 0 || !imported.students.length || effectiveImportCount === 0}
+            disabled={importing || errors.length > 0 || !hasAnyImportableData}
             onClick={onImport}
           >
             {importing ? (
@@ -10440,7 +10694,12 @@ export function ImportPage({
               </>
             ) : (
               <>
-                <CheckCircle2 size={17} />{existingMatches.length > 0 && duplicateMode === 'skip' ? `Import ${effectiveImportCount} new students` : `Import ${imported.students.length} students`}
+                <CheckCircle2 size={17} />
+                {imported.students.length > 0
+                  ? (existingMatches.length > 0 && duplicateMode === 'skip'
+                      ? `Import ${effectiveImportCount} new students`
+                      : `Import ${imported.students.length} students`)
+                  : `Import ${multiSheetBillsCount} monthly bills & ${multiSheetMarksCount} marks`}
               </>
             )}
           </button>

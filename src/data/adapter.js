@@ -220,12 +220,124 @@ const HEADER_FIELD_ALIASES = {
 const cleanHeaderKey = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
 const CLASS_TAB_NAME_REGEX = /^(?:class\s*[-:]?\s*|grade\s*[-:]?\s*|std\s*[-:]?\s*)?(?:play\s*group|pg[jsl]?|p\.?g\.?|nursery|nur|prep|montessori|kg|k\.?g\.?(?:\s*[12i]+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleventh|twelfth|1st|2nd|3rd|[4-9]th|10th|[1-9]|10)(?:\s*[a-d])?$/i
-const NON_STUDENT_SHEET_REGEX = /^(?:result|gazette|marks|fee structure|settings|summary|instructions|readme|overview)$/i
+const NON_STUDENT_SHEET_REGEX = /^(?:result|gazette|marks|fee structure|settings|summary|instructions|readme|read me|overview)$/i
+
+const MONTH_PATTERNS = [
+  ['January', /\b(?:january|jan)\b/i],
+  ['February', /\b(?:february|feb)\b/i],
+  ['March', /\b(?:march|mar)\b/i],
+  ['April', /\b(?:april|apr)\b/i],
+  ['May', /\b(?:may)\b/i],
+  ['June', /\b(?:june|jun)\b/i],
+  ['July', /\b(?:july|jul)\b/i],
+  ['August', /\b(?:august|aug)\b/i],
+  ['September', /\b(?:september|sept|sep)\b/i],
+  ['October', /\b(?:october|oct)\b/i],
+  ['November', /\b(?:november|nov)\b/i],
+  ['December', /\b(?:december|dec)\b/i],
+]
+
+export function detectMonthFromText(text = '', fallbackYear = new Date().getFullYear()) {
+  const str = String(text || '').trim()
+  if (!str) return ''
+  for (const [monthName, regex] of MONTH_PATTERNS) {
+    if (regex.test(str)) {
+      const yearMatch = str.match(/\b(20\d{2})\b/) || str.match(/\b(\d{2})\b/)
+      let year = fallbackYear
+      if (yearMatch) {
+        const rawYear = Number(yearMatch[1])
+        year = yearMatch[1].length === 4 ? rawYear : 2000 + rawYear
+      }
+      return `${monthName} ${year}`
+    }
+  }
+  return ''
+}
+
+export function detectTermFromText(text = '') {
+  const str = String(text || '').trim()
+  if (!str) return ''
+  if (/(?:first|1st)\s*term|\bterm\s*1\b/i.test(str)) return 'First Term'
+  if (/(?:mid|second|2nd|half\s*yearly)\s*term|\bmid\s*term\b|\bterm\s*2\b/i.test(str)) return 'Mid Term'
+  if (/(?:final|annual|third|3rd)\s*term|\bfinal\b|\bannual\b/i.test(str)) return 'Final Term'
+  return ''
+}
+
+const normFatherName = (value) => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
+const isRealFatherName = (value) => {
+  const norm = normFatherName(value)
+  return Boolean(norm && norm !== '—' && norm !== '-' && norm !== 'n/a' && norm !== 'na' && norm !== 'unknown' && norm !== 'nil')
+}
 
 function inferClassNameFromSheetTitle(sheetName = '') {
   const trimmed = String(sheetName || '').trim()
-  if (!trimmed || !CLASS_TAB_NAME_REGEX.test(trimmed)) return ''
-  return trimmed.replace(/^class\s*[-:]?\s*/i, '').trim()
+  if (!trimmed) return ''
+  if (CLASS_TAB_NAME_REGEX.test(trimmed)) {
+    return trimmed.replace(/^class\s*[-:]?\s*/i, '').trim()
+  }
+  const stripped = trimmed
+    .replace(/\b(?:result|results|gazz?ett?e?|guzz?ett?e?|marks?|exam|exams|asses+ment|fee\s*hist(?:ory|ry)|arrears?|arrers?|fee\s*entry|entry|sheet|list|register)\b/gi, '')
+    .replace(/[-_()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (stripped && CLASS_TAB_NAME_REGEX.test(stripped)) {
+    return stripped.replace(/^class\s*[-:]?\s*/i, '').trim()
+  }
+  return ''
+}
+
+function classifyWorkbookSheet(name = '', headers = [], rows = [], mapping = {}, hasPrimaryStudentSheet = false) {
+  const trimmed = String(name || '').trim()
+  const lowerHeaders = headers.map((h) => cleanHeaderKey(h))
+  const detectedMonth = detectMonthFromText(trimmed)
+  const detectedTerm = detectTermFromText(trimmed)
+
+  if (!rows.length || /^(?:read\s*me|instruction|instructions|overview|guide|notes|settings|summary)$/i.test(trimmed)) {
+    return { role: 'ignore', detectedMonth: '', detectedTerm: '', reason: !rows.length ? 'Empty sheet' : 'Info / summary sheet' }
+  }
+
+  if (/fee\s*structure|fee\s*rates?|tuition\s*rates?|fee\s*chart|tariff/i.test(trimmed)) {
+    return { role: 'fee_structure', detectedMonth: '', detectedTerm: '', reason: 'Fee structure rates sheet' }
+  }
+  const hasClassHeader = lowerHeaders.some((h) => h === 'class' || h === 'classname')
+  const hasBaseFeeHeader = lowerHeaders.some((h) => /basetuition|tuitionfee|paperfundrate|examfeerate/.test(h))
+  if (hasClassHeader && hasBaseFeeHeader && !mapping.name && !mapping.regNo) {
+    return { role: 'fee_structure', detectedMonth: '', detectedTerm: '', reason: 'Class fee rate table' }
+  }
+
+  const subjectHeaderCount = lowerHeaders.filter((h) => /(english|math|urdu|islamic|islamiyat|science|social|pakstudy|computer|arabic|written|oral|obtained|percentage|grade|position)/.test(h)).length
+  const hasFeeColumns = Boolean(mapping.monthlyFee || mapping.arrears || mapping.received || mapping.totalPayable)
+  if (/result|gazz?ett?e?|guzz?ett?e?|marks|exam|report\s*card|assessment/i.test(trimmed) || (subjectHeaderCount >= 2 && !hasFeeColumns)) {
+    return { role: 'results', detectedMonth: '', detectedTerm: detectedTerm || 'First Term', reason: 'Examination marks / gazette sheet' }
+  }
+
+  // Check for Family-Grouped Register format ("* ... [F0001]" / "[26001]")
+  const sampleFirstCols = rows.slice(0, 10).map((r) => String(Object.values(r)[0] ?? '').trim())
+  const isFamilyGroupedRegister = sampleFirstCols.some((val) => /\[\d+\]\s*$/.test(val) || (/^\*/.test(val) && /\[F\d+\]/i.test(val)))
+  if (isFamilyGroupedRegister) {
+    return { role: 'fee_history', detectedMonth: detectedMonth || '', detectedTerm: '', reason: 'Monthly family fee register' }
+  }
+
+  const isFeeHistoryName = /fee\s*register|fee\s*hist(?:ory|ry)|arr?e?ars?|arrers?|collection|ledger|monthly\s*fee|dues|challan|voucher|history/i.test(trimmed)
+  const hasMonthHeader = lowerHeaders.some((h) => h === 'month' || h === 'monthyear' || h === 'feemonth')
+  const hasWideMonthHeaders = headers.filter((h) => Boolean(detectMonthFromText(h))).length >= 2
+  const isClassTab = Boolean(inferClassNameFromSheetTitle(trimmed))
+  const isPrimaryRosterName = /(?:^|\b)(?:fee\s*entry|student\s*entry|data\s*entry|entry|students?|admission|enrol?l?ment|master|roster)(?:\b|$)/i.test(trimmed)
+
+  if (
+    isFeeHistoryName
+    || hasWideMonthHeaders
+    || (hasMonthHeader && hasFeeColumns)
+    || (detectedMonth && !isClassTab && !isPrimaryRosterName && (hasFeeColumns || hasPrimaryStudentSheet))
+  ) {
+    return { role: 'fee_history', detectedMonth: detectedMonth || '', detectedTerm: '', reason: detectedMonth ? `Monthly fee / arrears (${detectedMonth})` : 'Monthly fee / arrears history' }
+  }
+
+  if (mapping.name || mapping.regNo || isClassTab || isPrimaryRosterName) {
+    return { role: 'students', detectedMonth: '', detectedTerm: '', reason: isClassTab ? `Class roster (${inferClassNameFromSheetTitle(trimmed)})` : 'Student & fee entry sheet' }
+  }
+
+  return { role: 'ignore', detectedMonth: '', detectedTerm: '', reason: 'Unrecognized layout' }
 }
 
 function detectHeaderRowIndex(matrix = []) {
@@ -339,13 +451,16 @@ export function inspectWorkbook(buffer) {
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
   const sheetNames = workbook.SheetNames || []
   const isStandardTemplate = sheetNames.some((name) => /fee entry/i.test(name))
+  const hasPrimaryStudentSheet = sheetNames.some((name) => /fee\s*entry|students?|admission|master|roster/i.test(name))
   const sheetsMeta = {}
   const suggestedMappingBySheet = {}
+  const sheetRoles = {}
 
   for (const name of sheetNames) {
     const { headerRowIndex, headers, rows } = sheetToHeaderRows(workbook.Sheets[name])
     const mapping = suggestMappingFromHeaders(headers)
-    const isNonStudentTab = NON_STUDENT_SHEET_REGEX.test(name.trim())
+    const classified = classifyWorkbookSheet(name, headers, rows, mapping, hasPrimaryStudentSheet)
+    const isNonStudentTab = NON_STUDENT_SHEET_REGEX.test(name.trim()) || classified.role !== 'students'
     const hasStudentIdentity = Boolean(mapping.name || mapping.regNo)
     const score = isNonStudentTab
       ? 0
@@ -359,8 +474,19 @@ export function inspectWorkbook(buffer) {
       score,
       isStudentCandidate: !isNonStudentTab && hasStudentIdentity && rows.length > 0,
       isClassTab: Boolean(inferClassNameFromSheetTitle(name)),
+      role: classified.role,
+      detectedMonth: classified.detectedMonth,
+      detectedTerm: classified.detectedTerm,
+      roleReason: classified.reason,
     }
     suggestedMappingBySheet[name] = mapping
+    sheetRoles[name] = {
+      role: classified.role,
+      detectedMonth: classified.detectedMonth,
+      detectedTerm: classified.detectedTerm,
+      rowCount: rows.length,
+      reason: classified.reason,
+    }
   }
 
   const feeEntrySheet = sheetNames.find((n) => /fee entry/i.test(n))
@@ -371,11 +497,18 @@ export function inspectWorkbook(buffer) {
 
   const sortedByScore = [...sheetNames].sort((a, b) => (sheetsMeta[b]?.score || 0) - (sheetsMeta[a]?.score || 0))
   const suggestedStudentSheet = feeEntrySheet || (shouldDefaultCombine ? '__ALL__' : sortedByScore[0] || '')
-  const suggestedResultSheet = sheetNames.find((n) => /result|gazette|marks/i.test(n)) || ''
+  const suggestedResultSheet = sheetNames.find((n) => sheetRoles[n]?.role === 'results') || sheetNames.find((n) => /result|gazz?ett?e?|guzz?ett?e?|marks/i.test(n)) || ''
+
+  const activeRoles = new Set(Object.values(sheetRoles).map((r) => r.role).filter((r) => r !== 'ignore'))
+  const feeHistoryCount = Object.values(sheetRoles).filter((r) => r.role === 'fee_history').length
+  const resultSheetCount = Object.values(sheetRoles).filter((r) => r.role === 'results').length
+  const hasMultiSheetData = activeRoles.size > 1 || feeHistoryCount >= 1 || resultSheetCount >= 1 || sheetNames.length >= 3
 
   return {
     sheetNames,
     sheetsMeta,
+    sheetRoles,
+    hasMultiSheetData,
     isStandardTemplate,
     candidateStudentSheets,
     combinedRowCount,
@@ -785,29 +918,859 @@ export function parseWorkbook(buffer, options = {}) {
   return output
 }
 
-export function assignMissingFamilyIds(data) {
-  let nextNumber = data.students.reduce((largest, student) => Math.max(largest, Number(String(student.familyId || '').replace(/\D/g, '')) || 0), 0)
-  const knownFamilies = new Map()
-  for (const student of data.students) {
-    const father = String(student.fatherName || '').trim().toLowerCase()
-    if (father && student.familyId && !knownFamilies.has(father)) knownFamilies.set(father, student.familyId)
+export function detectFamilyConflicts(students = [], existingStudents = [], existingFamilies = []) {
+  const incomingByRegNo = new Map()
+  for (const s of students || []) {
+    const reg = String(s.regNo || s.id || '').trim()
+    if (reg) incomingByRegNo.set(reg, s)
   }
-  const students = data.students.map((student) => {
-    if (student.familyId) return student
-    const father = String(student.fatherName || '').trim().toLowerCase()
-    if (father && knownFamilies.has(father)) {
-      return { ...student, familyId: knownFamilies.get(father) }
+
+  const fathersByFamilyId = new Map()
+  const addEntry = (familyId, fatherName, studentName, source) => {
+    const fid = String(familyId || '').trim()
+    if (!fid || !isRealFatherName(fatherName)) return
+    const norm = normFatherName(fatherName)
+    if (!fathersByFamilyId.has(fid)) fathersByFamilyId.set(fid, new Map())
+    const fMap = fathersByFamilyId.get(fid)
+    if (!fMap.has(norm)) {
+      fMap.set(norm, { fatherName: String(fatherName).trim(), students: [], sources: new Set() })
     }
-    nextNumber += 1
-    const familyId = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
-    if (father) knownFamilies.set(father, familyId)
-    return { ...student, familyId }
+    const entry = fMap.get(norm)
+    if (studentName) entry.students.push(studentName)
+    entry.sources.add(source)
+  }
+
+  // Only include existingFamilies when not shadowed purely by an incoming student updating their own single-student family
+  const existingStudentsByFamily = new Map()
+  for (const s of existingStudents || []) {
+    const fid = String(s.familyId || '').trim()
+    if (!fid) continue
+    if (!existingStudentsByFamily.has(fid)) existingStudentsByFamily.set(fid, [])
+    existingStudentsByFamily.get(fid).push(s)
+  }
+
+  for (const fam of existingFamilies || []) {
+    const fid = String(fam.Family_ID || fam.familyId || fam.id || '').trim()
+    const famMembers = existingStudentsByFamily.get(fid) || []
+    const onlyMemberBeingUpdated = famMembers.length === 1 && incomingByRegNo.has(String(famMembers[0].regNo || famMembers[0].id || '').trim())
+    if (!onlyMemberBeingUpdated) {
+      addEntry(fid, fam.Father_Name || fam.fatherName, '', 'existing')
+    }
+  }
+  for (const s of existingStudents || []) {
+    const reg = String(s.regNo || s.id || '').trim()
+    const fid = String(s.familyId || '').trim()
+    // Skip stale existing father only if the exact same student is being updated AND no other existing member uses this familyId
+    const otherMemberExists = (existingStudentsByFamily.get(fid) || []).some((m) => String(m.regNo || m.id || '').trim() !== reg)
+    if (incomingByRegNo.has(reg) && !otherMemberExists) continue
+    addEntry(fid, s.fatherName, s.name, 'existing')
+  }
+  for (const s of students || []) {
+    addEntry(s.familyId, s.fatherName, s.name, 'import')
+  }
+
+  const conflicts = []
+  const conflictFamilyIds = new Set()
+  for (const [familyId, fMap] of fathersByFamilyId.entries()) {
+    if (fMap.size > 1) {
+      conflictFamilyIds.add(familyId)
+      const entries = [...fMap.values()]
+      conflicts.push({
+        familyId,
+        fathers: entries.map((e) => e.fatherName),
+        students: entries.flatMap((e) => e.students).slice(0, 6),
+      })
+    }
+  }
+  return { conflicts, conflictFamilyIds }
+}
+
+export function resolveFamilyIdConflicts(data, existingStudents = [], existingFamilies = []) {
+  if (!data || !Array.isArray(data.students)) return data
+  let nextNumber = 0
+  const bumpMax = (fid) => {
+    nextNumber = Math.max(nextNumber, Number(String(fid || '').replace(/\D/g, '')) || 0)
+  }
+  for (const f of existingFamilies || []) bumpMax(f.Family_ID || f.familyId || f.id)
+  for (const s of existingStudents || []) bumpMax(s.familyId)
+  for (const s of data.students || []) bumpMax(s.familyId)
+
+  const incomingIds = new Set(data.students.map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean))
+  const existingMembersByFamily = new Map()
+  for (const s of existingStudents || []) {
+    const fid = String(s.familyId || '').trim()
+    if (!fid) continue
+    if (!existingMembersByFamily.has(fid)) existingMembersByFamily.set(fid, [])
+    existingMembersByFamily.get(fid).push(s)
+  }
+
+  const primaryFatherByFamily = new Map()
+  const familyIdByFather = new Map()
+  const seed = (fid, fatherName) => {
+    const id = String(fid || '').trim()
+    if (!id || !isRealFatherName(fatherName)) return
+    const norm = normFatherName(fatherName)
+    if (!primaryFatherByFamily.has(id)) primaryFatherByFamily.set(id, norm)
+    if (!familyIdByFather.has(norm) && primaryFatherByFamily.get(id) === norm) {
+      familyIdByFather.set(norm, id)
+    }
+  }
+  for (const f of existingFamilies || []) {
+    const fid = String(f.Family_ID || f.familyId || f.id || '').trim()
+    const members = existingMembersByFamily.get(fid) || []
+    const onlyUpdatingSoleMember = members.length === 1 && incomingIds.has(String(members[0].regNo || members[0].id || '').trim())
+    if (!onlyUpdatingSoleMember) {
+      seed(fid, f.Father_Name || f.fatherName)
+    }
+  }
+  for (const s of existingStudents || []) {
+    const fid = String(s.familyId || '').trim()
+    const reg = String(s.regNo || s.id || '').trim()
+    const hasOther = (existingMembersByFamily.get(fid) || []).some((m) => String(m.regNo || m.id || '').trim() !== reg)
+    if (incomingIds.has(reg) && !hasOther) continue
+    seed(fid, s.fatherName)
+  }
+
+  let fixedCount = 0
+  const reassignedFamilyByStudent = new Map()
+  const students = data.students.map((student) => {
+    const fid = String(student.familyId || '').trim()
+    const father = String(student.fatherName || '').trim()
+    if (!fid || !isRealFatherName(father)) return student
+    const norm = normFatherName(father)
+
+    if (!primaryFatherByFamily.has(fid)) {
+      primaryFatherByFamily.set(fid, norm)
+      if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+      return student
+    }
+
+    if (primaryFatherByFamily.get(fid) === norm) {
+      return student
+    }
+
+    // Conflict detected: this Family ID already belongs to a different Father Name!
+    fixedCount += 1
+    let newFid = familyIdByFather.get(norm)
+    if (!newFid) {
+      nextNumber += 1
+      newFid = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
+      primaryFatherByFamily.set(newFid, norm)
+      familyIdByFather.set(norm, newFid)
+    }
+    reassignedFamilyByStudent.set(String(student.regNo || student.id || '').trim(), newFid)
+    return { ...student, familyId: newFid }
   })
+
+  const payments = (data.payments || []).map((payment) => {
+    const sid = String(payment.studentId || payment.regNo || '').trim()
+    return reassignedFamilyByStudent.has(sid)
+      ? { ...payment, familyId: reassignedFamilyByStudent.get(sid) }
+      : payment
+  })
+
   return {
     ...data,
     students,
+    payments,
+    familyConflicts: [],
+    meta: {
+      ...(data.meta || {}),
+      resolvedFamilyConflicts: fixedCount,
+    },
+  }
+}
+
+function protectFamilyAssignments(students = [], existingStudents = [], existingFamilies = [], payments = [], familyIdFormat = 'F####') {
+  const familyMap = new Map()
+  const familyFatherNorm = new Map()
+  const familyIdByFather = new Map()
+  let maxFamilyNum = 0
+  const bumpMax = (fid) => {
+    maxFamilyNum = Math.max(maxFamilyNum, Number(String(fid || '').replace(/\D/g, '')) || 0)
+  }
+
+  for (const fam of existingFamilies || []) {
+    const fid = String(fam.Family_ID || fam.familyId || fam.id || '').trim()
+    const fName = String(fam.Father_Name || fam.fatherName || '').trim()
+    if (!fid) continue
+    bumpMax(fid)
+    familyMap.set(fid, {
+      id: fid,
+      familyId: fid,
+      fatherName: fName || '—',
+      contactNo: fam.Contact_No || fam.contactNo || '',
+      address: fam.Address || fam.address || '',
+      createdOn: fam.Created_On || fam.createdOn || new Date().toISOString(),
+    })
+    if (isRealFatherName(fName)) {
+      const norm = normFatherName(fName)
+      familyFatherNorm.set(fid, norm)
+      if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+    }
+  }
+
+  for (const s of existingStudents || []) {
+    const fid = String(s.familyId || '').trim()
+    if (!fid) continue
+    bumpMax(fid)
+    const fName = String(s.fatherName || '').trim()
+    if (!familyMap.has(fid)) {
+      familyMap.set(fid, { id: fid, familyId: fid, fatherName: fName || '—', contactNo: '', address: '', createdOn: new Date().toISOString() })
+    }
+    if (isRealFatherName(fName)) {
+      const norm = normFatherName(fName)
+      if (!familyFatherNorm.has(fid)) familyFatherNorm.set(fid, norm)
+      if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+    }
+  }
+
+  for (const s of students || []) bumpMax(s.familyId)
+
+  const reassigned = new Map()
+  const protectedStudents = (students || []).map((student) => {
+    let fid = String(student.familyId || '').trim()
+    const father = String(student.fatherName || '').trim()
+    const norm = normFatherName(father)
+
+    if (!fid) {
+      if (isRealFatherName(father) && familyIdByFather.has(norm)) {
+        fid = familyIdByFather.get(norm)
+      } else {
+        maxFamilyNum += 1
+        fid = formatFamilyId(familyIdFormat, maxFamilyNum)
+        if (isRealFatherName(father)) familyIdByFather.set(norm, fid)
+      }
+    }
+
+    const existingFam = familyMap.get(fid)
+    if (existingFam) {
+      const existingNorm = familyFatherNorm.get(fid)
+      if (existingNorm && isRealFatherName(father) && existingNorm !== norm) {
+        let safeFid = familyIdByFather.get(norm)
+        if (!safeFid) {
+          maxFamilyNum += 1
+          safeFid = formatFamilyId(familyIdFormat, maxFamilyNum)
+          familyIdByFather.set(norm, safeFid)
+          familyFatherNorm.set(safeFid, norm)
+          familyMap.set(safeFid, {
+            id: safeFid,
+            familyId: safeFid,
+            fatherName: father,
+            contactNo: '',
+            address: '',
+            createdOn: new Date().toISOString(),
+          })
+        }
+        fid = safeFid
+        reassigned.set(String(student.regNo || student.id || '').trim(), safeFid)
+      } else if (!existingNorm && isRealFatherName(father)) {
+        existingFam.fatherName = father
+        familyFatherNorm.set(fid, norm)
+        if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+      }
+    } else {
+      familyMap.set(fid, {
+        id: fid,
+        familyId: fid,
+        fatherName: father || '—',
+        contactNo: '',
+        address: '',
+        createdOn: new Date().toISOString(),
+      })
+      if (isRealFatherName(father)) {
+        familyFatherNorm.set(fid, norm)
+        if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+      }
+    }
+    return fid === student.familyId ? student : { ...student, familyId: fid }
+  })
+
+  const protectedPayments = (payments || []).map((p) => {
+    const sid = String(p.studentId || p.regNo || '').trim()
+    return reassigned.has(sid) ? { ...p, familyId: reassigned.get(sid) } : p
+  })
+
+  return {
+    students: protectedStudents,
+    families: [...familyMap.values()],
+    payments: protectedPayments,
+  }
+}
+
+export function assignMissingFamilyIds(data, existingStudents = [], existingFamilies = []) {
+  let nextNumber = 0
+  const bumpMax = (fid) => {
+    nextNumber = Math.max(nextNumber, Number(String(fid || '').replace(/\D/g, '')) || 0)
+  }
+  for (const f of existingFamilies || []) bumpMax(f.Family_ID || f.familyId || f.id)
+  for (const s of existingStudents || []) bumpMax(s.familyId)
+  for (const s of data.students || []) bumpMax(s.familyId)
+
+  const knownFamilies = new Map()
+  const registerKnown = (fatherName, fid) => {
+    if (!fid || !isRealFatherName(fatherName)) return
+    const norm = normFatherName(fatherName)
+    if (!knownFamilies.has(norm)) knownFamilies.set(norm, String(fid).trim())
+  }
+  for (const f of existingFamilies || []) registerKnown(f.Father_Name || f.fatherName, f.Family_ID || f.familyId || f.id)
+  for (const s of existingStudents || []) registerKnown(s.fatherName, s.familyId)
+  for (const s of data.students || []) registerKnown(s.fatherName, s.familyId)
+
+  const students = data.students.map((student) => {
+    if (student.familyId) return student
+    const father = String(student.fatherName || '').trim()
+    const norm = normFatherName(father)
+    if (isRealFatherName(father) && knownFamilies.has(norm)) {
+      return { ...student, familyId: knownFamilies.get(norm) }
+    }
+    nextNumber += 1
+    const familyId = formatFamilyId(data.settings?.familyIdFormat, nextNumber)
+    if (isRealFatherName(father)) knownFamilies.set(norm, familyId)
+    return { ...student, familyId }
+  })
+
+  const { conflicts } = detectFamilyConflicts(students, existingStudents, existingFamilies)
+  return {
+    ...data,
+    students,
+    familyConflicts: conflicts,
     errors: (data.errors || []).filter((error) => error.message !== 'Family ID is missing.'),
   }
+}
+
+export function parseFullWorkbook(buffer, options = {}) {
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
+  const inspection = inspectWorkbook(buffer)
+  const existingStudents = options.existingStudents || []
+  const existingFamilies = options.existingFamilies || []
+  const defaultDate = new Date()
+  const fallbackYear = defaultDate.getFullYear()
+  const defaultMonth = options.defaultMonth || new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(defaultDate)
+  const defaultTerm = options.defaultTerm || 'First Term'
+  const sessionLabel = options.sessionLabel || `${fallbackYear}-${String(fallbackYear + 1).slice(-2)}`
+
+  const output = {
+    students: [],
+    bills: [],
+    payments: [],
+    marks: [],
+    settings: structuredClone(DEFAULT_SETTINGS),
+    errors: [],
+    familyConflicts: [],
+    meta: {
+      isMultiSheetImport: true,
+      sheetConfig: {},
+      studentSheets: [],
+      feeHistorySheets: [],
+      resultSheets: [],
+      feeStructureSheets: [],
+      ignoredSheets: [],
+      monthsDetected: [],
+      termsDetected: [],
+    },
+  }
+
+  const sheetConfig = {}
+  for (const name of inspection.sheetNames) {
+    const auto = inspection.sheetRoles[name] || { role: 'ignore', detectedMonth: '', detectedTerm: '' }
+    const override = options.sheetConfig?.[name] || {}
+    sheetConfig[name] = {
+      role: override.role || auto.role || 'ignore',
+      month: override.month !== undefined ? override.month : (auto.detectedMonth || ''),
+      term: override.term !== undefined ? override.term : (auto.detectedTerm || defaultTerm),
+      rowCount: inspection.sheetsMeta[name]?.rowCount || 0,
+      reason: auto.reason || '',
+    }
+  }
+  output.meta.sheetConfig = sheetConfig
+
+  // 1. Parse Fee Structure sheets
+  const feeStructureSheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'fee_structure')
+  output.meta.feeStructureSheets = feeStructureSheets
+  for (const name of feeStructureSheets) {
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[name], { defval: '', raw: false })
+    for (const row of rows) {
+      const entries = Object.entries(row).map(([k, v]) => [cleanHeaderKey(k), v])
+      const className = String(entries.find(([k]) => k === 'class' || k === 'classname')?.[1] || '').trim()
+      if (!className) continue
+      const tuitionVal = entries.find(([k]) => /basetuition|tuition|monthlyfee|fee/.test(k) && !/paper|exam/.test(k))?.[1]
+      const paperVal = entries.find(([k]) => /paperfund/.test(k))?.[1]
+      const examVal = entries.find(([k]) => /examfee/.test(k))?.[1]
+      if (tuitionVal !== undefined && String(tuitionVal).trim() !== '') {
+        output.settings.feeRates[className] = numeric(tuitionVal)
+      }
+      if (paperVal !== undefined && String(paperVal).trim() !== '') {
+        output.settings.paperFundRates = output.settings.paperFundRates || {}
+        output.settings.paperFundRates[className] = numeric(paperVal)
+      }
+      if (examVal !== undefined && String(examVal).trim() !== '') {
+        output.settings.examFeeRates = output.settings.examFeeRates || {}
+        output.settings.examFeeRates[className] = numeric(examVal)
+      }
+    }
+  }
+
+  // 2. Parse Student sheets
+  const studentSheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'students')
+  output.meta.studentSheets = studentSheets
+  const billById = new Map()
+  const paymentById = new Map()
+  const addBill = (bill) => {
+    if (!bill || !bill.id) return
+    const key = String(bill.id)
+    const prev = billById.get(key)
+    if (!prev) {
+      billById.set(key, bill)
+      return
+    }
+    const noFee = Boolean(prev.noFee || bill.noFee)
+    const tuition = noFee ? 0 : (Number(bill.tuition || 0) || Number(prev.tuition || 0))
+    const siblingDiscount = noFee ? 0 : (Number(bill.siblingDiscount || 0) || Number(prev.siblingDiscount || 0))
+    const paperFund = noFee ? 0 : (Number(bill.paperFund || 0) || Number(prev.paperFund || 0))
+    const examFee = noFee ? 0 : (Number(bill.examFee || 0) || Number(prev.examFee || 0))
+    const other = noFee ? 0 : (Number(bill.other || 0) || Number(prev.other || 0))
+    const arrears = noFee ? 0 : (Number(bill.arrears || 0) || Number(prev.arrears || 0))
+    const computedPayable = noFee ? 0 : Math.max(0, tuition - siblingDiscount + paperFund + examFee + other + arrears)
+    const totalPayable = noFee ? 0 : (bill.tuition > 0 && bill.totalPayable > 0 ? Number(bill.totalPayable) : Math.max(computedPayable, Number(bill.totalPayable || 0), Number(prev.totalPayable || 0)))
+    const received = noFee ? 0 : Math.min(totalPayable, Math.max(0, Number(bill.received || 0) || Number(prev.received || 0)))
+    const remaining = noFee ? 0 : Math.max(0, totalPayable - received)
+    billById.set(key, {
+      ...prev,
+      ...bill,
+      tuition,
+      siblingDiscount,
+      paperFund,
+      examFee,
+      other,
+      arrears,
+      totalPayable,
+      received,
+      remaining,
+      noFee,
+      paymentStatus: noFee ? 'No Fee' : remaining === 0 && (totalPayable > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
+      paymentDate: bill.paymentDate || prev.paymentDate || '',
+    })
+  }
+  const addPayment = (payment) => {
+    if (!payment || !payment.id) return
+    paymentById.set(String(payment.id), payment)
+  }
+
+  if (studentSheets.length > 0) {
+    const hasFeeEntry = studentSheets.some((n) => /fee entry/i.test(n))
+    if (hasFeeEntry && studentSheets.length === 1) {
+      const feeSheet = workbook.Sheets[studentSheets[0]]
+      const rows = XLSX.utils.sheet_to_json(feeSheet, { defval: '', raw: false })
+      output.students = rows.filter((row) => row.Name || row['Reg. No.']).map(normalizeStudent)
+      const classCounters = {}
+      output.students.forEach((student) => {
+        const cls = student.className || 'General'
+        classCounters[cls] = (classCounters[cls] || 0) + 1
+        if (!student.rollNo) student.rollNo = String(classCounters[cls])
+        if (!student.admissionDate) {
+          const prefix = String(student.regNo || '').slice(0, 2)
+          const year = /^\d{2}$/.test(prefix) ? 2000 + Number(prefix) : fallbackYear
+          student.admissionDate = `${year}-04-01`
+        }
+      })
+      // Also parse initial bills if Fee Entry has monthly columns
+      const defaultMonthKey = defaultMonth.replace(/\s+/g, '-')
+      rows.filter((row) => row.Name || row['Reg. No.']).forEach((rawRow, idx) => {
+        const student = output.students[idx]
+        if (!student) return
+        const data = Object.fromEntries(Object.entries(rawRow).map(([k, v]) => [cleanHeaderKey(k), v]))
+        const noFee = isNoFeeStudent(student, output.settings)
+        const tuition = noFee ? 0 : numeric(data.classfee || output.settings.feeRates?.[student.className] || 0)
+        const discountAmt = noFee ? 0 : Math.round(tuition * numeric(student.discountPercent) / 100)
+        const arrears = noFee ? 0 : numeric(data.arrears)
+        const finalFee = noFee ? 0 : (numeric(data.finalfee) || Math.max(0, tuition - discountAmt + numeric(student.paperFund) + numeric(student.other) + arrears))
+        const received = noFee ? 0 : Math.min(finalFee, Math.max(0, numeric(data.received || data.paid)))
+        const remaining = noFee ? 0 : Math.max(0, finalFee - received)
+        if (tuition > 0 || finalFee > 0 || arrears > 0 || noFee) {
+          addBill({
+            id: `${student.id}-${defaultMonthKey}`,
+            studentId: student.id,
+            regNo: student.regNo,
+            month: defaultMonth,
+            tuition,
+            siblingDiscount: discountAmt,
+            paperFund: numeric(student.paperFund),
+            examFee: 0,
+            other: numeric(student.other),
+            arrears,
+            totalPayable: finalFee,
+            received,
+            remaining,
+            paymentStatus: noFee ? 'No Fee' : remaining === 0 && (finalFee > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
+            noFee,
+            paymentDate: '',
+          })
+        }
+      })
+    } else {
+      // Parse each student sheet cleanly using custom sheet parser
+      const seenStudentSheetParsed = new Set()
+      for (const sName of studentSheets) {
+        const parsedSheet = parseWorkbook(buffer, { sheetName: sName })
+        for (const s of parsedSheet.students || []) {
+          output.students.push(s)
+        }
+        if (parsedSheet.settings?.feeRates) {
+          output.settings.feeRates = { ...parsedSheet.settings.feeRates, ...output.settings.feeRates }
+        }
+        for (const b of parsedSheet.bills || []) {
+          if (!seenStudentSheetParsed.has(b.id)) {
+            seenStudentSheetParsed.add(b.id)
+            addBill(b)
+          }
+        }
+        for (const p of parsedSheet.payments || []) addPayment(p)
+      }
+    }
+  }
+
+  // Build student lookup maps from BOTH newly parsed students AND existing school students
+  const byRegNo = new Map()
+  const byNameAndFather = new Map()
+  const byNameOnly = new Map()
+  const ambiguousNames = new Set()
+
+  const indexStudent = (s) => {
+    const reg = String(s.regNo || s.id || '').trim()
+    if (reg && !byRegNo.has(reg)) byRegNo.set(reg, s)
+    const nameKey = String(s.name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const fatherKey = normFatherName(s.fatherName)
+    if (nameKey) {
+      if (isRealFatherName(fatherKey)) {
+        const nf = `${nameKey}|${fatherKey}`
+        if (!byNameAndFather.has(nf)) byNameAndFather.set(nf, s)
+      }
+      if (byNameOnly.has(nameKey)) ambiguousNames.add(nameKey)
+      else byNameOnly.set(nameKey, s)
+    }
+  }
+  for (const s of output.students) indexStudent(s)
+  for (const s of existingStudents) indexStudent(s)
+
+  const resolveStudentFromRow = (regNo, name, fatherName) => {
+    const r = String(regNo || '').trim()
+    if (r && byRegNo.has(r)) return byRegNo.get(r)
+    const nameKey = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const fatherKey = normFatherName(fatherName)
+    if (nameKey && isRealFatherName(fatherKey) && byNameAndFather.has(`${nameKey}|${fatherKey}`)) {
+      return byNameAndFather.get(`${nameKey}|${fatherKey}`)
+    }
+    if (nameKey && !ambiguousNames.has(nameKey) && byNameOnly.has(nameKey)) {
+      return byNameOnly.get(nameKey)
+    }
+    return null
+  }
+
+  // 3. Parse Monthly Fee History & Arrears sheets
+  const feeHistorySheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'fee_history')
+  output.meta.feeHistorySheets = feeHistorySheets
+  const monthsDetectedSet = new Set()
+
+  for (const name of feeHistorySheets) {
+    const sheetObj = workbook.Sheets[name]
+    const sheetMonth = sheetConfig[name].month || detectMonthFromText(name, fallbackYear) || defaultMonth
+    const rawMatrix = XLSX.utils.sheet_to_json(sheetObj, { header: 1, defval: '', raw: false })
+    const isFamilyRegisterFormat = rawMatrix.slice(0, 15).some((r) => {
+      const firstCell = String(r?.[0] ?? '').trim()
+      return /\[\d+\]\s*$/.test(firstCell) || (/^\*/.test(firstCell) && /\[F\d+\]/i.test(firstCell))
+    })
+
+    if (isFamilyRegisterFormat) {
+      monthsDetectedSet.add(sheetMonth)
+      const monthKey = sheetMonth.replace(/\s+/g, '-')
+      const regByRegNo = new Map()
+      const famPayments = new Map()
+      for (const row of rawMatrix.slice(1)) {
+        const line = String(row?.[0] ?? '').trim()
+        if (!line) continue
+        if (line.startsWith('*')) {
+          const fid = line.match(/\[(F\d+)\]/i)?.[1]
+          if (fid) famPayments.set(fid, { received: numeric(row[4]), date: String(row[5] || '').trim() })
+          continue
+        }
+        const m = line.match(/\[([^\]]+)\]\s*$/)
+        if (m) {
+          regByRegNo.set(String(m[1]).trim(), {
+            fee: numeric(row[1]),
+            arrears: numeric(row[2]),
+            total: numeric(row[3]),
+            received: numeric(row[4]),
+            date: String(row[5] || '').trim(),
+          })
+        }
+      }
+      // Distribute family payments across siblings for this month
+      const allKnown = [...byRegNo.values()]
+      for (const [fid, famPay] of famPayments.entries()) {
+        if (!famPay.received) continue
+        const siblings = allKnown
+          .filter((s) => String(s.familyId || '').trim() === fid)
+          .sort((a, b) => String(a.regNo).localeCompare(String(b.regNo), undefined, { numeric: true }))
+        let rem = famPay.received
+        for (const sib of siblings) {
+          const entry = regByRegNo.get(String(sib.regNo))
+          if (!entry) continue
+          const alloc = Math.min(rem, Math.max(0, entry.total - entry.received))
+          entry.received += alloc
+          if (famPay.date) entry.date = famPay.date
+          rem -= alloc
+          if (rem <= 0) break
+        }
+      }
+      for (const [regNo, entry] of regByRegNo.entries()) {
+        const stu = byRegNo.get(regNo)
+        const studentId = stu ? stu.id : regNo
+        const noFee = stu ? isNoFeeStudent(stu, output.settings) : false
+        const payable = noFee ? 0 : entry.total
+        const received = noFee ? 0 : Math.min(payable, Math.max(0, entry.received))
+        const remaining = Math.max(0, payable - received)
+        addBill({
+          id: `${studentId}-${monthKey}`,
+          studentId,
+          regNo,
+          month: sheetMonth,
+          tuition: entry.fee,
+          siblingDiscount: 0,
+          paperFund: 0,
+          examFee: 0,
+          other: 0,
+          arrears: entry.arrears,
+          totalPayable: payable,
+          received,
+          remaining,
+          paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
+          noFee,
+          paymentDate: entry.date || '',
+        })
+        if (received > 0) {
+          addPayment({
+            id: `${studentId}-${monthKey}-imported-payment`,
+            studentId,
+            regNo,
+            familyId: stu?.familyId || '',
+            month: sheetMonth,
+            amount: received,
+            date: entry.date || defaultDate.toISOString().slice(0, 10),
+          })
+        }
+      }
+      continue
+    }
+
+    const { headers, rows } = sheetToHeaderRows(sheetObj)
+    const mapping = inspection.suggestedMappingBySheet[name] || suggestMappingFromHeaders(headers)
+    const monthCol = headers.find((h) => /^month(?:\s*year)?$/i.test(h.trim()) || /fee\s*month/i.test(h.trim()))
+    const remainingCol = headers.find((h) => /remaining|balance|due/i.test(h) && !/prev|arrears/i.test(h))
+    const wideMonthHeaders = headers.filter((h) => Boolean(detectMonthFromText(h, fallbackYear)))
+
+    // Wide multi-month sheet (e.g. Oct Paid, Oct Arrears, Nov Fee, Nov Paid...)
+    if (wideMonthHeaders.length >= 2 && !monthCol) {
+      const monthGroups = new Map()
+      for (const h of wideMonthHeaders) {
+        const mName = detectMonthFromText(h, fallbackYear)
+        if (!monthGroups.has(mName)) monthGroups.set(mName, {})
+        const grp = monthGroups.get(mName)
+        if (/paid|received|recv|deposit/i.test(h)) grp.received = h
+        else if (/arrear|prev|bf/i.test(h)) grp.arrears = h
+        else if (/payable|total|net|bill/i.test(h)) grp.totalPayable = h
+        else if (/remain|balance/i.test(h)) grp.remaining = h
+        else if (/date/i.test(h)) grp.date = h
+        else if (!grp.monthlyFee) grp.monthlyFee = h
+      }
+
+      for (const row of rows) {
+        const merged = row.__mergedFallback || {}
+        const getVal = (col) => (col ? String(row[col] ?? merged[col] ?? '').trim() : '')
+        const regNo = getVal(mapping.regNo)
+        const sName = getVal(mapping.name)
+        const fName = getVal(mapping.fatherName)
+        if (!regNo && !sName) continue
+        if (/^(total|grand total|summary|sub\s*total)$/i.test(sName)) continue
+        const stu = resolveStudentFromRow(regNo, sName, fName)
+        const studentId = stu ? stu.id : regNo
+        if (!studentId) continue
+
+        for (const [mLabel, cols] of monthGroups.entries()) {
+          const tuition = numeric(getVal(cols.monthlyFee)) || (stu ? Number(output.settings.feeRates?.[stu.className] || 0) : 0)
+          const arrears = numeric(getVal(cols.arrears))
+          const explicitPayable = numeric(getVal(cols.totalPayable))
+          const received = numeric(getVal(cols.received))
+          const explicitRemaining = cols.remaining ? numeric(getVal(cols.remaining)) : null
+          const payable = explicitPayable || Math.max(0, tuition + arrears)
+          if (payable === 0 && received === 0 && arrears === 0) continue
+          monthsDetectedSet.add(mLabel)
+          const monthKey = mLabel.replace(/\s+/g, '-')
+          const noFee = stu ? isNoFeeStudent(stu, output.settings) : false
+          const cappedRecv = noFee ? 0 : Math.min(payable || received, Math.max(0, received))
+          const remaining = explicitRemaining !== null ? Math.max(0, explicitRemaining) : Math.max(0, payable - cappedRecv)
+          const payDate = getVal(cols.date)
+          addBill({
+            id: `${studentId}-${monthKey}`,
+            studentId,
+            regNo: stu?.regNo || regNo || studentId,
+            month: mLabel,
+            tuition: noFee ? 0 : tuition,
+            siblingDiscount: 0,
+            paperFund: 0,
+            examFee: 0,
+            other: 0,
+            arrears: noFee ? 0 : arrears,
+            totalPayable: noFee ? 0 : payable,
+            received: cappedRecv,
+            remaining: noFee ? 0 : remaining,
+            paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || cappedRecv > 0) ? 'Paid' : cappedRecv > 0 ? 'Partial' : 'Unpaid',
+            noFee,
+            paymentDate: payDate,
+          })
+          if (cappedRecv > 0) {
+            addPayment({
+              id: `${studentId}-${monthKey}-imported-payment`,
+              studentId,
+              regNo: stu?.regNo || regNo || studentId,
+              familyId: stu?.familyId || '',
+              month: mLabel,
+              amount: cappedRecv,
+              date: payDate || defaultDate.toISOString().slice(0, 10),
+            })
+          }
+        }
+      }
+      continue
+    }
+
+    // Standard Tabular Monthly Fee / Arrears sheet
+    for (const row of rows) {
+      const merged = row.__mergedFallback || {}
+      const getVal = (col, allowMerge = false) => {
+        if (!col) return ''
+        const direct = String(row[col] ?? '').trim()
+        return direct || (allowMerge ? String(merged[col] ?? '').trim() : '')
+      }
+      const regNo = getVal(mapping.regNo)
+      const sName = getVal(mapping.name)
+      const fName = getVal(mapping.fatherName, true)
+      if (!regNo && !sName) continue
+      if (/^(total|grand total|summary|sub\s*total)$/i.test(sName)) continue
+
+      const stu = resolveStudentFromRow(regNo, sName, fName)
+      const studentId = stu ? stu.id : regNo
+      if (!studentId) continue
+
+      const rowMonthRaw = monthCol ? getVal(monthCol) : ''
+      const rowMonth = detectMonthFromText(rowMonthRaw, fallbackYear) || sheetMonth
+      monthsDetectedSet.add(rowMonth)
+      const monthKey = rowMonth.replace(/\s+/g, '-')
+
+      const noFee = stu ? isNoFeeStudent(stu, output.settings) : false
+      const tuition = noFee ? 0 : (numeric(getVal(mapping.monthlyFee)) || (stu ? Number(output.settings.feeRates?.[stu.className] || 0) : 0))
+      const discountAmt = noFee ? 0 : Math.round(tuition * numeric(stu?.discountPercent || getVal(mapping.discountPercent)) / 100)
+      const paperFund = numeric(getVal(mapping.paperFund))
+      const other = numeric(getVal(mapping.other))
+      const arrears = numeric(getVal(mapping.arrears))
+      const explicitTotal = numeric(getVal(mapping.totalPayable))
+      const payable = noFee ? 0 : (explicitTotal || Math.max(0, tuition - discountAmt + paperFund + other + arrears))
+      const received = noFee ? 0 : Math.min(payable || numeric(getVal(mapping.received)), Math.max(0, numeric(getVal(mapping.received))))
+      const explicitRemaining = remainingCol ? getVal(remainingCol) : ''
+      const remaining = noFee ? 0 : (explicitRemaining !== '' ? Math.max(0, numeric(explicitRemaining)) : Math.max(0, payable - received))
+      const payDate = getVal(mapping.paymentDate)
+
+      addBill({
+        id: `${studentId}-${monthKey}`,
+        studentId,
+        regNo: stu?.regNo || regNo || studentId,
+        month: rowMonth,
+        tuition,
+        siblingDiscount: discountAmt,
+        paperFund,
+        examFee: 0,
+        other,
+        arrears,
+        totalPayable: payable,
+        received,
+        remaining,
+        paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
+        noFee,
+        paymentDate: payDate,
+      })
+      if (received > 0) {
+        addPayment({
+          id: `${studentId}-${monthKey}-imported-payment`,
+          studentId,
+          regNo: stu?.regNo || regNo || studentId,
+          familyId: stu?.familyId || '',
+          month: rowMonth,
+          amount: received,
+          date: payDate || defaultDate.toISOString().slice(0, 10),
+        })
+      }
+    }
+  }
+
+  output.bills = [...billById.values()]
+  output.payments = [...paymentById.values()]
+  output.meta.monthsDetected = [...monthsDetectedSet]
+
+  // 4. Parse Result / Gazette sheets
+  const resultSheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'results')
+  output.meta.resultSheets = resultSheets
+  const markById = new Map()
+  const termsDetectedSet = new Set()
+  if (!output.settings.subjectsByClass) {
+    output.settings.subjectsByClass = createDefaultSubjectsByClass()
+  }
+
+  for (const name of resultSheets) {
+    const term = sheetConfig[name].term || detectTermFromText(name) || defaultTerm
+    termsDetectedSet.add(term)
+    const sheetClass = inferClassNameFromSheetTitle(name)
+    const parsedRes = parseResultWorkbook(buffer, { sheetName: name, term })
+    for (const mark of parsedRes.marks || []) {
+      const stu = resolveStudentFromRow(mark.studentId, mark.studentName, mark.fatherName)
+      const resolvedStudentId = stu ? stu.id : mark.studentId
+      const cls = mark.className || sheetClass || stu?.className || 'General'
+      const { studentName: _sn, fatherName: _fn, ...cleanMark } = mark
+      const enriched = {
+        ...cleanMark,
+        id: `${resolvedStudentId}-${term}-${mark.subject}`,
+        studentId: resolvedStudentId,
+        className: cls,
+        session: mark.session || sessionLabel,
+        term,
+      }
+      markById.set(String(enriched.id), enriched)
+      if (cls && output.settings.subjectsByClass) {
+        if (!output.settings.subjectsByClass[cls]) output.settings.subjectsByClass[cls] = []
+        const exists = output.settings.subjectsByClass[cls].some((s) => s.subject.toLowerCase() === enriched.subject.toLowerCase())
+        if (!exists) {
+          output.settings.subjectsByClass[cls].push({
+            subject: enriched.subject,
+            maxWritten: enriched.maxWritten || 100,
+            maxOral: enriched.maxOral || 0,
+            passMarks: Math.floor(((enriched.maxWritten || 100) + (enriched.maxOral || 0)) * 0.33),
+          })
+        }
+      }
+    }
+  }
+  output.marks = [...markById.values()]
+  output.meta.termsDetected = [...termsDetectedSet]
+  output.meta.ignoredSheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'ignore')
+
+  // 5. Validate student rows & check Family ID / Father Name conflicts
+  output.errors = buildImportRowErrors(output.students)
+  const { conflicts } = detectFamilyConflicts(output.students, existingStudents, existingFamilies)
+  output.familyConflicts = conflicts
+  output.meta.billsCount = output.bills.length
+  output.meta.paymentsCount = output.payments.length
+  output.meta.marksCount = output.marks.length
+
+  return output
 }
 
 function buildImportRowErrors(students = []) {
@@ -2328,33 +3291,42 @@ export class LocalAdapter {
     const incomingBills = workingData.bills || []
     const incomingPayments = workingData.payments || []
     const incomingMarks = workingData.marks || []
+    const famFormat = this.memory.settings?.familyIdFormat || 'F####'
+    const mergedSettings = {
+      ...this.memory.settings,
+      ...(workingData.settings || {}),
+      feeRates: { ...(this.memory.settings?.feeRates || {}), ...(workingData.settings?.feeRates || {}) },
+      paperFundRates: { ...(this.memory.settings?.paperFundRates || {}), ...(workingData.settings?.paperFundRates || {}) },
+      examFeeRates: { ...(this.memory.settings?.examFeeRates || {}), ...(workingData.settings?.examFeeRates || {}) },
+      subjectsByClass: workingData.settings?.subjectsByClass || this.memory.settings?.subjectsByClass,
+    }
 
     if (duplicateMode === 'skip') {
       const existingIds = new Set((this.memory.students || []).map((s) => String(s.regNo || s.id || '').trim()))
-      const newStudents = incomingStudents.filter((s) => !existingIds.has(String(s.regNo || s.id || '').trim()))
+      const newStudentsRaw = incomingStudents.filter((s) => !existingIds.has(String(s.regNo || s.id || '').trim()))
+      const protectedNew = protectFamilyAssignments(newStudentsRaw, this.memory.students || [], this.memory.families || [], incomingPayments, famFormat)
+      const newStudents = protectedNew.students
       const newIdSet = new Set(newStudents.map((s) => String(s.regNo || s.id || '').trim()))
+      const allowAllStudentLinked = incomingStudents.length === 0
       const existingBillIds = new Set((this.memory.bills || []).map((b) => String(b.id)))
       const existingPaymentIds = new Set((this.memory.payments || []).map((p) => String(p.id)))
       const existingMarkIds = new Set((this.memory.marks || []).map((m) => String(m.id)))
 
       this.memory.students = [...(this.memory.students || []), ...newStudents]
+      this.memory.families = protectedNew.families
       this.memory.bills = [
         ...(this.memory.bills || []),
-        ...incomingBills.filter((b) => newIdSet.has(String(b.studentId || b.regNo || '').trim()) && !existingBillIds.has(String(b.id))),
+        ...incomingBills.filter((b) => (allowAllStudentLinked || newIdSet.has(String(b.studentId || b.regNo || '').trim())) && !existingBillIds.has(String(b.id))),
       ]
       this.memory.payments = [
         ...(this.memory.payments || []),
-        ...incomingPayments.filter((p) => newIdSet.has(String(p.studentId || p.regNo || '').trim()) && !existingPaymentIds.has(String(p.id))),
+        ...protectedNew.payments.filter((p) => (allowAllStudentLinked || newIdSet.has(String(p.studentId || p.regNo || '').trim())) && !existingPaymentIds.has(String(p.id))),
       ]
       this.memory.marks = [
         ...(this.memory.marks || []),
-        ...incomingMarks.filter((m) => newIdSet.has(String(m.studentId || '').trim()) && !existingMarkIds.has(String(m.id))),
+        ...incomingMarks.filter((m) => (allowAllStudentLinked || newIdSet.has(String(m.studentId || '').trim())) && !existingMarkIds.has(String(m.id))),
       ]
-      this.memory.settings = {
-        ...this.memory.settings,
-        ...(workingData.settings || {}),
-        feeRates: { ...(this.memory.settings?.feeRates || {}), ...(workingData.settings?.feeRates || {}) },
-      }
+      this.memory.settings = mergedSettings
       this.memory.initialized = true
       this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${newStudents.length} new students (${incomingStudents.length - newStudents.length} duplicates skipped)`, oldValue: null, newValue: null })
       await this.persist()
@@ -2362,13 +3334,15 @@ export class LocalAdapter {
     }
 
     if (duplicateMode === 'overwrite') {
-      const incomingById = new Map(incomingStudents.map((s) => [String(s.regNo || s.id || '').trim(), s]))
+      const protectedIncoming = protectFamilyAssignments(incomingStudents, this.memory.students || [], this.memory.families || [], incomingPayments, famFormat)
+      const safeIncomingStudents = protectedIncoming.students
+      const incomingById = new Map(safeIncomingStudents.map((s) => [String(s.regNo || s.id || '').trim(), s]))
       const mergedStudents = (this.memory.students || []).map((existing) => {
         const key = String(existing.regNo || existing.id || '').trim()
         return incomingById.has(key) ? incomingById.get(key) : existing
       })
       const existingIds = new Set((this.memory.students || []).map((s) => String(s.regNo || s.id || '').trim()))
-      for (const student of incomingStudents) {
+      for (const student of safeIncomingStudents) {
         const key = String(student.regNo || student.id || '').trim()
         if (!existingIds.has(key)) mergedStudents.push(student)
       }
@@ -2380,10 +3354,10 @@ export class LocalAdapter {
         if (!existingBillIds.has(String(bill.id))) mergedBills.push(bill)
       }
 
-      const incomingPayById = new Map(incomingPayments.map((p) => [String(p.id), p]))
+      const incomingPayById = new Map(protectedIncoming.payments.map((p) => [String(p.id), p]))
       const mergedPayments = (this.memory.payments || []).map((p) => (incomingPayById.has(String(p.id)) ? incomingPayById.get(String(p.id)) : p))
       const existingPayIds = new Set((this.memory.payments || []).map((p) => String(p.id)))
-      for (const pay of incomingPayments) {
+      for (const pay of protectedIncoming.payments) {
         if (!existingPayIds.has(String(pay.id))) mergedPayments.push(pay)
       }
 
@@ -2395,25 +3369,24 @@ export class LocalAdapter {
       }
 
       this.memory.students = mergedStudents
+      this.memory.families = protectedIncoming.families
       this.memory.bills = mergedBills
       this.memory.payments = mergedPayments
       this.memory.marks = mergedMarks
-      this.memory.settings = {
-        ...this.memory.settings,
-        ...(workingData.settings || {}),
-        feeRates: { ...(this.memory.settings?.feeRates || {}), ...(workingData.settings?.feeRates || {}) },
-      }
+      this.memory.settings = mergedSettings
       this.memory.initialized = true
-      this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${incomingStudents.length} students (updated duplicates & added new)`, oldValue: null, newValue: null })
+      this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${safeIncomingStudents.length} students (updated duplicates & added new)`, oldValue: null, newValue: null })
       await this.persist()
       return this.getState()
     }
 
-    this.memory.students = incomingStudents
+    const protectedReplace = protectFamilyAssignments(incomingStudents, [], [], incomingPayments, famFormat)
+    this.memory.students = protectedReplace.students
+    this.memory.families = protectedReplace.families
     this.memory.bills = incomingBills
     this.memory.marks = incomingMarks
-    this.memory.payments = incomingPayments
-    this.memory.settings = { ...this.memory.settings, ...workingData.settings }
+    this.memory.payments = protectedReplace.payments
+    this.memory.settings = mergedSettings
     this.memory.initialized = true
     this.recordHistory({ user: 'Owner', action: 'Imported Excel workbook', record: `${this.memory.students.length} students`, oldValue: null, newValue: null })
     await this.persist()
@@ -2767,17 +3740,32 @@ export class SheetsAdapter extends LocalAdapter {
     const cleanInput = data.removeDuplicates ? removeWorkbookDuplicates(data) : data
     const token = localStorage.getItem('ams-sheets-token') || ''
 
-    const buildPayload = (dataset) => ({
-      students: dataset.students || [],
-      bills: dataset.bills || [],
-      payments: dataset.payments || [],
-      marks: dataset.marks || [],
-      duplicateMode,
-      removeDuplicates: Boolean(data.removeDuplicates),
-      ...(dataset.settings?.feeRates && Object.keys(dataset.settings.feeRates).length
-        ? { settings: { feeRates: dataset.settings.feeRates } }
-        : {}),
-    })
+    const buildPayload = (dataset) => {
+      const settings = dataset.settings || {}
+      const hasSettings =
+        (settings.feeRates && Object.keys(settings.feeRates).length)
+        || (settings.paperFundRates && Object.keys(settings.paperFundRates).length)
+        || (settings.examFeeRates && Object.keys(settings.examFeeRates).length)
+        || Boolean(settings.subjectsByClass)
+      return {
+        students: dataset.students || [],
+        bills: dataset.bills || [],
+        payments: dataset.payments || [],
+        marks: dataset.marks || [],
+        duplicateMode,
+        removeDuplicates: Boolean(data.removeDuplicates),
+        ...(hasSettings
+          ? {
+              settings: {
+                ...(settings.feeRates && Object.keys(settings.feeRates).length ? { feeRates: settings.feeRates } : {}),
+                ...(settings.paperFundRates && Object.keys(settings.paperFundRates).length ? { paperFundRates: settings.paperFundRates } : {}),
+                ...(settings.examFeeRates && Object.keys(settings.examFeeRates).length ? { examFeeRates: settings.examFeeRates } : {}),
+                ...(settings.subjectsByClass ? { subjectsByClass: settings.subjectsByClass } : {}),
+              },
+            }
+          : {}),
+      }
+    }
 
     if (!navigator.onLine) {
       await super.importData({ ...cleanInput, duplicateMode })
@@ -2786,22 +3774,53 @@ export class SheetsAdapter extends LocalAdapter {
     }
 
     let initialData = cleanInput
-    if (duplicateMode === 'skip') {
+    if (duplicateMode === 'skip' && (cleanInput.students || []).length > 0) {
       const knownStudents = this.memory?.students?.length
         ? this.memory.students
         : ((await this.getState()).students || [])
       initialData = removeExistingDuplicatesFromImport(cleanInput, knownStudents)
-      if (!initialData.students.length) {
+      if (!initialData.students.length && !initialData.bills?.length && !initialData.marks?.length) {
         return { imported: 0, updated: 0, skipped: (cleanInput.students || []).length }
+      }
+    }
+
+    const syncMarksAndSubjectsIfNeeded = async (res, dataset) => {
+      const incomingMarks = dataset.marks || []
+      if (incomingMarks.length && !res?.marksImported) {
+        const byTerm = new Map()
+        for (const m of incomingMarks) {
+          const t = m.term || 'First Term'
+          if (!byTerm.has(t)) byTerm.set(t, [])
+          byTerm.get(t).push(m)
+        }
+        for (const [term, termMarks] of byTerm.entries()) {
+          await this.request('importResults', { marks: termMarks, term, user: 'Owner' }, token)
+        }
+      }
+      if (dataset.settings?.subjectsByClass && !res?.settingsSynced) {
+        try {
+          await this.request('saveSettings', {
+            settings: {
+              ...(dataset.settings.paperFundRates ? { paperFundRates: dataset.settings.paperFundRates } : {}),
+              ...(dataset.settings.examFeeRates ? { examFeeRates: dataset.settings.examFeeRates } : {}),
+              subjectsByClass: dataset.settings.subjectsByClass,
+            },
+            user: 'Owner',
+          }, token)
+        } catch {
+          // Ignore if non-owner or legacy Apps Script does not allow extra settings keys
+        }
       }
     }
 
     const payload = buildPayload(initialData)
     try {
-      return await this.request('importData', { ...payload, user: 'Owner' }, token)
+      const res = await this.request('importData', { ...payload, user: 'Owner' }, token)
+      await syncMarksAndSubjectsIfNeeded(res, initialData)
+      return res
     } catch (error) {
       const msg = String(error?.message || '')
-      if (!/Missing or duplicate Reg\. No\.|already exists|Duplicate Reg\. No\./i.test(msg)) {
+      if (!/Missing or duplicate Reg\. No\.|already exists|Duplicate Reg\. No\.|No student rows found/i.test(msg)) {
         throw error
       }
 
@@ -2812,11 +3831,14 @@ export class SheetsAdapter extends LocalAdapter {
       )
 
       if (duplicateMode === 'skip') {
-        const filtered = removeExistingDuplicatesFromImport(cleanInput, liveStudents)
-        if (!filtered.students.length) {
+        const filtered = (cleanInput.students || []).length
+          ? removeExistingDuplicatesFromImport(cleanInput, liveStudents)
+          : cleanInput
+        if (!filtered.students.length && !filtered.bills?.length && !filtered.marks?.length) {
           return { imported: 0, updated: 0, skipped: (cleanInput.students || []).length }
         }
         const retryRes = await this.request('importData', { ...buildPayload(filtered), user: 'Owner' }, token)
+        await syncMarksAndSubjectsIfNeeded(retryRes, filtered)
         return {
           imported: retryRes?.imported ?? filtered.students.length,
           updated: 0,
@@ -2885,49 +3907,131 @@ export class SheetsAdapter extends LocalAdapter {
       }
 
       const familyMap = new Map()
+      const familyFatherNorm = new Map()
+      const familyIdByFather = new Map()
+      let maxFamilyNum = 0
+      const trackFamMax = (fid) => {
+        maxFamilyNum = Math.max(maxFamilyNum, Number(String(fid || '').replace(/\D/g, '')) || 0)
+      }
+
       if (duplicateMode !== 'replace') {
         for (const fam of liveState.families || []) {
           const fid = String(fam.Family_ID || fam.familyId || fam.id || '').trim()
+          const fName = String(fam.Father_Name || fam.fatherName || '').trim()
           if (fid) {
+            trackFamMax(fid)
             familyMap.set(fid, {
               id: fid,
               familyId: fid,
-              fatherName: fam.Father_Name || fam.fatherName || '',
+              fatherName: fName,
               contactNo: fam.Contact_No || fam.contactNo || '',
               address: fam.Address || fam.address || '',
               createdOn: fam.Created_On || fam.createdOn || new Date().toISOString(),
             })
+            if (isRealFatherName(fName)) {
+              const norm = normFatherName(fName)
+              familyFatherNorm.set(fid, norm)
+              if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+            }
+          }
+        }
+        for (const s of liveStudents) {
+          const fid = String(s.familyId || '').trim()
+          const fName = String(s.fatherName || '').trim()
+          if (!fid) continue
+          trackFamMax(fid)
+          if (!familyMap.has(fid)) {
+            familyMap.set(fid, { id: fid, familyId: fid, fatherName: fName || '—', contactNo: '', address: '', createdOn: new Date().toISOString() })
+          }
+          if (isRealFatherName(fName)) {
+            const norm = normFatherName(fName)
+            if (!familyFatherNorm.has(fid)) familyFatherNorm.set(fid, norm)
+            if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
           }
         }
       }
-      for (const student of nextStudents) {
-        const fid = String(student.familyId || '').trim()
-        if (!fid) continue
+
+      for (const s of nextStudents) trackFamMax(s.familyId)
+
+      const famFormat = liveState.settings?.familyIdFormat || 'F####'
+      const reassignedStudentFam = new Map()
+      const protectedStudents = nextStudents.map((student) => {
+        let fid = String(student.familyId || '').trim()
+        const father = String(student.fatherName || '').trim()
+        const norm = normFatherName(father)
+
+        if (!fid) {
+          if (isRealFatherName(father) && familyIdByFather.has(norm)) {
+            fid = familyIdByFather.get(norm)
+          } else {
+            maxFamilyNum += 1
+            fid = formatFamilyId(famFormat, maxFamilyNum)
+            if (isRealFatherName(father)) familyIdByFather.set(norm, fid)
+          }
+        }
+
         const existingFam = familyMap.get(fid)
         if (existingFam) {
-          if (student.fatherName && student.fatherName !== '—') existingFam.fatherName = student.fatherName
+          const existingNorm = familyFatherNorm.get(fid)
+          // Protect existing families: NEVER overwrite a family's Father_Name with a DIFFERENT father's name
+          if (existingNorm && isRealFatherName(father) && existingNorm !== norm) {
+            let safeFid = familyIdByFather.get(norm)
+            if (!safeFid) {
+              maxFamilyNum += 1
+              safeFid = formatFamilyId(famFormat, maxFamilyNum)
+              familyIdByFather.set(norm, safeFid)
+              familyFatherNorm.set(safeFid, norm)
+              familyMap.set(safeFid, {
+                id: safeFid,
+                familyId: safeFid,
+                fatherName: father,
+                contactNo: '',
+                address: '',
+                createdOn: new Date().toISOString(),
+              })
+            }
+            fid = safeFid
+            reassignedStudentFam.set(String(student.regNo || student.id || '').trim(), safeFid)
+          } else if (!existingNorm && isRealFatherName(father)) {
+            existingFam.fatherName = father
+            familyFatherNorm.set(fid, norm)
+            if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+          }
         } else {
           familyMap.set(fid, {
             id: fid,
             familyId: fid,
-            fatherName: student.fatherName || '—',
+            fatherName: father || '—',
             contactNo: '',
             address: '',
             createdOn: new Date().toISOString(),
           })
+          if (isRealFatherName(father)) {
+            familyFatherNorm.set(fid, norm)
+            if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid)
+          }
         }
-      }
+        return fid === student.familyId ? student : { ...student, familyId: fid }
+      })
+
+      const protectedPayments = nextPayments.map((p) => {
+        const sid = String(p.studentId || p.regNo || '').trim()
+        return reassignedStudentFam.has(sid) ? { ...p, familyId: reassignedStudentFam.get(sid) } : p
+      })
 
       const backup = {
         ...liveState,
-        students: nextStudents,
+        students: protectedStudents,
         families: [...familyMap.values()],
         bills: nextBills,
-        payments: nextPayments,
+        payments: protectedPayments,
         marks: nextMarks,
         settings: {
           ...(liveState.settings || {}),
           feeRates: { ...(liveState.settings?.feeRates || {}), ...(cleanInput.settings?.feeRates || {}) },
+          paperFundRates: { ...(liveState.settings?.paperFundRates || {}), ...(cleanInput.settings?.paperFundRates || {}) },
+          examFeeRates: { ...(liveState.settings?.examFeeRates || {}), ...(cleanInput.settings?.examFeeRates || {}) },
+          subjectsByClass: cleanInput.settings?.subjectsByClass || liveState.settings?.subjectsByClass,
         },
       }
 
@@ -2943,6 +4047,17 @@ export class SheetsAdapter extends LocalAdapter {
           const newOnly = removeExistingDuplicatesFromImport(cleanInput, liveStudents)
           if (newOnly.students.length) {
             await this.request('importData', { ...buildPayload(newOnly), user: 'Owner' }, token)
+          }
+          if (incomingMarks.length) {
+            const byTerm = new Map()
+            for (const m of incomingMarks) {
+              const t = m.term || 'First Term'
+              if (!byTerm.has(t)) byTerm.set(t, [])
+              byTerm.get(t).push(m)
+            }
+            for (const [term, termMarks] of byTerm.entries()) {
+              await this.request('importResults', { marks: termMarks, term, user: 'Owner' }, token)
+            }
           }
           return { imported: newOnly.students.length, updated: toUpdate.length, skipped: 0 }
         }
@@ -3114,18 +4229,29 @@ export function parseResultWorkbook(buffer, options = {}) {
     const row = rows[idx]
     const rowEntries = Object.entries(row).map(([k, v]) => [k.toLowerCase().replace(/[^a-z0-9]/g, ''), v, k])
     
+    const regPriority = [
+      (k) => /^(?:regno|registrationno|registrationnumber|studentid|admno|admissionno|grno)$/.test(k),
+      (k) => /(?:regno|registration|admno|studentid)/.test(k),
+      (k) => /^(?:id|reg|adm)$/.test(k),
+      (k) => /^(?:rollno|rollnumber|roll)$/.test(k),
+      (k) => /^(?:serial|sno|srno)$/.test(k),
+    ]
     let regNo = ''
-    for (const [cleanK, v] of rowEntries) {
-      if (/reg|roll|id|admn|admno|serial|sno/.test(cleanK)) {
-        regNo = String(v ?? '').trim()
-        if (regNo) break
+    for (const matcher of regPriority) {
+      const hit = rowEntries.find(([cleanK, v]) => matcher(cleanK) && String(v ?? '').trim() !== '')
+      if (hit) {
+        regNo = String(hit[1]).trim()
+        break
       }
     }
     if (!regNo) {
       regNo = String(Object.values(row)[0] ?? '').trim()
     }
-    const name = rowEntries.find(([cleanK]) => /name|student/.test(cleanK))?.[1] || ''
+    const name = String(rowEntries.find(([cleanK]) => /(?:studentname|name|pupilname)$/.test(cleanK) && !/father|guardian/.test(cleanK))?.[1] || '').trim()
+    const fatherName = String(rowEntries.find(([cleanK]) => /father|guardian/.test(cleanK))?.[1] || '').trim()
+    const rowClassName = String(rowEntries.find(([cleanK]) => /^(?:class|classname|grade|std)$/.test(cleanK))?.[1] || '').trim()
     if (!regNo && !name) continue
+    if (/^(?:total|grand\s*total|summary|average)$/i.test(name || regNo)) continue
 
     const subjectsMap = [
       ['English', ['english', 'eng']],
@@ -3147,28 +4273,45 @@ export function parseResultWorkbook(buffer, options = {}) {
         let oral = 0
         let maxWritten = 100
         let maxOral = 50
+        let absent = false
+        let hasValue = false
 
         for (const [cleanK, v] of matchingEntries) {
-          const num = Number(v) || 0
+          const rawStr = String(v ?? '').trim()
+          if (!rawStr) continue
+          if (/^(?:abs|absent|a)$/i.test(rawStr)) {
+            absent = true
+            hasValue = true
+            continue
+          }
+          const num = Number(rawStr)
+          if (!Number.isFinite(num)) continue
           if (/writ|theory|paper|marks/.test(cleanK) && !/oral|practical|viva|total|max|outof/i.test(cleanK)) {
             written = num
+            hasValue = true
           } else if (/oral|practical|viva/.test(cleanK)) {
             oral = num
-          } else if (!/total|grade|percent|status|max|outof/i.test(cleanK) && num > 0 && written === 0) {
+            hasValue = true
+          } else if (!/total|grade|percent|status|max|outof/i.test(cleanK) && (!hasValue || written === 0)) {
             written = num
+            hasValue = true
           }
         }
 
-        if (written > 0 || oral > 0) {
+        if (hasValue && (written > 0 || oral > 0 || absent)) {
           marks.push({
             id: `${regNo}-${term}-${subjName}`,
             studentId: regNo,
+            ...(name ? { studentName: name } : {}),
+            ...(fatherName ? { fatherName } : {}),
+            ...(rowClassName ? { className: rowClassName } : {}),
             term,
             subject: subjName,
-            written,
-            oral,
+            written: absent ? 0 : written,
+            oral: absent ? 0 : oral,
             maxWritten,
             maxOral,
+            ...(absent ? { absent: true } : {}),
           })
           processedSubjects.add(subjName.toLowerCase())
         }
@@ -3176,7 +4319,7 @@ export function parseResultWorkbook(buffer, options = {}) {
     }
 
     // Also support any dynamically added subject columns (e.g. Computer, Drawing, Arabic)
-    const ignoreRegex = /^(reg|roll|id|adm|admn|serial|sno|name|student|father|class|total|obtained|max|percent|percentage|grade|pos|position|status|remark|passed)/i
+    const ignoreRegex = /^(reg|roll|id|adm|admn|serial|sno|srno|name|student|father|guardian|class|total|obtained|max|percent|percentage|grade|pos|position|status|remark|passed)/i
     const rawKeys = Object.keys(row)
     for (const rawKey of rawKeys) {
       const cleanK = rawKey.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -3185,25 +4328,33 @@ export function parseResultWorkbook(buffer, options = {}) {
 
       // Check if it has Written or Oral in name
       const oralMatch = /oral|practical|viva/i.test(rawKey)
-      const writtenMatch = /written|theory|paper/i.test(rawKey)
       const subjectName = rawKey.replace(/\s*(?:-|\()?\s*(written|oral|theory|practical|viva|max|\d+).*$/i, '').trim()
       if (!subjectName || processedSubjects.has(subjectName.toLowerCase())) continue
 
-      const numVal = Number(row[rawKey]) || 0
+      const rawCell = String(row[rawKey] ?? '').trim()
+      if (!rawCell) continue
+      const isAbsent = /^(?:abs|absent|a)$/i.test(rawCell)
+      const numVal = isAbsent ? 0 : Number(rawCell)
+      if (!isAbsent && !Number.isFinite(numVal)) continue
+
       const existingMark = marks.find((m) => m.studentId === regNo && m.subject.toLowerCase() === subjectName.toLowerCase())
       if (existingMark) {
         if (oralMatch) existingMark.oral = numVal
         else existingMark.written = numVal
-      } else if (numVal > 0) {
+      } else if (numVal > 0 || isAbsent) {
         marks.push({
           id: `${regNo}-${term}-${subjectName}`,
           studentId: regNo,
+          ...(name ? { studentName: name } : {}),
+          ...(fatherName ? { fatherName } : {}),
+          ...(rowClassName ? { className: rowClassName } : {}),
           term,
           subject: subjectName,
-          written: oralMatch ? 0 : numVal,
-          oral: oralMatch ? numVal : 0,
+          written: oralMatch || isAbsent ? 0 : numVal,
+          oral: oralMatch && !isAbsent ? numVal : 0,
           maxWritten: 100,
           maxOral: oralMatch ? 50 : 0,
+          ...(isAbsent ? { absent: true } : {}),
         })
         processedSubjects.add(subjectName.toLowerCase())
       }

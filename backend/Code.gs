@@ -835,9 +835,22 @@ function deleteStudent(data, identity) {
   return { deleted: String(data.studentId) };
 }
 
+function isRealFather_(name) {
+  const norm = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return Boolean(norm && norm !== '—' && norm !== '-' && norm !== 'n/a' && norm !== 'na' && norm !== 'unknown' && norm !== 'nil');
+}
+
+function normalizeFather_(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function importData(data, identity) {
   const rawStudents = Array.isArray(data.students) ? data.students : [];
-  if (!rawStudents.length) throw new Error('No student rows found to import.');
+  const rawBills = Array.isArray(data.bills) ? data.bills : [];
+  const rawMarks = Array.isArray(data.marks) ? data.marks : [];
+  if (!rawStudents.length && !rawBills.length && !rawMarks.length) {
+    throw new Error('No student, bill, or marks rows found to import.');
+  }
 
   const duplicateMode = String(data.duplicateMode || 'overwrite').toLowerCase();
   const removeDuplicates = Boolean(data.removeDuplicates);
@@ -861,12 +874,16 @@ function importData(data, identity) {
   const familiesSheet = sheetFor('Families');
   const billingSheet = sheetFor('Monthly_Billing');
   const paymentsSheet = sheetFor('Payments');
+  const marksSheet = sheetFor('Marks');
 
   if (duplicateMode === 'replace') {
     if (studentsSheet.getLastRow() > 1) studentsSheet.getRange(2, 1, studentsSheet.getLastRow() - 1, HEADERS.Students.length).clearContent();
     if (familiesSheet.getLastRow() > 1) familiesSheet.getRange(2, 1, familiesSheet.getLastRow() - 1, HEADERS.Families.length).clearContent();
     if (billingSheet.getLastRow() > 1) billingSheet.getRange(2, 1, billingSheet.getLastRow() - 1, HEADERS.Monthly_Billing.length).clearContent();
     if (paymentsSheet.getLastRow() > 1) paymentsSheet.getRange(2, 1, paymentsSheet.getLastRow() - 1, HEADERS.Payments.length).clearContent();
+    if (rawMarks.length && marksSheet.getLastRow() > 1) {
+      marksSheet.getRange(2, 1, marksSheet.getLastRow() - 1, HEADERS.Marks.length).clearContent();
+    }
     SpreadsheetApp.flush();
   }
 
@@ -874,18 +891,25 @@ function importData(data, identity) {
   const studentHeaders = studentValues.length ? studentValues[0].map(String) : HEADERS.Students;
   const existingStudentRows = studentValues.length > 1 ? studentValues.slice(1) : [];
   const studentIdCol = Math.max(0, studentHeaders.indexOf('Student_ID'));
+  const studentFamilyCol = Math.max(0, studentHeaders.indexOf('Family_ID'));
   const studentClassCol = Math.max(0, studentHeaders.indexOf('Class'));
   const studentRollCol = Math.max(0, studentHeaders.indexOf('Roll_No'));
 
   const existingIds = new Set();
   const studentRowIndexById = new Map();
+  const familyMemberIds = new Map();
   const classRollMax = {};
 
   existingStudentRows.forEach(function (row, idx) {
     const sid = String(row[studentIdCol] || '').trim();
+    const fid = String(row[studentFamilyCol] || '').trim();
     if (sid) {
       existingIds.add(sid);
       studentRowIndexById.set(sid, idx);
+      if (fid) {
+        if (!familyMemberIds.has(fid)) familyMemberIds.set(fid, new Set());
+        familyMemberIds.get(fid).add(sid);
+      }
     }
     const cls = String(row[studentClassCol] || '');
     const r = Number(row[studentRollCol]) || 0;
@@ -900,16 +924,17 @@ function importData(data, identity) {
     : students;
 
   const skippedCount = students.length - targetStudents.length;
-  if (!targetStudents.length) {
+  if (rawStudents.length > 0 && !targetStudents.length) {
     logActivity(identity, 'Imported Excel workbook', 'Students', '', '0 new (' + skippedCount + ' duplicates skipped)');
-    return { imported: 0, updated: 0, skipped: skippedCount };
+    return { imported: 0, updated: 0, skipped: skippedCount, marksImported: 0 };
   }
 
-  // Prepare Families lookup and batch rows
+  // Prepare Families lookup and batch rows with Father_Name collision protection
   const familyValues = familiesSheet.getDataRange().getValues();
   const familyHeaders = familyValues.length ? familyValues[0].map(String) : HEADERS.Families;
   const existingFamilyRows = familyValues.length > 1 ? familyValues.slice(1) : [];
   const familyIdByFather = new Map();
+  const familyFatherNorm = new Map();
   const existingFamilyIds = new Set();
   const familyRowIndexById = new Map();
   let maxFamilyNum = 0;
@@ -920,9 +945,18 @@ function importData(data, identity) {
     if (fid) {
       existingFamilyIds.add(fid);
       familyRowIndexById.set(fid, idx);
+      if (isRealFather_(father)) {
+        const norm = normalizeFather_(father);
+        familyFatherNorm.set(fid, norm);
+        if (!familyIdByFather.has(norm)) familyIdByFather.set(norm, fid);
+      }
     }
-    if (father) familyIdByFather.set(father.toLowerCase(), fid);
     const num = Number(fid.replace(/\D/g, '')) || 0;
+    if (num > maxFamilyNum) maxFamilyNum = num;
+  });
+
+  targetStudents.forEach(function (s) {
+    const num = Number(String(s.familyId || '').replace(/\D/g, '')) || 0;
     if (num > maxFamilyNum) maxFamilyNum = num;
   });
 
@@ -936,34 +970,65 @@ function importData(data, identity) {
   let insertedStudentsCount = 0;
 
   const targetStudentIds = new Set();
+  const reassignedFamilyByStudent = new Map();
 
   targetStudents.forEach(function (student) {
     const id = String(student.regNo || student.id || '').trim();
     targetStudentIds.add(id);
     const name = String(student.name || ('Student ' + id)).trim();
     const fatherName = String(student.fatherName || '').trim() || '—';
+    const hasRealFather = isRealFather_(fatherName);
+    const fKey = normalizeFather_(fatherName);
     const className = String(student.className || 'General').trim();
     const sex = String(student.sex || 'Male').trim();
 
     let familyId = String(student.familyId || '').trim();
     if (!familyId) {
-      const fKey = fatherName.toLowerCase();
-      if (fatherName !== '—' && familyIdByFather.has(fKey)) {
+      if (hasRealFather && familyIdByFather.has(fKey)) {
         familyId = familyIdByFather.get(fKey);
       } else {
         maxFamilyNum += 1;
         familyId = formatFamilyId(famFormat, maxFamilyNum);
-        if (fatherName !== '—') familyIdByFather.set(fKey, familyId);
+        if (hasRealFather) familyIdByFather.set(fKey, familyId);
       }
     }
+
     if (!existingFamilyIds.has(familyId)) {
       existingFamilyIds.add(familyId);
+      familyRowIndexById.set(familyId, existingFamilyRows.length + newFamilyRows.length);
+      if (hasRealFather) {
+        familyFatherNorm.set(familyId, fKey);
+        if (!familyIdByFather.has(fKey)) familyIdByFather.set(fKey, familyId);
+      }
       newFamilyRows.push([familyId, fatherName, '', '', nowIso]);
-    } else if (duplicateMode === 'overwrite' && familyRowIndexById.has(familyId) && fatherName && fatherName !== '—') {
-      const fIdx = familyRowIndexById.get(familyId);
-      if (String(existingFamilyRows[fIdx][1] || '') !== fatherName) {
-        existingFamilyRows[fIdx][1] = fatherName;
-        updatedFamilies = true;
+    } else if (hasRealFather) {
+      const existingFamNorm = familyFatherNorm.get(familyId);
+      const membersSet = familyMemberIds.get(familyId);
+      const isSoleMemberUpdate = duplicateMode === 'overwrite'
+        && studentRowIndexById.has(id)
+        && (!membersSet || (membersSet.size <= 1 && membersSet.has(id)));
+
+      if (existingFamNorm && existingFamNorm !== fKey && !isSoleMemberUpdate) {
+        // Collision protection: NEVER overwrite another existing family's Father_Name!
+        let safeFamilyId = familyIdByFather.get(fKey);
+        if (!safeFamilyId) {
+          maxFamilyNum += 1;
+          safeFamilyId = formatFamilyId(famFormat, maxFamilyNum);
+          existingFamilyIds.add(safeFamilyId);
+          familyIdByFather.set(fKey, safeFamilyId);
+          familyFatherNorm.set(safeFamilyId, fKey);
+          newFamilyRows.push([safeFamilyId, fatherName, '', '', nowIso]);
+        }
+        familyId = safeFamilyId;
+        reassignedFamilyByStudent.set(id, safeFamilyId);
+      } else if ((!existingFamNorm || isSoleMemberUpdate) && familyRowIndexById.has(familyId)) {
+        const fIdx = familyRowIndexById.get(familyId);
+        if (fIdx < existingFamilyRows.length && String(existingFamilyRows[fIdx][1] || '') !== fatherName) {
+          existingFamilyRows[fIdx][1] = fatherName;
+          updatedFamilies = true;
+        }
+        familyFatherNorm.set(familyId, fKey);
+        if (!familyIdByFather.has(fKey)) familyIdByFather.set(fKey, familyId);
       }
     }
 
@@ -1012,8 +1077,8 @@ function importData(data, identity) {
     studentsSheet.getRange(studentsSheet.getLastRow() + 1, 1, newStudentRows.length, studentHeaders.length).setValues(newStudentRows);
   }
 
-  // Batch import initial bills if supplied
-  const bills = Array.isArray(data.bills) ? data.bills : [];
+  // Batch import bills if supplied
+  const bills = rawBills;
   if (bills.length) {
     const billValues = billingSheet.getDataRange().getValues();
     const billHeaders = billValues.length ? billValues[0].map(String) : HEADERS.Monthly_Billing;
@@ -1028,7 +1093,7 @@ function importData(data, identity) {
 
     bills.forEach(function (bill) {
       const sid = String(bill.studentId || bill.regNo || '').trim();
-      if (duplicateMode === 'skip' && sid && !targetStudentIds.has(sid)) return;
+      if (duplicateMode === 'skip' && rawStudents.length > 0 && sid && !targetStudentIds.has(sid)) return;
       const lid = String(bill.id || (bill.studentId + '-' + String(bill.month || '').replace(/\s+/g, '-')));
       if (!lid) return;
       const mappedBill = mapRecord('Monthly_Billing', Object.assign({}, bill, { id: lid }));
@@ -1051,7 +1116,7 @@ function importData(data, identity) {
     }
   }
 
-  // Batch import initial payments if supplied
+  // Batch import payments if supplied
   const payments = Array.isArray(data.payments) ? data.payments : [];
   if (payments.length) {
     const payValues = paymentsSheet.getDataRange().getValues();
@@ -1067,9 +1132,10 @@ function importData(data, identity) {
 
     payments.forEach(function (pay) {
       const sid = String(pay.studentId || pay.regNo || '').trim();
-      if (duplicateMode === 'skip' && sid && !targetStudentIds.has(sid)) return;
+      if (duplicateMode === 'skip' && rawStudents.length > 0 && sid && !targetStudentIds.has(sid)) return;
       const pid = String(pay.id || Utilities.getUuid());
-      const mappedPay = mapRecord('Payments', Object.assign({}, pay, { id: pid }));
+      const safeFamilyId = reassignedFamilyByStudent.has(sid) ? reassignedFamilyByStudent.get(sid) : pay.familyId;
+      const mappedPay = mapRecord('Payments', Object.assign({}, pay, { id: pid, familyId: safeFamilyId }));
       const rowArr = payHeaders.map(function (h) { return mappedPay[h] ?? ''; });
       if (payIndexById.has(pid)) {
         if (duplicateMode === 'overwrite') {
@@ -1089,17 +1155,81 @@ function importData(data, identity) {
     }
   }
 
-  if (data.settings && data.settings.feeRates && Object.keys(data.settings.feeRates).length) {
-    saveSettings({ settings: { feeRates: data.settings.feeRates } }, identity);
+  // Batch import exam marks if supplied (multi-sheet Gazette / Results)
+  let marksImportedCount = 0;
+  if (rawMarks.length) {
+    const markValues = marksSheet.getDataRange().getValues();
+    const markHeaders = markValues.length ? markValues[0].map(String) : HEADERS.Marks;
+    const existingMarkRows = markValues.length > 1 ? markValues.slice(1) : [];
+    const markIndexById = new Map();
+    existingMarkRows.forEach(function (r, idx) {
+      const mid = String(r[0] || '').trim();
+      if (mid) markIndexById.set(mid, idx);
+    });
+    const newMarkRows = [];
+    let updatedMarks = false;
+
+    rawMarks.forEach(function (source) {
+      const sid = String(source.studentId || '').trim();
+      if (duplicateMode === 'skip' && rawStudents.length > 0 && sid && !targetStudentIds.has(sid)) return;
+      const term = String(source.term || 'First Term');
+      const mid = String(source.id || (sid + '-' + term + '-' + source.subject).replace(/\s+/g, '_'));
+      const written = source.absent ? 0 : Number(source.written || 0);
+      const oral = source.absent ? 0 : Number(source.oral || 0);
+      const mappedMark = mapRecord('Marks', Object.assign({}, source, {
+        id: mid,
+        term: term,
+        written: written,
+        oral: oral,
+        total: written + oral,
+      }));
+      const rowArr = markHeaders.map(function (h) { return mappedMark[h] ?? ''; });
+      if (markIndexById.has(mid)) {
+        if (duplicateMode === 'overwrite' || rawStudents.length === 0) {
+          existingMarkRows[markIndexById.get(mid)] = rowArr;
+          updatedMarks = true;
+          marksImportedCount += 1;
+        }
+        return;
+      }
+      markIndexById.set(mid, existingMarkRows.length + newMarkRows.length);
+      newMarkRows.push(rowArr);
+      marksImportedCount += 1;
+    });
+    if (updatedMarks && existingMarkRows.length) {
+      marksSheet.getRange(2, 1, existingMarkRows.length, markHeaders.length).setValues(existingMarkRows);
+    }
+    if (newMarkRows.length) {
+      marksSheet.getRange(marksSheet.getLastRow() + 1, 1, newMarkRows.length, markHeaders.length).setValues(newMarkRows);
+    }
+  }
+
+  let settingsSynced = false;
+  if (data.settings) {
+    const patch = {};
+    if (data.settings.feeRates && Object.keys(data.settings.feeRates).length) patch.feeRates = data.settings.feeRates;
+    if (data.settings.paperFundRates && Object.keys(data.settings.paperFundRates).length) patch.paperFundRates = data.settings.paperFundRates;
+    if (data.settings.examFeeRates && Object.keys(data.settings.examFeeRates).length) patch.examFeeRates = data.settings.examFeeRates;
+    if (data.settings.subjectsByClass) patch.subjectsByClass = data.settings.subjectsByClass;
+    if (Object.keys(patch).length) {
+      saveSettings({ settings: patch }, identity);
+      settingsSynced = true;
+    }
   }
   logActivity(
     identity,
     'Imported Excel workbook',
     'Students',
     '',
-    insertedStudentsCount + ' added, ' + updatedStudentsCount + ' updated, ' + skippedCount + ' skipped (' + duplicateMode + ')'
+    insertedStudentsCount + ' added, ' + updatedStudentsCount + ' updated, ' + skippedCount + ' skipped, ' + marksImportedCount + ' marks (' + duplicateMode + ')'
   );
-  return { imported: insertedStudentsCount, updated: updatedStudentsCount, skipped: skippedCount };
+  return {
+    imported: insertedStudentsCount,
+    updated: updatedStudentsCount,
+    skipped: skippedCount,
+    marksImported: marksImportedCount,
+    settingsSynced: settingsSynced,
+  };
 }
 
 function restoreBackup(backup, identity) {

@@ -348,6 +348,56 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       fireEvent.click(skipRadio)
       expect(setDuplicateMode).toHaveBeenCalledWith('skip')
     })
+
+    it('renders Multi-Sheet Workbook Integrator and Family ID conflict resolution button', () => {
+      const onFixConflicts = vi.fn()
+      const onReparseFull = vi.fn()
+      const imported = {
+        students: [
+          { id: '26060', regNo: '26060', name: 'Zoya Bilal', fatherName: 'Bilal Ahmed', familyId: 'F0001', className: 'One', status: 'Active' },
+        ],
+        bills: [{ id: '26060-October-2026', studentId: '26060', month: 'October 2026', totalPayable: 1500 }],
+        payments: [],
+        marks: [{ id: '26060-First Term-English', studentId: '26060', term: 'First Term', subject: 'English', written: 88 }],
+        familyConflicts: [{ familyId: 'F0001', fathers: ['Imran Khan', 'Bilal Ahmed'], students: ['Ali Raza', 'Zoya Bilal'] }],
+        meta: {
+          isMultiSheetImport: true,
+          monthsDetected: ['October 2026'],
+          termsDetected: ['First Term'],
+          sheetConfig: {
+            Entry: { role: 'students', month: '', term: 'First Term', rowCount: 1, reason: 'Student & fee entry sheet' },
+            'Oct Fee': { role: 'fee_history', month: 'October 2026', term: 'First Term', rowCount: 1, reason: 'Monthly fee history' },
+            Gazette: { role: 'results', month: '', term: 'First Term', rowCount: 1, reason: 'Examination marks / gazette sheet' },
+          },
+        },
+      }
+
+      render(
+        <ImportPage
+          importType="fee"
+          setImportType={vi.fn()}
+          importTerm="First Term"
+          setImportTerm={vi.fn()}
+          imported={imported}
+          errors={[]}
+          onFile={vi.fn()}
+          onImport={vi.fn()}
+          onFixFamilies={vi.fn()}
+          onFixConflicts={onFixConflicts}
+          onReparseFull={onReparseFull}
+        />
+      )
+
+      expect(screen.getByText(/Multi-Sheet Workbook Detected \(3 tabs in one Excel file\)/i)).toBeTruthy()
+      expect(screen.getByText(/1 monthly bills · 1 exam marks/i)).toBeTruthy()
+      expect(screen.getByText(/Father Name \/ Family ID Protection: 1 Family ID conflict detected/i)).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Fix Family ID conflicts automatically' }))
+      expect(onFixConflicts).toHaveBeenCalledTimes(1)
+
+      fireEvent.change(screen.getByLabelText('Role for Gazette'), { target: { value: 'ignore' } })
+      expect(onReparseFull).toHaveBeenCalledTimes(1)
+    })
   })
 })
 

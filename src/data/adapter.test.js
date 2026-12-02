@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocalAdapter, SheetsAdapter, removeExistingDuplicatesFromImport, removeWorkbookDuplicates } from './adapter.js'
+import * as XLSX from 'xlsx'
+import {
+  LocalAdapter,
+  SheetsAdapter,
+  assignMissingFamilyIds,
+  detectFamilyConflicts,
+  inspectWorkbook,
+  parseFullWorkbook,
+  removeExistingDuplicatesFromImport,
+  removeWorkbookDuplicates,
+  resolveFamilyIdConflicts,
+} from './adapter.js'
 
 function createStorage() {
   const values = new Map()
@@ -800,5 +811,151 @@ describe('student persistence', () => {
     const skipImportCall = calls.find((c) => c.action === 'importData')
     expect(skipImportCall.data.students).toHaveLength(1)
     expect(skipImportCall.data.students[0].regNo).toBe('26046')
+  })
+
+  it('prevents Family ID collisions when assigning missing IDs and protects Father Names during import', async () => {
+    const existingStudents = [
+      { id: '26001', regNo: '26001', name: 'Ali Raza', fatherName: 'Imran Khan', familyId: 'F0001', className: 'One', sex: 'Male', status: 'Active' },
+      { id: '26002', regNo: '26002', name: 'Sara Khan', fatherName: 'Imran Khan', familyId: 'F0001', className: 'Two', sex: 'Female', status: 'Active' },
+    ]
+    const existingFamilies = [
+      { Family_ID: 'F0001', Father_Name: 'Imran Khan' },
+    ]
+
+    const assigned = assignMissingFamilyIds({
+      students: [
+        { id: '26050', regNo: '26050', name: 'Hina Tariq', fatherName: 'Tariq Mehmood', familyId: '', className: 'One' },
+        { id: '26051', regNo: '26051', name: 'Usman Tariq', fatherName: 'Tariq Mehmood', familyId: '', className: 'Two' },
+      ],
+      errors: [{ row: 2, message: 'Family ID is missing.' }],
+    }, existingStudents, existingFamilies)
+
+    expect(assigned.students[0].familyId).toBe('F0002')
+    expect(assigned.students[1].familyId).toBe('F0002')
+    expect(assigned.familyConflicts).toHaveLength(0)
+
+    const conflicting = {
+      students: [
+        { id: '26060', regNo: '26060', name: 'Zoya Bilal', fatherName: 'Bilal Ahmed', familyId: 'F0001', className: 'One' },
+      ],
+      payments: [{ id: 'p-1', studentId: '26060', familyId: 'F0001', month: 'October 2026', amount: 1500 }],
+    }
+    const check = detectFamilyConflicts(conflicting.students, existingStudents, existingFamilies)
+    expect(check.conflicts).toHaveLength(1)
+    expect(check.conflicts[0].familyId).toBe('F0001')
+
+    const resolved = resolveFamilyIdConflicts(conflicting, existingStudents, existingFamilies)
+    expect(resolved.familyConflicts).toHaveLength(0)
+    expect(resolved.students[0].familyId).toBe('F0002')
+    expect(resolved.payments[0].familyId).toBe('F0002')
+
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent(existingStudents[0], 'Owner', 'create')
+    await adapter.saveStudent(existingStudents[1], 'Owner', 'create')
+    await adapter.importData({
+      duplicateMode: 'overwrite',
+      students: [
+        { id: '26060', regNo: '26060', name: 'Zoya Bilal', fatherName: 'Bilal Ahmed', familyId: 'F0001', className: 'One', status: 'Active' },
+      ],
+      bills: [],
+      payments: [],
+      marks: [],
+    })
+    const state = await adapter.getState()
+    const fam1 = state.families.find((f) => f.familyId === 'F0001')
+    const zoya = state.students.find((s) => s.regNo === '26060')
+    expect(fam1.fatherName).toBe('Imran Khan')
+    expect(zoya.familyId).not.toBe('F0001')
+  })
+
+  it('parses a 6-sheet school workbook (Entry, Fee Structure, Monthly Fee History, Arrears, Result Gazette, Readme) cohesively', () => {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Class', 'Base Tuition Fee', 'Paper Fund Rate', 'Exam Fee Rate'],
+      ['One', '1500', '500', '300'],
+      ['Two', '1600', '500', '300'],
+    ]), 'Fee Structure')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg. No.', 'Name', "Father's Name", 'Family ID', 'Class', 'Sex'],
+      ['26001', 'Ali Raza', 'Imran Khan', 'F0001', 'One', 'Male'],
+      ['26002', 'Ayesha Noor', 'Noor Ahmad', 'F0002', 'Two', 'Female'],
+    ]), 'Student Entry')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg No', 'Student Name', 'Monthly Fee', 'Arrears', 'Total Payable', 'Received', 'Payment Date'],
+      ['26001', 'Ali Raza', '1500', '0', '1500', '1500', '2026-10-05'],
+      ['26002', 'Ayesha Noor', '1600', '500', '2100', '1000', '2026-10-08'],
+    ]), 'Oct 2026 Fee History')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg No', 'Name', 'Monthly Fee', 'Arrears', 'Total Payable', 'Received'],
+      ['26001', 'Ali Raza', '1500', '0', '1500', '0'],
+      ['26002', 'Ayesha Noor', '1600', '1100', '2700', '0'],
+    ]), 'Arrears Nov 2026')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg No', 'Name', 'Class', 'English Written', 'English Oral', 'Math Written'],
+      ['26001', 'Ali Raza', 'One', '85', '40', '92'],
+      ['26002', 'Ayesha Noor', 'Two', '78', '35', '88'],
+    ]), 'First Term Gazette')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Notes', 'Details'],
+      ['School', 'AMS Model School'],
+    ]), 'Read Me')
+
+    const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const inspection = inspectWorkbook(buffer)
+    expect(inspection.hasMultiSheetData).toBe(true)
+    expect(inspection.sheetRoles['Fee Structure'].role).toBe('fee_structure')
+    expect(inspection.sheetRoles['Student Entry'].role).toBe('students')
+    expect(inspection.sheetRoles['Oct 2026 Fee History'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['Arrears Nov 2026'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['First Term Gazette'].role).toBe('results')
+    expect(inspection.sheetRoles['Read Me'].role).toBe('ignore')
+
+    const parsed = parseFullWorkbook(buffer)
+    expect(parsed.students).toHaveLength(2)
+    expect(parsed.settings.feeRates.One).toBe(1500)
+    expect(parsed.settings.paperFundRates.One).toBe(500)
+    expect(parsed.meta.monthsDetected).toContain('October 2026')
+    expect(parsed.meta.monthsDetected).toContain('November 2026')
+    expect(parsed.bills.find((b) => b.studentId === '26001' && b.month === 'October 2026').paymentStatus).toBe('Paid')
+    expect(parsed.bills.find((b) => b.studentId === '26002' && b.month === 'November 2026').arrears).toBe(1100)
+    expect(parsed.payments).toHaveLength(2)
+    expect(parsed.marks.length).toBeGreaterThanOrEqual(4)
+    expect(parsed.marks.find((m) => m.studentId === '26001' && m.subject === 'English')).toMatchObject({
+      written: 85,
+      oral: 40,
+      term: 'First Term',
+      className: 'One',
+    })
+  })
+
+  it('syncs imported exam marks via importResults when legacy Apps Script importData returns without marksImported', async () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn() })
+    vi.stubGlobal('navigator', { onLine: true })
+
+    const calls = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push(body.action)
+      if (body.action === 'importData') {
+        return { ok: true, json: async () => ({ ok: true, data: { imported: 1, updated: 0, skipped: 0 } }) }
+      }
+      if (body.action === 'importResults') {
+        return { ok: true, json: async () => ({ ok: true, data: { imported: body.data.marks.length } }) }
+      }
+      return { ok: true, json: async () => ({ ok: true, data: {} }) }
+    }))
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    await sheets.importData({
+      duplicateMode: 'overwrite',
+      students: [{ id: '26001', regNo: '26001', name: 'Ali Raza', fatherName: 'Imran', familyId: 'F0001', className: 'One' }],
+      bills: [],
+      payments: [],
+      marks: [{ id: '26001-First Term-English', studentId: '26001', term: 'First Term', subject: 'English', written: 85, oral: 40 }],
+    })
+
+    expect(calls).toContain('importData')
+    expect(calls).toContain('importResults')
   })
 })
