@@ -223,6 +223,11 @@ const CLASS_TAB_NAME_REGEX = /^(?:class\s*[-:]?\s*|grade\s*[-:]?\s*|std\s*[-:]?\
 const NON_STUDENT_SHEET_REGEX = /(?:^|\b)(?:result|results|gazz?ett?e?|gu?azz?ett?e?|marks?|exam|assessment|fee\s*structure|fee\s*rates?|fee\s*hist(?:ory|ry)|arr?e?ars?|arrers?|settings|summary|instructions|read\s*me|overview)(?:\b|$)/i
 const YEAR_TAB_REGEX = /^(?:session\s*|year\s*|fy\s*)?(20\d{2})(?:\s*[-–/]\s*(?:20)?\d{2})?$/i
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
 const MONTH_PATTERNS = [
   ['January', /(?:^|[^a-z])(?:january|jan)(?![a-z])/i],
   ['February', /(?:^|[^a-z])(?:february|feb)(?![a-z])/i],
@@ -243,7 +248,7 @@ export function detectMonthFromText(text = '', fallbackYear = new Date().getFull
   if (!str) return ''
   for (const [monthName, regex] of MONTH_PATTERNS) {
     if (regex.test(str)) {
-      const yearMatch = str.match(/(?:^|[^0-9])(20\d{2})(?![0-9])/) || str.match(/(?:^|[-/_a-z])(\d{2})(?![0-9])/i)
+      const yearMatch = str.match(/(?:^|[^0-9])(20\d{2})(?![0-9])/) || str.match(/(?:^|[-/_a-z])(1[5-9]|[2-4]\d)(?![0-9])/i)
       let year = fallbackYear
       if (yearMatch) {
         const rawYear = Number(yearMatch[1])
@@ -252,6 +257,53 @@ export function detectMonthFromText(text = '', fallbackYear = new Date().getFull
       return `${monthName} ${year}`
     }
   }
+
+  // ISO dates: 2026-04-01, 2026/04/01, 2026-04
+  const isoMatch = str.match(/^(20\d{2})[-/](\d{1,2})(?:[-/]\d{1,2})?(?:\s.*)?$/)
+  if (isoMatch) {
+    const year = Number(isoMatch[1])
+    const m = Number(isoMatch[2])
+    if (m >= 1 && m <= 12 && year >= 2005 && year <= 2045) {
+      return `${MONTH_NAMES[m - 1]} ${year}`
+    }
+  }
+
+  // Month/Year numeric: 04/2026, 4-2026, 04/26, 4-26
+  const monthYearMatch = str.match(/^(\d{1,2})([-/.])(20\d{2}|1[5-9]|[2-4]\d)$/)
+  if (monthYearMatch) {
+    const m = Number(monthYearMatch[1])
+    const rawY = Number(monthYearMatch[3])
+    const year = monthYearMatch[3].length === 4 ? rawY : 2000 + rawY
+    if (m >= 1 && m <= 12 && year >= 2005 && year <= 2045) {
+      return `${MONTH_NAMES[m - 1]} ${year}`
+    }
+  }
+
+  // Full numeric dates from Excel ({ raw: false } -> M/D/YY) or DD-MM-YYYY
+  const fullDateMatch = str.match(/^(\d{1,2})([-/.])(\d{1,2})\2(20\d{2}|1[5-9]|[2-4]\d)(?:\s.*)?$/)
+  if (fullDateMatch) {
+    const [, p1, sep, p2, pYear] = fullDateMatch
+    const a = Number(p1)
+    const b = Number(p2)
+    const rawY = Number(pYear)
+    const year = pYear.length === 4 ? rawY : 2000 + rawY
+    if (year >= 2005 && year <= 2045) {
+      let monthNum = 0
+      if (a > 12 && b >= 1 && b <= 12) {
+        monthNum = b
+      } else if (b > 12 && a >= 1 && a <= 12) {
+        monthNum = a
+      } else if (a >= 1 && a <= 12 && b >= 1 && b <= 12) {
+        // SheetJS default SSF formats dates as M/D/YY; padded DD-MM-YYYY uses '-' with 2-digit day/month and 4-digit year
+        const looksLikeDmyHyphen = sep === '-' && p1.length === 2 && p2.length === 2 && pYear.length === 4
+        monthNum = looksLikeDmyHyphen ? b : a
+      }
+      if (monthNum >= 1 && monthNum <= 12) {
+        return `${MONTH_NAMES[monthNum - 1]} ${year}`
+      }
+    }
+  }
+
   return ''
 }
 
@@ -264,10 +316,26 @@ export function detectTermFromText(text = '') {
   return ''
 }
 
+const isRealNameValue = (value) => {
+  const s = String(value ?? '').trim()
+  if (!s) return false
+  if (/^(?:0+|[-—_.]+|n\/?a|nil|none|unknown|null|undefined|nan|#ref!|#n\/a|#value!|#div\/0!|#name\?|#num!)$/i.test(s)) return false
+  return /[a-z0-9]/i.test(s)
+}
 const normFatherName = (value) => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
 const isRealFatherName = (value) => {
   const norm = normFatherName(value)
-  return Boolean(norm && norm !== '—' && norm !== '-' && norm !== 'n/a' && norm !== 'na' && norm !== 'unknown' && norm !== 'nil')
+  return Boolean(norm && isRealNameValue(norm))
+}
+const cleanPersonMatchKey = (value) => {
+  if (!isRealNameValue(value)) return ''
+  return String(value)
+    .toLowerCase()
+    .replace(/\b(?:s\/o|d\/o|w\/o|son\s+of|daughter\s+of|mr\.?|mrs\.?|ms\.?|miss|dr\.?|haji|prof\.?|master|baby)\b/gi, ' ')
+    .replace(/\b(?:mohd|mohammad|mohammed|muhammed|md|m)\.?\b/gi, 'muhammad')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 function inferClassNameFromSheetTitle(sheetName = '') {
@@ -337,7 +405,7 @@ function classifyWorkbookSheet(name = '', headers = [], rows = [], mapping = {},
   }
 
   const isFeeHistoryName = /fee\s*register|fee\s*hist(?:ory|ry)|arr?e?ars?|arrers?|collection|ledger|monthly\s*fee|dues|challan|voucher|history/i.test(trimmed)
-  const hasMonthHeader = lowerHeaders.some((h) => h === 'month' || h === 'monthyear' || h === 'feemonth')
+  const hasMonthHeader = lowerHeaders.some((h) => h === 'month' || h === 'monthyear' || h === 'feemonth' || h === 'billingmonth' || h === 'period')
   const hasWideMonthHeaders = headers.filter((h) => Boolean(detectMonthFromText(h, detectedYear || undefined))).length >= 2
   const isClassTab = Boolean(inferClassNameFromSheetTitle(trimmed))
   const isPrimaryRosterName = /(?:^|\b)(?:fee\s*entry|student\s*entry|data\s*entry|entry|students?|admission|enrol?l?ment|master|roster)(?:\b|$)/i.test(trimmed)
@@ -365,9 +433,11 @@ function classifyWorkbookSheet(name = '', headers = [], rows = [], mapping = {},
 
   if (
     isFeeHistoryName
-    || hasWideMonthHeaders
-    || (hasMonthHeader && hasFeeColumns)
-    || (detectedMonth && !isClassTab && !isPrimaryRosterName && (hasFeeColumns || hasPrimaryStudentSheet))
+    || (!isPrimaryRosterName && (
+      hasWideMonthHeaders
+      || (hasMonthHeader && hasFeeColumns)
+      || (detectedMonth && !isClassTab && (hasFeeColumns || hasPrimaryStudentSheet))
+    ))
   ) {
     return { role: 'fee_history', detectedMonth: detectedMonth || '', detectedTerm: '', detectedYear, reason: detectedMonth ? `Monthly fee / arrears (${detectedMonth})` : 'Monthly fee / arrears history' }
   }
@@ -404,13 +474,123 @@ function detectHeaderRowIndex(matrix = []) {
   return bestRow
 }
 
+const SUB_HEADER_TOKEN_REGEX = /^(?:fee|tuition|tuition\s*fee|monthly\s*fee|paid|received|recv|recvd|deposit|deposited|arrear|arrears|prev|due|dues|bal|balance|rem|remaining|total|payable|net|bill|date|paid\s*date|w|o|written|oral|theory|practical|viva|obt|obtained|max|status)$/i
+
+function buildMergedHeaderValueMap(merges = [], matrix = [], rowIdx) {
+  const map = new Map()
+  for (const merge of merges) {
+    if (merge.s.r <= rowIdx && merge.e.r >= rowIdx) {
+      const val = String(matrix[merge.s.r]?.[merge.s.c] ?? '').trim()
+      if (!val) continue
+      const spanCols = merge.e.c - merge.s.c + 1
+      // Ignore full-width report title banners merged across >6 cols when not a month header
+      if (spanCols > 6 && !detectMonthFromText(val) && /(?:school|statement|register|gazette|report|academy|model)/i.test(val)) {
+        continue
+      }
+      for (let c = merge.s.c; c <= merge.e.c; c++) {
+        map.set(c, val)
+      }
+    }
+  }
+  return map
+}
+
 function sheetToHeaderRows(sheet, explicitHeaderRow) {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false })
   if (!matrix.length) return { headerRowIndex: 0, headers: [], rows: [], matrix: [] }
-  const headerRowIndex = explicitHeaderRow !== undefined ? Number(explicitHeaderRow) : detectHeaderRowIndex(matrix)
-  const rawHeaderRow = Array.isArray(matrix[headerRowIndex]) ? matrix[headerRowIndex] : []
+  const merges = sheet?.['!merges'] || []
+  const detectedRow = explicitHeaderRow !== undefined ? Number(explicitHeaderRow) : detectHeaderRowIndex(matrix)
+  let effectiveHeaderRow = detectedRow
+  let dataStartRow = detectedRow + 1
+
+  const rawRow = Array.isArray(matrix[detectedRow]) ? matrix[detectedRow] : []
+  const maxCols = Math.max(
+    rawRow.length,
+    detectedRow > 0 && Array.isArray(matrix[detectedRow - 1]) ? matrix[detectedRow - 1].length : 0,
+    detectedRow + 1 < matrix.length && Array.isArray(matrix[detectedRow + 1]) ? matrix[detectedRow + 1].length : 0,
+  )
+
+  let combinedHeaderCells = Array.from({ length: maxCols }, (_, idx) => String(rawRow[idx] ?? '').trim())
+
+  if (explicitHeaderRow === undefined) {
+    // Case A: Row above detectedRow is a group header row (e.g. merged "April 2026" above Fee/Paid/Bal, or vertical Name/Reg)
+    if (detectedRow > 0) {
+      const parentRow = Array.isArray(matrix[detectedRow - 1]) ? matrix[detectedRow - 1] : []
+      const parentMergeMap = buildMergedHeaderValueMap(merges, matrix, detectedRow - 1)
+      const parentNonEmptyCount = parentRow.map((c) => String(c ?? '').trim()).filter(Boolean).length
+      const hasVerticalMergeIntoCurrent = merges.some((m) => m.s.r === detectedRow - 1 && m.e.r >= detectedRow)
+      const subHeaderHits = combinedHeaderCells.filter((cell) => SUB_HEADER_TOKEN_REGEX.test(cell)).length
+      const parentLooksLikeTitleBanner = parentNonEmptyCount === 1
+        && !hasVerticalMergeIntoCurrent
+        && !detectMonthFromText(String(parentRow.find((c) => String(c ?? '').trim()) || ''))
+        && /(?:school|statement|register|gazette|report|academy|model)/i.test(String(parentRow.find((c) => String(c ?? '').trim()) || ''))
+
+      if (!parentLooksLikeTitleBanner && (hasVerticalMergeIntoCurrent || subHeaderHits >= 2 || (parentNonEmptyCount >= 2 && combinedHeaderCells.some((c) => !c)))) {
+        let lastParentGroup = ''
+        let lastGroupStart = -1
+        combinedHeaderCells = combinedHeaderCells.map((childVal, idx) => {
+          const directOrMergedParent = parentMergeMap.get(idx) ?? String(parentRow[idx] ?? '').trim()
+          let parentVal = directOrMergedParent
+          if (directOrMergedParent) {
+            lastParentGroup = directOrMergedParent
+            lastGroupStart = idx
+          } else if (SUB_HEADER_TOKEN_REGEX.test(childVal) && lastParentGroup && idx - lastGroupStart <= 4) {
+            parentVal = lastParentGroup
+          } else if (!SUB_HEADER_TOKEN_REGEX.test(childVal)) {
+            lastParentGroup = ''
+          }
+          if (!childVal && parentVal) return parentVal
+          if (childVal && parentVal && cleanHeaderKey(childVal) !== cleanHeaderKey(parentVal)) {
+            if (!childVal.toLowerCase().includes(parentVal.toLowerCase())) {
+              return `${parentVal} ${childVal}`
+            }
+          }
+          return childVal
+        })
+      }
+    }
+
+    // Case B: Row immediately below detectedRow is a sub-header row (e.g. Fee | Paid | Bal or Written | Oral)
+    if (dataStartRow < matrix.length) {
+      const nextRow = Array.isArray(matrix[dataStartRow]) ? matrix[dataStartRow] : []
+      const nextCells = Array.from({ length: maxCols }, (_, idx) => String(nextRow[idx] ?? '').trim())
+      const nextSubHits = nextCells.filter((c) => SUB_HEADER_TOKEN_REGEX.test(c)).length
+      const headerMergeMap = buildMergedHeaderValueMap(merges, matrix, detectedRow)
+      const identityColsEmptyInNext = combinedHeaderCells.every((h, idx) => {
+        const clean = cleanHeaderKey(h)
+        if (/^(?:studentname|name|regno|registrationno|fathersname|fathername|srno|rollno)$/.test(clean)) {
+          return !nextCells[idx] || SUB_HEADER_TOKEN_REGEX.test(nextCells[idx])
+        }
+        return true
+      })
+      if (nextSubHits >= 2 && identityColsEmptyInNext) {
+        let lastGroup = ''
+        let lastGroupCol = -1
+        combinedHeaderCells = combinedHeaderCells.map((parentCell, idx) => {
+          const baseParent = headerMergeMap.get(idx) ?? parentCell
+          const subCell = nextCells[idx]
+          if (baseParent) {
+            lastGroup = baseParent
+            lastGroupCol = idx
+          } else if (SUB_HEADER_TOKEN_REGEX.test(subCell) && lastGroup && idx - lastGroupCol <= 4) {
+            lastGroup = lastGroup
+          } else if (!SUB_HEADER_TOKEN_REGEX.test(subCell)) {
+            lastGroup = ''
+          }
+          const effectiveParent = baseParent || (SUB_HEADER_TOKEN_REGEX.test(subCell) ? lastGroup : '')
+          if (!subCell) return effectiveParent
+          if (!effectiveParent) return subCell
+          if (cleanHeaderKey(subCell) === cleanHeaderKey(effectiveParent)) return effectiveParent
+          if (subCell.toLowerCase().includes(effectiveParent.toLowerCase())) return subCell
+          return `${effectiveParent} ${subCell}`
+        })
+        dataStartRow += 1
+      }
+    }
+  }
+
   const seen = new Map()
-  const headers = rawHeaderRow.map((cell, idx) => {
+  const headers = combinedHeaderCells.map((cell, idx) => {
     const base = String(cell ?? '').trim() || `Column ${idx + 1}`
     const count = (seen.get(base) || 0) + 1
     seen.set(base, count)
@@ -419,8 +599,8 @@ function sheetToHeaderRows(sheet, explicitHeaderRow) {
 
   // Record vertical merges (s.c === e.c) so callers can fill merged class/father/family cells safely
   const verticalMergeValues = new Map()
-  for (const merge of sheet?.['!merges'] || []) {
-    if (merge.s.c !== merge.e.c || merge.s.r <= headerRowIndex) continue
+  for (const merge of merges) {
+    if (merge.s.c !== merge.e.c || merge.s.r < dataStartRow) continue
     const val = String(matrix[merge.s.r]?.[merge.s.c] ?? '').trim()
     if (!val) continue
     for (let r = merge.s.r + 1; r <= merge.e.r; r++) {
@@ -429,14 +609,14 @@ function sheetToHeaderRows(sheet, explicitHeaderRow) {
   }
 
   const rows = []
-  for (let r = headerRowIndex + 1; r < matrix.length; r++) {
-    const rawRow = Array.isArray(matrix[r]) ? matrix[r] : []
-    const hasAnyValue = rawRow.some((cell) => String(cell ?? '').trim() !== '')
+  for (let r = dataStartRow; r < matrix.length; r++) {
+    const rawDataRow = Array.isArray(matrix[r]) ? matrix[r] : []
+    const hasAnyValue = rawDataRow.some((cell) => String(cell ?? '').trim() !== '')
     if (!hasAnyValue) continue
     const obj = {}
     const mergedFallback = {}
     headers.forEach((h, idx) => {
-      obj[h] = rawRow[idx] ?? ''
+      obj[h] = rawDataRow[idx] ?? ''
       if (!String(obj[h]).trim() && verticalMergeValues.has(`${r}:${idx}`)) {
         mergedFallback[h] = verticalMergeValues.get(`${r}:${idx}`)
       }
@@ -444,7 +624,7 @@ function sheetToHeaderRows(sheet, explicitHeaderRow) {
     Object.defineProperty(obj, '__mergedFallback', { value: mergedFallback, enumerable: false })
     rows.push(obj)
   }
-  return { headerRowIndex, headers, rows, matrix }
+  return { headerRowIndex: effectiveHeaderRow, headers, rows, matrix }
 }
 
 function suggestMappingFromHeaders(headers = []) {
@@ -662,11 +842,14 @@ export function parseWorkbook(buffer, options = {}) {
           return allowVerticalMerge ? String(merged[col] ?? '').trim() : ''
         }
 
-        const name = getVal('name')
-        const rawRegNo = getVal('regNo')
+        const rawNameCell = getVal('name')
+        const rawRegCell = getVal('regNo')
+        const name = isRealNameValue(rawNameCell) ? rawNameCell : ''
+        const rawRegNo = isRealNameValue(rawRegCell) ? rawRegCell : ''
         const nonEmptyCells = Object.values(row).map((v) => String(v ?? '').trim()).filter(Boolean)
         const bannerText = nonEmptyCells.length <= 2 ? nonEmptyCells[0] || '' : ''
-        const fatherCandidate = getVal('fatherName', true)
+        const rawFatherCandidate = getVal('fatherName', true)
+        const fatherCandidate = isRealFatherName(rawFatherCandidate) ? rawFatherCandidate : ''
 
         // Skip repeated header rows inside large registers
         if (
@@ -691,10 +874,10 @@ export function parseWorkbook(buffer, options = {}) {
 
         if (!name && !rawRegNo) continue
         // Skip empty-name template/formula rows when the sheet has a Student Name column
-        if (mapping.name && !name && !fatherCandidate) continue
+        if (mapping.name && !name && (!fatherCandidate || !rawRegNo)) continue
         // Skip summary/total rows and "* Father [F0001]" family headers inside student sheets
         if (
-          /^(?:total|grand\s*total|sub\s*total|summary|page\s*total|monthly\s*total|class\s*total|total\s*students?|total\s*fee|balance|b\/f|c\/f|average)$/i.test(name)
+          /^(?:total|grand\s*total|sub\s*total|net\s*total|summary|page\s*total|monthly\s*total|class\s*total|total\s*students?|total\s*fee|balance(?:\s*[bc]\/f)?|brought\s*forward|carried\s*forward|b\/f|c\/f|average|sr\.?\s*no\.?|s\.?\s*no\.?|prepared\s*by|checked\s*by)$/i.test(name)
           || (/^\*/.test(name) && /\[F?\d+\]/i.test(name))
         ) {
           continue
@@ -1420,19 +1603,109 @@ export function parseFullWorkbook(buffer, options = {}) {
     paymentById.set(String(payment.id), payment)
   }
 
+  const monthsDetectedSet = new Set()
+
   if (studentSheets.length > 0) {
     const primaryStudentSheetName = studentSheets.find((n) => /fee entry/i.test(n)) || studentSheets[0]
-    const seenStudentSheetParsed = new Set()
     const mappingBySheet = options.mappingBySheet || {}
+
+    const canonicalByExplicitReg = new Map()
+    const canonicalByNameFather = new Map()
+    const canonicalByCleanNameFather = new Map()
+    const canonicalByNameClass = new Map()
+    const canonicalByNameOnly = new Map()
+    const ambiguousCanonNames = new Set()
+    const aliasStudentIdMap = new Map()
+
+    const registerCanonicalStudent = (stu, hasExplicitRegNo) => {
+      const regKey = String(stu.regNo || stu.id || '').trim()
+      if (hasExplicitRegNo && regKey) canonicalByExplicitReg.set(regKey, stu)
+      const sKey = String(stu.name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+      const fKey = normFatherName(stu.fatherName)
+      const cName = cleanPersonMatchKey(stu.name)
+      const cFather = cleanPersonMatchKey(stu.fatherName)
+      const cClass = String(stu.className || '').trim().toLowerCase()
+      if (sKey) {
+        if (isRealFatherName(fKey) && !canonicalByNameFather.has(`${sKey}|${fKey}`)) {
+          canonicalByNameFather.set(`${sKey}|${fKey}`, stu)
+        }
+        if (cName && cFather && !canonicalByCleanNameFather.has(`${cName}|${cFather}`)) {
+          canonicalByCleanNameFather.set(`${cName}|${cFather}`, stu)
+        }
+        if (cClass && cClass !== 'general' && !canonicalByNameClass.has(`${sKey}|${cClass}`)) {
+          canonicalByNameClass.set(`${sKey}|${cClass}`, stu)
+        }
+        if (canonicalByNameOnly.has(sKey) && canonicalByNameOnly.get(sKey) !== stu) ambiguousCanonNames.add(sKey)
+        else canonicalByNameOnly.set(sKey, stu)
+      }
+    }
+
+    const findMatchingCanonical = (stu, hasExplicitRegNo) => {
+      const regKey = String(stu.regNo || stu.id || '').trim()
+      if (hasExplicitRegNo && regKey && canonicalByExplicitReg.has(regKey)) {
+        return canonicalByExplicitReg.get(regKey)
+      }
+      const sKey = String(stu.name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+      const fKey = normFatherName(stu.fatherName)
+      const cName = cleanPersonMatchKey(stu.name)
+      const cFather = cleanPersonMatchKey(stu.fatherName)
+      const cClass = String(stu.className || '').trim().toLowerCase()
+      if (sKey && isRealFatherName(fKey)) {
+        if (canonicalByNameFather.has(`${sKey}|${fKey}`)) return canonicalByNameFather.get(`${sKey}|${fKey}`)
+        if (cName && cFather && canonicalByCleanNameFather.has(`${cName}|${cFather}`)) return canonicalByCleanNameFather.get(`${cName}|${cFather}`)
+        return null
+      }
+      if (sKey && cClass && cClass !== 'general' && canonicalByNameClass.has(`${sKey}|${cClass}`)) {
+        return canonicalByNameClass.get(`${sKey}|${cClass}`)
+      }
+      if (sKey && !ambiguousCanonNames.has(sKey) && canonicalByNameOnly.has(sKey)) {
+        const candidate = canonicalByNameOnly.get(sKey)
+        if (!isRealFatherName(fKey) || !isRealFatherName(candidate.fatherName) || normFatherName(candidate.fatherName) === fKey) {
+          return candidate
+        }
+      }
+      return null
+    }
+
+    const mergeIntoCanonical = (target, incoming, hasExplicitRegNo) => {
+      if (hasExplicitRegNo && incoming.regNo) {
+        target.id = incoming.regNo
+        target.regNo = incoming.regNo
+      }
+      if (isRealFatherName(incoming.fatherName) && !isRealFatherName(target.fatherName)) target.fatherName = incoming.fatherName
+      if (incoming.familyId && !target.familyId) target.familyId = incoming.familyId
+      if (incoming.className && incoming.className !== 'General') target.className = incoming.className
+      if (incoming.status && incoming.status !== 'Active') target.status = incoming.status
+      if (incoming.exemptionStatus && !target.exemptionStatus) target.exemptionStatus = incoming.exemptionStatus
+      if (incoming.discountPercent && !target.discountPercent) target.discountPercent = incoming.discountPercent
+      if (incoming.admissionDate && !target.admissionDate) target.admissionDate = incoming.admissionDate
+    }
+
+    const perSheetRowMeta = new Map()
     for (const sName of studentSheets) {
       const sheetMapOverride = mappingBySheet[sName] || (sName === primaryStudentSheetName ? options.mapping : undefined)
       const parsedSheet = parseWorkbook(buffer, {
         sheetName: sName,
         ...(sheetMapOverride ? { mapping: sheetMapOverride } : {}),
       })
+      const hasExplicitRegNo = !parsedSheet.meta?.autoGeneratedRegNos
+      const localIdToCanon = new Map()
+
       for (const s of parsedSheet.students || []) {
-        output.students.push(s)
+        const match = findMatchingCanonical(s, hasExplicitRegNo)
+        if (match) {
+          mergeIntoCanonical(match, s, hasExplicitRegNo)
+          aliasStudentIdMap.set(String(s.id), String(match.id))
+          localIdToCanon.set(String(s.id), match)
+          registerCanonicalStudent(match, hasExplicitRegNo)
+        } else {
+          output.students.push(s)
+          aliasStudentIdMap.set(String(s.id), String(s.id))
+          localIdToCanon.set(String(s.id), s)
+          registerCanonicalStudent(s, hasExplicitRegNo)
+        }
       }
+
       if (sName === primaryStudentSheetName && parsedSheet.meta) {
         output.meta.sheetName = sName
         output.meta.headers = parsedSheet.meta.headers || []
@@ -1443,41 +1716,253 @@ export function parseFullWorkbook(buffer, options = {}) {
       if (parsedSheet.settings?.feeRates) {
         output.settings.feeRates = { ...parsedSheet.settings.feeRates, ...output.settings.feeRates }
       }
-      for (const b of parsedSheet.bills || []) {
-        if (!seenStudentSheetParsed.has(b.id)) {
-          seenStudentSheetParsed.add(b.id)
-          addBill(b)
+
+      // Check if this student sheet itself carries Month / Payment Date / wide monthly columns
+      const { headers: rawHeaders, rows: rawSheetRows } = sheetToHeaderRows(workbook.Sheets[sName])
+      const sMapping = sheetMapOverride || inspection.suggestedMappingBySheet[sName] || suggestMappingFromHeaders(rawHeaders)
+      const sMonthCol = rawHeaders.find((h) => /^(?:month(?:\s*(?:name|year))?|fee\s*month|billing\s*month|for\s*(?:the\s*)?month|period|monthyear)$/i.test(h.trim()))
+      const sRemainingCol = rawHeaders.find((h) => /remaining|balance|due/i.test(h) && !/prev|arrears/i.test(h))
+      const sWideMonthHeaders = rawHeaders.filter((h) => Boolean(detectMonthFromText(h, fallbackYear)))
+
+      if (sMonthCol || sWideMonthHeaders.length >= 2) {
+        perSheetRowMeta.set(sName, { rawHeaders, rawSheetRows, sMapping, sMonthCol, sRemainingCol, sWideMonthHeaders, localIdToCanon, hasExplicitRegNo })
+      } else {
+        const payDateMonthMap = new Map()
+        for (const p of parsedSheet.payments || []) {
+          const canonId = aliasStudentIdMap.get(String(p.studentId)) || p.studentId
+          const inferredM = detectMonthFromText(p.date, fallbackYear) || p.month || defaultMonth
+          if (inferredM && inferredM !== defaultMonth) payDateMonthMap.set(String(p.studentId), inferredM)
+          const mKey = inferredM.replace(/\s+/g, '-')
+          addPayment({
+            ...p,
+            id: `${canonId}-${mKey}-imported-payment`,
+            studentId: canonId,
+            regNo: canonId,
+            month: inferredM,
+          })
+          monthsDetectedSet.add(inferredM)
+        }
+        for (const b of parsedSheet.bills || []) {
+          const canonId = aliasStudentIdMap.get(String(b.studentId)) || b.studentId
+          const inferredM = payDateMonthMap.get(String(b.studentId)) || detectMonthFromText(b.paymentDate, fallbackYear) || b.month || defaultMonth
+          const mKey = inferredM.replace(/\s+/g, '-')
+          addBill({
+            ...b,
+            id: `${canonId}-${mKey}`,
+            studentId: canonId,
+            regNo: canonId,
+            month: inferredM,
+          })
+          monthsDetectedSet.add(inferredM)
         }
       }
-      for (const p of parsedSheet.payments || []) addPayment(p)
     }
 
-    // If Student Entry lacked a Reg No column, backfill real Reg Nos from Result Gazette (matched by Name + Father Name)
+    // Extract multi-month rows/columns when Fee Entry itself contains Month column or wide monthly columns
+    for (const [sName, info] of perSheetRowMeta.entries()) {
+      const { rawSheetRows, sMapping, sMonthCol, sRemainingCol, sWideMonthHeaders } = info
+      const wideGroups = new Map()
+      if (sWideMonthHeaders.length >= 2) {
+        for (const h of sWideMonthHeaders) {
+          const mLabel = detectMonthFromText(h, fallbackYear)
+          if (!wideGroups.has(mLabel)) wideGroups.set(mLabel, {})
+          const grp = wideGroups.get(mLabel)
+          if (/paid|received|recv|deposit/i.test(h)) grp.received = h
+          else if (/arrear|prev|bf/i.test(h)) grp.arrears = h
+          else if (/payable|total|net|bill/i.test(h)) grp.totalPayable = h
+          else if (/remain|balance/i.test(h)) grp.remaining = h
+          else if (/date/i.test(h)) grp.date = h
+          else if (!grp.monthlyFee) grp.monthlyFee = h
+        }
+      }
+      const hasAnyExplicitPaid = [...wideGroups.values()].some((g) => Boolean(g.received))
+      const hasSheetFeeCol = Boolean(sMapping.monthlyFee && !detectMonthFromText(sMapping.monthlyFee, fallbackYear))
+
+      let currentInlineMonth = ''
+      for (const row of rawSheetRows) {
+        const merged = row.__mergedFallback || {}
+        const getVal = (col, allowMerge = false) => {
+          if (!col) return ''
+          const direct = String(row[col] ?? '').trim()
+          return direct || (allowMerge ? String(merged[col] ?? '').trim() : '')
+        }
+        const regNo = getVal(sMapping.regNo)
+        const sNameVal = getVal(sMapping.name)
+        const fNameVal = getVal(sMapping.fatherName, true)
+        const cNameVal = getVal(sMapping.className, true)
+        const nonEmptyCells = Object.values(row).map((v) => String(v ?? '').trim()).filter(Boolean)
+        if (!regNo && !sNameVal && nonEmptyCells.length === 1) {
+          const inlineM = detectMonthFromText(nonEmptyCells[0], fallbackYear)
+          if (inlineM) currentInlineMonth = inlineM
+          continue
+        }
+        if (!isRealNameValue(sNameVal) && !isRealNameValue(regNo)) continue
+        const probeStu = {
+          regNo: isRealNameValue(regNo) ? regNo : '',
+          id: isRealNameValue(regNo) ? regNo : '',
+          name: isRealNameValue(sNameVal) ? sNameVal : '',
+          fatherName: isRealFatherName(fNameVal) ? fNameVal : '',
+          className: cNameVal,
+        }
+        const canonStu = findMatchingCanonical(probeStu, info.hasExplicitRegNo)
+        if (!canonStu) continue
+
+        if (wideGroups.size >= 2 && !sMonthCol) {
+          for (const [mLabel, cols] of wideGroups.entries()) {
+            const rawFeeCell = getVal(cols.monthlyFee)
+            const rawRecvCell = getVal(cols.received)
+            const isPaidWord = /^(?:paid|yes|ok|done|✓|✔)$/i.test(rawFeeCell)
+            const isNoFeeWord = /^(?:free|no\s*fee|exempt)$/i.test(rawFeeCell)
+            const isBareCollectionCol = Boolean(!cols.received && cols.monthlyFee && !/fee|tuition|bill|due|payable|demand/i.test(cols.monthlyFee) && (hasSheetFeeCol || !hasAnyExplicitPaid))
+            const rowClassFee = cNameVal ? Number(output.settings.feeRates?.[cNameVal] || 0) : Number(output.settings.feeRates?.[canonStu.className] || 0)
+            const sheetBaseTuition = numeric(getVal(sMapping.monthlyFee)) || rowClassFee
+            let tuition = isPaidWord ? sheetBaseTuition : numeric(rawFeeCell) || sheetBaseTuition
+            let received = numeric(rawRecvCell)
+            if (isBareCollectionCol) {
+              received = isPaidWord ? sheetBaseTuition : (isNoFeeWord ? 0 : numeric(rawFeeCell))
+              tuition = sheetBaseTuition || received
+            }
+            const arrears = numeric(getVal(cols.arrears))
+            const explicitPayable = numeric(getVal(cols.totalPayable))
+            const payable = explicitPayable || Math.max(0, tuition + arrears)
+            if (payable === 0 && received === 0 && arrears === 0) continue
+            monthsDetectedSet.add(mLabel)
+            const monthKey = mLabel.replace(/\s+/g, '-')
+            const noFee = isNoFeeWord || isNoFeeStudent(canonStu, output.settings)
+            const cappedRecv = noFee ? 0 : Math.min(payable || received, Math.max(0, received))
+            const remaining = cols.remaining ? Math.max(0, numeric(getVal(cols.remaining))) : Math.max(0, payable - cappedRecv)
+            const payDate = getVal(cols.date)
+            addBill({
+              id: `${canonStu.id}-${monthKey}`,
+              studentId: canonStu.id,
+              regNo: canonStu.regNo || canonStu.id,
+              month: mLabel,
+              tuition: noFee ? 0 : tuition,
+              siblingDiscount: 0,
+              paperFund: 0,
+              examFee: 0,
+              other: 0,
+              arrears: noFee ? 0 : arrears,
+              totalPayable: noFee ? 0 : payable,
+              received: cappedRecv,
+              remaining: noFee ? 0 : remaining,
+              paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || cappedRecv > 0) ? 'Paid' : cappedRecv > 0 ? 'Partial' : 'Unpaid',
+              noFee,
+              paymentDate: payDate,
+            })
+            if (cappedRecv > 0) {
+              addPayment({
+                id: `${canonStu.id}-${monthKey}-imported-payment`,
+                studentId: canonStu.id,
+                regNo: canonStu.regNo || canonStu.id,
+                familyId: canonStu.familyId || '',
+                month: mLabel,
+                amount: cappedRecv,
+                date: payDate || defaultDate.toISOString().slice(0, 10),
+              })
+            }
+          }
+        } else {
+          const payDate = getVal(sMapping.paymentDate)
+          const rowMonth = (sMonthCol ? detectMonthFromText(getVal(sMonthCol), fallbackYear) : '')
+            || (payDate ? detectMonthFromText(payDate, fallbackYear) : '')
+            || currentInlineMonth
+            || defaultMonth
+          const monthKey = rowMonth.replace(/\s+/g, '-')
+          monthsDetectedSet.add(rowMonth)
+          const noFee = isNoFeeStudent(canonStu, output.settings)
+          const tuition = noFee ? 0 : (numeric(getVal(sMapping.monthlyFee)) || Number(output.settings.feeRates?.[canonStu.className] || 0))
+          const discountAmt = noFee ? 0 : Math.round(tuition * numeric(canonStu.discountPercent || getVal(sMapping.discountPercent)) / 100)
+          const paperFund = numeric(getVal(sMapping.paperFund))
+          const other = numeric(getVal(sMapping.other))
+          const arrears = numeric(getVal(sMapping.arrears))
+          const explicitPayable = numeric(getVal(sMapping.totalPayable))
+          const payable = noFee ? 0 : (explicitPayable || Math.max(0, tuition - discountAmt + paperFund + other + arrears))
+          const received = noFee ? 0 : Math.min(payable || numeric(getVal(sMapping.received)), Math.max(0, numeric(getVal(sMapping.received))))
+          const explicitRemaining = sRemainingCol ? getVal(sRemainingCol) : ''
+          const remaining = noFee ? 0 : (explicitRemaining !== '' ? Math.max(0, numeric(explicitRemaining)) : Math.max(0, payable - received))
+          addBill({
+            id: `${canonStu.id}-${monthKey}`,
+            studentId: canonStu.id,
+            regNo: canonStu.regNo || canonStu.id,
+            month: rowMonth,
+            tuition,
+            siblingDiscount: discountAmt,
+            paperFund,
+            examFee: 0,
+            other,
+            arrears,
+            totalPayable: payable,
+            received,
+            remaining,
+            paymentStatus: noFee ? 'No Fee' : remaining === 0 && (payable > 0 || received > 0) ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid',
+            noFee,
+            paymentDate: payDate,
+          })
+          if (received > 0) {
+            addPayment({
+              id: `${canonStu.id}-${monthKey}-imported-payment`,
+              studentId: canonStu.id,
+              regNo: canonStu.regNo || canonStu.id,
+              familyId: canonStu.familyId || '',
+              month: rowMonth,
+              amount: received,
+              date: payDate || defaultDate.toISOString().slice(0, 10),
+            })
+          }
+        }
+      }
+    }
+
+    // If Student Entry lacked a Reg No column, backfill real Reg Nos from Result Gazette / Fee History (matched by Name + Father Name)
     const resultSheetsEarly = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'results')
-    if (output.meta.autoGeneratedRegNos && resultSheetsEarly.length > 0 && output.students.length > 0) {
+    const feeHistoryEarly = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'fee_history')
+    if (output.meta.autoGeneratedRegNos && (resultSheetsEarly.length > 0 || feeHistoryEarly.length > 0) && output.students.length > 0) {
       const regByNameFather = new Map()
+      const regByCleanNameFather = new Map()
       const regByNameOnly = new Map()
       const dupNames = new Set()
+      const addBackfillSource = (rNo, rawName, rawFather) => {
+        const reg = String(rNo || '').trim()
+        if (!isRealNameValue(reg) || !isRealNameValue(rawName)) return
+        const sNameKey = String(rawName).trim().toLowerCase().replace(/\s+/g, ' ')
+        const fKey = normFatherName(rawFather)
+        const cName = cleanPersonMatchKey(rawName)
+        const cFather = cleanPersonMatchKey(rawFather)
+        if (isRealFatherName(fKey)) regByNameFather.set(`${sNameKey}|${fKey}`, reg)
+        if (cName && cFather) regByCleanNameFather.set(`${cName}|${cFather}`, reg)
+        if (regByNameOnly.has(sNameKey) && regByNameOnly.get(sNameKey) !== reg) dupNames.add(sNameKey)
+        else regByNameOnly.set(sNameKey, reg)
+      }
       for (const rName of resultSheetsEarly) {
         const res = parseResultWorkbook(buffer, { sheetName: rName, term: sheetConfig[rName].term || defaultTerm })
         for (const m of res.marks || []) {
-          const rNo = String(m.studentId || '').trim()
-          const sNameKey = String(m.studentName || '').trim().toLowerCase().replace(/\s+/g, ' ')
-          const fKey = normFatherName(m.fatherName)
-          if (!rNo || !sNameKey) continue
-          if (isRealFatherName(fKey)) regByNameFather.set(`${sNameKey}|${fKey}`, rNo)
-          if (regByNameOnly.has(sNameKey) && regByNameOnly.get(sNameKey) !== rNo) dupNames.add(sNameKey)
-          else regByNameOnly.set(sNameKey, rNo)
+          addBackfillSource(m.studentId, m.studentName, m.fatherName)
+        }
+      }
+      for (const fhName of feeHistoryEarly) {
+        const { headers: fhHeaders, rows: fhRows } = sheetToHeaderRows(workbook.Sheets[fhName])
+        const fhMap = inspection.suggestedMappingBySheet[fhName] || suggestMappingFromHeaders(fhHeaders)
+        if (fhMap.regNo && fhMap.name) {
+          for (const row of fhRows) {
+            const merged = row.__mergedFallback || {}
+            addBackfillSource(row[fhMap.regNo], row[fhMap.name], row[fhMap.fatherName] || merged[fhMap.fatherName])
+          }
         }
       }
       const renamedIds = new Map()
+      const claimedBackfillRegs = new Set()
       for (const stu of output.students) {
         const sKey = String(stu.name || '').trim().toLowerCase().replace(/\s+/g, ' ')
         const fKey = normFatherName(stu.fatherName)
+        const cName = cleanPersonMatchKey(stu.name)
+        const cFather = cleanPersonMatchKey(stu.fatherName)
         const matchedReg = (sKey && isRealFatherName(fKey) && regByNameFather.get(`${sKey}|${fKey}`))
+          || (cName && cFather && regByCleanNameFather.get(`${cName}|${cFather}`))
           || (sKey && !dupNames.has(sKey) && regByNameOnly.get(sKey))
           || ''
-        if (matchedReg && matchedReg !== stu.regNo) {
+        if (matchedReg && matchedReg !== stu.regNo && !claimedBackfillRegs.has(matchedReg)) {
+          claimedBackfillRegs.add(matchedReg)
           renamedIds.set(String(stu.id), matchedReg)
           stu.id = matchedReg
           stu.regNo = matchedReg
@@ -1508,18 +1993,33 @@ export function parseFullWorkbook(buffer, options = {}) {
   // Build student lookup maps from BOTH newly parsed students AND existing school students
   const byRegNo = new Map()
   const byNameAndFather = new Map()
+  const byCleanNameFather = new Map()
+  const byNameAndClass = new Map()
   const byNameOnly = new Map()
   const ambiguousNames = new Set()
 
   const indexStudent = (s) => {
     const reg = String(s.regNo || s.id || '').trim()
-    if (reg && !byRegNo.has(reg)) byRegNo.set(reg, s)
+    if (reg && !byRegNo.has(reg)) {
+      byRegNo.set(reg, s)
+      const noZero = reg.replace(/^0+/, '')
+      if (noZero && !byRegNo.has(noZero)) byRegNo.set(noZero, s)
+    }
     const nameKey = String(s.name || '').trim().toLowerCase().replace(/\s+/g, ' ')
     const fatherKey = normFatherName(s.fatherName)
+    const cName = cleanPersonMatchKey(s.name)
+    const cFather = cleanPersonMatchKey(s.fatherName)
+    const cClass = String(s.className || '').trim().toLowerCase()
     if (nameKey) {
       if (isRealFatherName(fatherKey)) {
         const nf = `${nameKey}|${fatherKey}`
         if (!byNameAndFather.has(nf)) byNameAndFather.set(nf, s)
+      }
+      if (cName && cFather && !byCleanNameFather.has(`${cName}|${cFather}`)) {
+        byCleanNameFather.set(`${cName}|${cFather}`, s)
+      }
+      if (cClass && cClass !== 'general' && !byNameAndClass.has(`${nameKey}|${cClass}`)) {
+        byNameAndClass.set(`${nameKey}|${cClass}`, s)
       }
       if (byNameOnly.has(nameKey)) ambiguousNames.add(nameKey)
       else byNameOnly.set(nameKey, s)
@@ -1528,13 +2028,26 @@ export function parseFullWorkbook(buffer, options = {}) {
   for (const s of output.students) indexStudent(s)
   for (const s of existingStudents) indexStudent(s)
 
-  const resolveStudentFromRow = (regNo, name, fatherName) => {
+  const resolveStudentFromRow = (regNo, name, fatherName, className = '') => {
     const r = String(regNo || '').trim()
-    if (r && byRegNo.has(r)) return byRegNo.get(r)
+    if (r) {
+      if (byRegNo.has(r)) return byRegNo.get(r)
+      const noZero = r.replace(/^0+/, '')
+      if (noZero && byRegNo.has(noZero)) return byRegNo.get(noZero)
+    }
     const nameKey = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
     const fatherKey = normFatherName(fatherName)
+    const cName = cleanPersonMatchKey(name)
+    const cFather = cleanPersonMatchKey(fatherName)
+    const cClass = String(className || '').trim().toLowerCase()
     if (nameKey && isRealFatherName(fatherKey) && byNameAndFather.has(`${nameKey}|${fatherKey}`)) {
       return byNameAndFather.get(`${nameKey}|${fatherKey}`)
+    }
+    if (cName && cFather && byCleanNameFather.has(`${cName}|${cFather}`)) {
+      return byCleanNameFather.get(`${cName}|${cFather}`)
+    }
+    if (nameKey && !isRealFatherName(fatherKey) && cClass && cClass !== 'general' && byNameAndClass.has(`${nameKey}|${cClass}`)) {
+      return byNameAndClass.get(`${nameKey}|${cClass}`)
     }
     if (nameKey && !ambiguousNames.has(nameKey) && byNameOnly.has(nameKey)) {
       return byNameOnly.get(nameKey)
@@ -1545,7 +2058,6 @@ export function parseFullWorkbook(buffer, options = {}) {
   // 3. Parse Monthly Fee History & Arrears sheets
   const feeHistorySheets = inspection.sheetNames.filter((n) => sheetConfig[n].role === 'fee_history')
   output.meta.feeHistorySheets = feeHistorySheets
-  const monthsDetectedSet = new Set()
 
   for (const name of feeHistorySheets) {
     const sheetObj = workbook.Sheets[name]
@@ -1641,11 +2153,11 @@ export function parseFullWorkbook(buffer, options = {}) {
 
     const { headers, rows } = sheetToHeaderRows(sheetObj)
     const mapping = inspection.suggestedMappingBySheet[name] || suggestMappingFromHeaders(headers)
-    const monthCol = headers.find((h) => /^month(?:\s*year)?$/i.test(h.trim()) || /fee\s*month/i.test(h.trim()))
+    const monthCol = headers.find((h) => /^(?:month(?:\s*(?:name|year))?|fee\s*month|billing\s*month|for\s*(?:the\s*)?month|period|monthyear)$/i.test(h.trim()))
     const remainingCol = headers.find((h) => /remaining|balance|due/i.test(h) && !/prev|arrears/i.test(h))
     const wideMonthHeaders = headers.filter((h) => Boolean(detectMonthFromText(h, sheetYear)))
 
-    // Wide multi-month sheet (e.g. Oct Paid, Oct Arrears, Nov Fee, Nov Paid...)
+    // Wide multi-month sheet (e.g. Oct Paid, Oct Arrears, Nov Fee, Nov Paid, or 12-month Jan..Dec yearly registers)
     if (wideMonthHeaders.length >= 2 && !monthCol) {
       const monthGroups = new Map()
       for (const h of wideMonthHeaders) {
@@ -1660,30 +2172,61 @@ export function parseFullWorkbook(buffer, options = {}) {
         else if (!grp.monthlyFee) grp.monthlyFee = h
       }
 
+      const hasAnyExplicitPaidCols = [...monthGroups.values()].some((g) => Boolean(g.received))
+      const hasSheetWideFeeCol = Boolean(mapping.monthlyFee && !detectMonthFromText(mapping.monthlyFee, sheetYear))
+      const isArrearsSheetTitle = /arrear|due|bal|outstanding/i.test(name)
+
       for (const row of rows) {
         const merged = row.__mergedFallback || {}
-        const getVal = (col) => (col ? String(row[col] ?? merged[col] ?? '').trim() : '')
+        const getVal = (col, allowMerge = false) => {
+          if (!col) return ''
+          const direct = String(row[col] ?? '').trim()
+          return direct || (allowMerge ? String(merged[col] ?? '').trim() : '')
+        }
         const regNo = getVal(mapping.regNo)
         const sName = getVal(mapping.name)
-        const fName = getVal(mapping.fatherName)
-        if (!regNo && !sName) continue
-        if (mapping.name && !sName && !fName) continue
-        if (/^(?:total|grand\s*total|summary|sub\s*total|page\s*total)$/i.test(sName) || /^\*/.test(sName)) continue
-        const stu = resolveStudentFromRow(regNo, sName, fName)
-        const studentId = stu ? stu.id : regNo
+        const fName = getVal(mapping.fatherName, true)
+        const cName = getVal(mapping.className, true)
+        if (!isRealNameValue(regNo) && !isRealNameValue(sName)) continue
+        if (mapping.name && !isRealNameValue(sName) && !isRealFatherName(fName)) continue
+        if (/^(?:total|grand\s*total|summary|sub\s*total|page\s*total|monthly\s*total)$/i.test(sName) || /^\*/.test(sName)) continue
+        const stu = resolveStudentFromRow(regNo, sName, fName, cName)
+        const studentId = stu ? stu.id : (isRealNameValue(regNo) ? regNo : '')
         if (!studentId) continue
 
+        const sheetWideFee = hasSheetWideFeeCol ? numeric(getVal(mapping.monthlyFee)) : 0
+        const rowClassFee = cName ? Number(output.settings.feeRates?.[cName] || 0) : Number(output.settings.feeRates?.[stu?.className] || 0)
+        const isPastYearWithoutRate = Boolean(sheetYear && sheetYear < fallbackYear && !sheetWideFee && (!cName || !rowClassFee))
+        const stuBaseTuition = sheetWideFee || (isPastYearWithoutRate ? 0 : rowClassFee)
+
         for (const [mLabel, cols] of monthGroups.entries()) {
-          const tuition = numeric(getVal(cols.monthlyFee)) || (stu ? Number(output.settings.feeRates?.[stu.className] || 0) : 0)
+          const rawFeeCell = getVal(cols.monthlyFee)
+          const rawRecvCell = getVal(cols.received)
+          const isPaidWord = /^(?:paid|yes|ok|done|✓|✔)$/i.test(rawFeeCell)
+          const isNoFeeWord = /^(?:free|no\s*fee|exempt)$/i.test(rawFeeCell)
+          const isSingleBareMonthCol = Boolean(
+            !cols.received
+            && cols.monthlyFee
+            && !/fee|tuition|bill|due|payable|demand/i.test(cols.monthlyFee)
+            && (hasSheetWideFeeCol || !hasAnyExplicitPaidCols)
+            && !isArrearsSheetTitle
+          )
+
+          let tuition = isPaidWord ? (stuBaseTuition || rowClassFee) : (numeric(rawFeeCell) || stuBaseTuition || rowClassFee)
+          let received = numeric(rawRecvCell)
+          if (isSingleBareMonthCol) {
+            received = isPaidWord ? (stuBaseTuition || rowClassFee) : (isNoFeeWord ? 0 : numeric(rawFeeCell))
+            tuition = stuBaseTuition || (received > 0 ? received : rowClassFee)
+          }
+
           const arrears = numeric(getVal(cols.arrears))
           const explicitPayable = numeric(getVal(cols.totalPayable))
-          const received = numeric(getVal(cols.received))
-          const explicitRemaining = cols.remaining ? numeric(getVal(cols.remaining)) : null
+          const explicitRemaining = cols.remaining && getVal(cols.remaining) !== '' ? numeric(getVal(cols.remaining)) : null
           const payable = explicitPayable || Math.max(0, tuition + arrears)
-          if (payable === 0 && received === 0 && arrears === 0) continue
+          if (payable === 0 && received === 0 && arrears === 0 && !isNoFeeWord) continue
           monthsDetectedSet.add(mLabel)
           const monthKey = mLabel.replace(/\s+/g, '-')
-          const noFee = stu ? isNoFeeStudent(stu, output.settings) : false
+          const noFee = isNoFeeWord || (stu ? isNoFeeStudent(stu, output.settings) : false)
           const cappedRecv = noFee ? 0 : Math.min(payable || received, Math.max(0, received))
           const remaining = explicitRemaining !== null ? Math.max(0, explicitRemaining) : Math.max(0, payable - cappedRecv)
           const payDate = getVal(cols.date)
@@ -1721,7 +2264,8 @@ export function parseFullWorkbook(buffer, options = {}) {
       continue
     }
 
-    // Standard Tabular Monthly Fee / Arrears sheet
+    // Standard Tabular Monthly Fee / Arrears sheet (supports Month column, Payment Date month, or inline month section rows)
+    let currentInlineMonth = ''
     for (const row of rows) {
       const merged = row.__mergedFallback || {}
       const getVal = (col, allowMerge = false) => {
@@ -1732,16 +2276,28 @@ export function parseFullWorkbook(buffer, options = {}) {
       const regNo = getVal(mapping.regNo)
       const sName = getVal(mapping.name)
       const fName = getVal(mapping.fatherName, true)
-      if (!regNo && !sName) continue
-      if (mapping.name && !sName && !fName) continue
-      if (/^(?:total|grand\s*total|summary|sub\s*total|page\s*total)$/i.test(sName) || /^\*/.test(sName)) continue
+      const cName = getVal(mapping.className, true)
+      const nonEmptyCells = Object.values(row).map((v) => String(v ?? '').trim()).filter(Boolean)
+      if (!isRealNameValue(regNo) && !isRealNameValue(sName)) {
+        if (nonEmptyCells.length === 1) {
+          const inlineM = detectMonthFromText(nonEmptyCells[0], sheetYear)
+          if (inlineM) currentInlineMonth = inlineM
+        }
+        continue
+      }
+      if (mapping.name && !isRealNameValue(sName) && !isRealFatherName(fName)) continue
+      if (/^(?:total|grand\s*total|summary|sub\s*total|page\s*total|monthly\s*total)$/i.test(sName) || /^\*/.test(sName)) continue
 
-      const stu = resolveStudentFromRow(regNo, sName, fName)
-      const studentId = stu ? stu.id : regNo
+      const stu = resolveStudentFromRow(regNo, sName, fName, cName)
+      const studentId = stu ? stu.id : (isRealNameValue(regNo) ? regNo : '')
       if (!studentId) continue
 
+      const payDate = getVal(mapping.paymentDate)
       const rowMonthRaw = monthCol ? getVal(monthCol) : ''
-      const rowMonth = detectMonthFromText(rowMonthRaw, sheetYear) || sheetMonth
+      const rowMonth = detectMonthFromText(rowMonthRaw, sheetYear)
+        || (payDate ? detectMonthFromText(payDate, sheetYear) : '')
+        || currentInlineMonth
+        || sheetMonth
       monthsDetectedSet.add(rowMonth)
       const monthKey = rowMonth.replace(/\s+/g, '-')
 
@@ -1756,7 +2312,6 @@ export function parseFullWorkbook(buffer, options = {}) {
       const received = noFee ? 0 : Math.min(payable || numeric(getVal(mapping.received)), Math.max(0, numeric(getVal(mapping.received))))
       const explicitRemaining = remainingCol ? getVal(remainingCol) : ''
       const remaining = noFee ? 0 : (explicitRemaining !== '' ? Math.max(0, numeric(explicitRemaining)) : Math.max(0, payable - received))
-      const payDate = getVal(mapping.paymentDate)
 
       addBill({
         id: `${studentId}-${monthKey}`,
@@ -3894,6 +4449,59 @@ export class SheetsAdapter extends LocalAdapter {
     const payload = buildPayload(initialData)
     try {
       const res = await this.request('importData', { ...payload, user: 'Owner' }, token)
+      // If deployed Apps Script is a legacy version (marksImported === undefined) and we have multi-month bills/payments,
+      // replay the full unified dataset via restoreBackup so fee history is preserved too.
+      if (res && res.marksImported === undefined && ((initialData.bills || []).length > 1 || (initialData.payments || []).length > 0)) {
+        try {
+          const liveState = await this.getState()
+          const liveStudents = liveState.students || []
+          const liveIds = new Set(liveStudents.map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean))
+          const incStudents = initialData.students || []
+          const mergedStudents = duplicateMode === 'replace'
+            ? incStudents
+            : [
+                ...liveStudents.map((ex) => {
+                  const k = String(ex.regNo || ex.id || '').trim()
+                  const hit = incStudents.find((s) => String(s.regNo || s.id || '').trim() === k)
+                  return hit ? { ...ex, ...hit, id: k, regNo: k } : ex
+                }),
+                ...incStudents.filter((s) => !liveIds.has(String(s.regNo || s.id || '').trim())),
+              ]
+          const billMap = new Map(duplicateMode === 'replace' ? [] : (liveState.bills || []).map((b) => [String(b.id), b]))
+          for (const b of initialData.bills || []) billMap.set(String(b.id), b)
+          const payMap = new Map(duplicateMode === 'replace' ? [] : (liveState.payments || []).map((p) => [String(p.id), p]))
+          for (const p of initialData.payments || []) payMap.set(String(p.id), p)
+          const markMap = new Map(duplicateMode === 'replace' && (initialData.marks || []).length ? [] : (liveState.marks || []).map((m) => [String(m.id), m]))
+          for (const m of initialData.marks || []) markMap.set(String(m.id), m)
+          const famProtected = protectFamilyAssignments(
+            mergedStudents,
+            duplicateMode === 'replace' ? [] : liveStudents,
+            duplicateMode === 'replace' ? [] : (liveState.families || []),
+            [...payMap.values()],
+            liveState.settings?.familyIdFormat || 'F####',
+          )
+          await this.request('restoreBackup', {
+            backup: {
+              ...liveState,
+              students: famProtected.students,
+              families: famProtected.families,
+              bills: [...billMap.values()],
+              payments: famProtected.payments,
+              marks: [...markMap.values()],
+              settings: {
+                ...(liveState.settings || {}),
+                feeRates: { ...(liveState.settings?.feeRates || {}), ...(initialData.settings?.feeRates || {}) },
+                paperFundRates: { ...(liveState.settings?.paperFundRates || {}), ...(initialData.settings?.paperFundRates || {}) },
+                examFeeRates: { ...(liveState.settings?.examFeeRates || {}), ...(initialData.settings?.examFeeRates || {}) },
+                subjectsByClass: initialData.settings?.subjectsByClass || liveState.settings?.subjectsByClass,
+              },
+            },
+          }, token)
+          return res
+        } catch {
+          // Fall through to legacy marks/settings sync if restoreBackup isn't available
+        }
+      }
       await syncMarksAndSubjectsIfNeeded(res, initialData)
       return res
     } catch (error) {

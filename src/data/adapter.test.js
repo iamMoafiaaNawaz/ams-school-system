@@ -1021,5 +1021,68 @@ describe('student persistence', () => {
     // Marks linked properly from Result Guazette
     expect(parsed.marks.some((m) => m.studentId === '26001' && m.subject === 'English' && m.written === 88)).toBe(true)
   })
+
+  it('deduplicates repeated monthly Fee Entry rows and parses 2-row merged & numeric Excel date month headers', () => {
+    const wb = XLSX.utils.book_new()
+
+    // Fee Entry has repeated monthly rows for the same 2 students plus a Total row & formula-error blank row
+    const feeEntrySheet = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'Family ID', 'Month', 'Monthly Fee', 'Received'],
+      ['Ali Raza', 'Muhammad Imran', 'One', 'F0001', 'April 2026', '1500', '1500'],
+      ['Ali Raza', 'Muhammad Imran', 'One', 'F0001', 'May 2026', '1500', '1000'],
+      ['Ayesha Noor', 'Noor Ahmad', 'Two', 'F0002', 'April 2026', '1600', '1600'],
+      ['Ayesha Noor', 'Noor Ahmad', 'Two', 'F0002', 'May 2026', '1600', '0'],
+      ['Grand Total', '', '', '', '', '6200', '4100'],
+      ['0', '#N/A', '', '', '', '', ''],
+    ])
+    XLSX.utils.book_append_sheet(wb, feeEntrySheet, 'Fee Entry')
+
+    // Yearly 2026 sheet uses 2-row merged headers ("June 2026" merged over Fee/Paid/Bal) and vertical-merged Name/Father
+    const sheet2026 = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'June 2026', '', '', 'July 2026', '', ''],
+      ['', '', '', 'Fee', 'Paid', 'Bal', 'Fee', 'Paid', 'Bal'],
+      ['Ali Raza', 'S/O M. Imran', 'One', '1500', '1500', '0', '1500', '1500', '0'],
+      ['Ayesha Noor', 'Mr. Noor Ahmad', 'Two', '1600', '800', '800', '1600', '0', '1600'],
+    ])
+    sheet2026['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+      { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+      { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
+      { s: { r: 0, c: 3 }, e: { r: 0, c: 5 } },
+      { s: { r: 0, c: 6 }, e: { r: 0, c: 8 } },
+    ]
+    XLSX.utils.book_append_sheet(wb, sheet2026, '2026')
+
+    // Yearly 2025 sheet uses Excel numeric date headers (8/1/25, 9/1/25) + bare collection cells
+    const sheet2025 = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', '8/1/25', '9/1/25'],
+      ['Ali Raza', 'Muhammad Imran', 'Prep', '1400', '1400'],
+    ])
+    XLSX.utils.book_append_sheet(wb, sheet2025, '2025')
+
+    // Result Guazette provides canonical Reg Nos
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg. No.', 'Name', 'Father', 'Class', 'English Written'],
+      ['26001', 'Ali Raza', 'M. Imran', 'One', '90'],
+      ['26002', 'Ayesha Noor', 'Noor Ahmad', 'Two', '85'],
+    ]), 'Result Guazette')
+
+    const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const parsed = parseFullWorkbook(buffer)
+
+    // Exact 2 unique students even though Fee Entry had 4 fee rows + total + blank
+    expect(parsed.students).toHaveLength(2)
+    expect(parsed.students.map((s) => s.regNo).sort()).toEqual(['26001', '26002'])
+
+    // Multi-month bills preserved from BOTH Fee Entry (Apr/May 2026), 2-row merged 2026 (Jun/Jul 2026), AND numeric-date 2025 (Aug/Sep 2025)
+    expect(parsed.meta.monthsDetected).toEqual(
+      expect.arrayContaining(['April 2026', 'May 2026', 'June 2026', 'July 2026', 'August 2025', 'September 2025']),
+    )
+    expect(parsed.bills.find((b) => b.studentId === '26001' && b.month === 'April 2026').paymentStatus).toBe('Paid')
+    expect(parsed.bills.find((b) => b.studentId === '26001' && b.month === 'May 2026').received).toBe(1000)
+    expect(parsed.bills.find((b) => b.studentId === '26002' && b.month === 'June 2026').remaining).toBe(800)
+    expect(parsed.bills.find((b) => b.studentId === '26001' && b.month === 'August 2025').paymentStatus).toBe('Paid')
+    expect(parsed.payments.filter((p) => p.studentId === '26001').length).toBeGreaterThanOrEqual(6)
+  })
 })
 
