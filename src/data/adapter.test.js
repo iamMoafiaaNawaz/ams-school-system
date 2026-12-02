@@ -958,4 +958,68 @@ describe('student persistence', () => {
     expect(calls).toContain('importData')
     expect(calls).toContain('importResults')
   })
+
+  it('classifies yearly fee tabs (2026, 2025, 2024, 2023), Fee Entry, Result Guazette, and Class Result without inflating student count', () => {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'Jan', 'Feb', 'Paid Feb'],
+      ['Ali Raza', 'Imran Khan', 'One', '1500', '1500', '1500'],
+      ['Ayesha Noor', 'Noor Ahmad', 'Two', '1600', '1600', '1600'],
+    ]), '2026')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'Oct', 'Nov', 'Paid Nov'],
+      ['Ali Raza', 'Imran Khan', 'Prep', '1400', '1400', '1400'],
+    ]), '2025')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'Arrears', 'Fee'],
+      ['Ali Raza', 'Imran Khan', 'Nursery', '0', '1300'],
+    ]), '2024')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Name', 'Father', 'Class', 'Notes'],
+      ['Ali Raza', 'Imran Khan', 'PG', 'Archived'],
+    ]), '2023')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Sr No', 'Name', 'Father', 'Family', 'Class', 'Monthly Fee', 'Status'],
+      ['1', 'Ali Raza', 'Imran Khan', 'F0001', 'One', '1500', 'Active'],
+      ['2', 'Ayesha Noor', 'Noor Ahmad', 'F0002', 'Two', '1600', 'Active'],
+      ['3', 'Old Student', 'Tariq', 'F0003', 'One', '1500', 'Left'],
+      ['4', '', '', '', '', '', ''],
+    ]), 'Fee Entry')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg. No.', 'Name', 'Father', 'Class', 'English Written', 'Math Written'],
+      ['26001', 'Ali Raza', 'Imran Khan', 'One', '88', '91'],
+      ['26002', 'Ayesha Noor', 'Noor Ahmad', 'Two', '92', '95'],
+    ]), 'Result Guazette')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Class', 'Total Students', 'Pass', 'Fail'],
+      ['One', '30', '28', '2'],
+      ['Two', '25', '25', '0'],
+    ]), 'Class Result')
+
+    const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const inspection = inspectWorkbook(buffer)
+
+    expect(inspection.candidateStudentSheets).toEqual(['Fee Entry'])
+    expect(inspection.sheetRoles['Fee Entry'].role).toBe('students')
+    expect(inspection.sheetRoles['2026'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['2025'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['2024'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['2023'].role).toBe('ignore')
+    expect(inspection.sheetRoles['Result Guazette'].role).toBe('results')
+    expect(inspection.sheetRoles['Class Result'].role).toBe('ignore')
+
+    const parsed = parseFullWorkbook(buffer)
+    // Only the 3 real rows from Fee Entry (never 2026+2025+2024+2023+Guazette+Class Result, and never blank Sr 4)
+    expect(parsed.students).toHaveLength(3)
+    expect(parsed.students[2].status).toBe('Left School')
+    // Backfilled real Reg Nos from Result Guazette when Fee Entry had no Reg No column
+    expect(parsed.students[0].regNo).toBe('26001')
+    expect(parsed.students[1].regNo).toBe('26002')
+    // Year-scoped months detected properly from 2026 & 2025 sheets
+    expect(parsed.meta.monthsDetected).toContain('February 2026')
+    expect(parsed.meta.monthsDetected).toContain('November 2025')
+    // Marks linked properly from Result Guazette
+    expect(parsed.marks.some((m) => m.studentId === '26001' && m.subject === 'English' && m.written === 88)).toBe(true)
+  })
 })
+

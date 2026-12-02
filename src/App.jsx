@@ -686,18 +686,26 @@ function AppContent() {
     }
   }
 
-  const reparseFullImport = (nextConfig) => {
+  const reparseFullImport = (nextConfig, extra = {}) => {
     if (!importBuffer) return
     setImportFeedback('')
     try {
+      const targetConfig = nextConfig || importSheetConfig
+      const nextMapping = extra.mapping || importMapping
+      const targetSheet = extra.mappingSheet || importSheet
+      const mappingBySheet = extra.mapping && targetSheet ? { [targetSheet]: extra.mapping } : undefined
       const parsed = parseFullWorkbook(importBuffer, {
-        sheetConfig: nextConfig,
+        sheetConfig: targetConfig,
+        ...(mappingBySheet ? { mappingBySheet } : {}),
         existingStudents: state?.students || [],
         existingFamilies: state?.families || [],
         defaultTerm: importTerm,
         sessionLabel: state?.settings?.sessionLabel,
       })
-      setImportSheetConfig(parsed.meta?.sheetConfig || nextConfig)
+      setImportSheetConfig(parsed.meta?.sheetConfig || targetConfig)
+      if (extra.mapping) setImportMapping(nextMapping)
+      else if (parsed.meta?.mapping) setImportMapping(parsed.meta.mapping)
+      if (parsed.meta?.sheetName) setImportSheet(parsed.meta.sheetName)
       setImportRows(parsed)
       setImportErrors(parsed.errors || [])
     } catch (error) {
@@ -10258,6 +10266,18 @@ export function ImportPage({
           <div className="preview-toolbar">
             <div className="flex flex-wrap items-center gap-2">
               <strong>Preview: {imported.students.length} students found</strong>
+              {(() => {
+                const inactiveCount = (imported.students || []).filter((s) => (s.status || 'Active') !== 'Active').length
+                if (inactiveCount > 0) {
+                  const activeCount = imported.students.length - inactiveCount
+                  return (
+                    <span className="text-xs font-semibold text-slate-600">
+                      ({activeCount} active · {inactiveCount} left/passed out)
+                    </span>
+                  )
+                }
+                return null
+              })()}
               {isMultiSheet && (multiSheetBillsCount > 0 || multiSheetMarksCount > 0) && (
                 <span className="text-xs font-bold text-blue-800">
                   ({multiSheetBillsCount} monthly bills · {multiSheetMarksCount} exam marks)
@@ -10422,61 +10442,65 @@ export function ImportPage({
             </div>
           )}
 
-          {inspection && sheetNames.length > 0 && (
+          {inspection && sheetNames.length > 0 && (!isMultiSheet || headers.length > 0) && (
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
-                  Worksheet to import
-                  <select
-                    aria-label="Worksheet to import"
-                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
-                    value={activeSheet}
-                    onChange={(e) => onReparse?.({ sheetName: e.target.value })}
-                  >
-                    {inspection.candidateStudentSheets?.length > 1 && (
-                      <option value="__ALL__">
-                        All Class Sheets Combined ({inspection.candidateStudentSheets.length} sheets, {inspection.combinedRowCount || 0} rows)
-                      </option>
+              {!isMultiSheet && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
+                      Worksheet to import
+                      <select
+                        aria-label="Worksheet to import"
+                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
+                        value={activeSheet}
+                        onChange={(e) => onReparse?.({ sheetName: e.target.value })}
+                      >
+                        {inspection.candidateStudentSheets?.length > 1 && (
+                          <option value="__ALL__">
+                            All Class Sheets Combined ({inspection.candidateStudentSheets.length} sheets, {inspection.combinedRowCount || 0} rows)
+                          </option>
+                        )}
+                        {sheetNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name} ({inspection.sheetsMeta?.[name]?.rowCount || 0} rows)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {imported.meta?.isStandardTemplate && (
+                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+                        Standard AMS Template Detected
+                      </span>
                     )}
-                    {sheetNames.map((name) => (
-                      <option key={name} value={name}>
-                        {name} ({inspection.sheetsMeta?.[name]?.rowCount || 0} rows)
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {imported.meta?.isStandardTemplate && (
-                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-                    Standard AMS Template Detected
-                  </span>
-                )}
-              </div>
+                  </div>
 
-              {activeSheet === '__ALL__' && imported.meta?.includedSheets?.length > 1 && (
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-900">
-                  Combined {imported.meta.includedSheets.length} sheets: {imported.meta.includedSheets.map((s) => `${s} (${inspection.sheetsMeta?.[s]?.rowCount || 0})`).join(', ')}
-                </div>
-              )}
+                  {activeSheet === '__ALL__' && imported.meta?.includedSheets?.length > 1 && (
+                    <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-900">
+                      Combined {imported.meta.includedSheets.length} sheets: {imported.meta.includedSheets.map((s) => `${s} (${inspection.sheetsMeta?.[s]?.rowCount || 0})`).join(', ')}
+                    </div>
+                  )}
 
-              {activeSheet !== '__ALL__' && inspection.candidateStudentSheets?.length > 1 && (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    This Excel file has {inspection.candidateStudentSheets.length} student sheets ({inspection.combinedRowCount} total rows). You are currently viewing only <strong>{activeSheet}</strong>.
-                  </span>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => onReparse?.({ sheetName: '__ALL__' })}
-                  >
-                    Combine all {inspection.candidateStudentSheets.length} sheets
-                  </button>
-                </div>
+                  {activeSheet !== '__ALL__' && inspection.candidateStudentSheets?.length > 1 && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        This Excel file has {inspection.candidateStudentSheets.length} student sheets ({inspection.combinedRowCount} total rows). You are currently viewing only <strong>{activeSheet}</strong>.
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => onReparse?.({ sheetName: '__ALL__' })}
+                      >
+                        Combine all {inspection.candidateStudentSheets.length} sheets
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               {headers.length > 0 && (
                 <details open={!imported.meta?.isStandardTemplate || errors.length > 0}>
                   <summary className="cursor-pointer text-xs font-bold text-blue-800 select-none">
-                    Column mapping ({Object.values(currentMapping).filter(Boolean).length} matched automatically — click to adjust)
+                    Column mapping{isMultiSheet && activeSheet ? ` (${activeSheet})` : ''} ({Object.values(currentMapping).filter(Boolean).length} matched automatically — click to adjust)
                   </summary>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3">
                     {IMPORT_MAPPING_FIELDS.map(([field, label]) => (
@@ -10486,10 +10510,17 @@ export function ImportPage({
                           aria-label={`Map ${label}`}
                           className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
                           value={currentMapping[field] || ''}
-                          onChange={(e) => onReparse?.({
-                            sheetName: activeSheet,
-                            mapping: { ...currentMapping, [field]: e.target.value },
-                          })}
+                          onChange={(e) => {
+                            const updatedMapping = { ...currentMapping, [field]: e.target.value }
+                            if (isMultiSheet && onReparseFull) {
+                              onReparseFull(activeSheetConfig, { mapping: updatedMapping, mappingSheet: activeSheet })
+                            } else {
+                              onReparse?.({
+                                sheetName: activeSheet,
+                                mapping: updatedMapping,
+                              })
+                            }
+                          }}
                         >
                           <option value="">— Not in sheet —</option>
                           {headers.map((h) => (
