@@ -2913,7 +2913,8 @@ export class LocalAdapter {
         this.memory = migrateAndValidateState(parsed)
         return this.memory
       } catch (err) {
-        console.warn('Could not parse stored data, reloading from sample...', err)
+        console.warn('Could not parse stored data, clearing corrupted cache and reloading...', err)
+        try { localStorage.removeItem(key) } catch {}
       }
     }
 

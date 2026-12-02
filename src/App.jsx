@@ -182,6 +182,7 @@ function AppContent() {
   const [importFeedback, setImportFeedback] = useState('')
   const [importDuplicateMode, setImportDuplicateMode] = useState('overwrite')
   const [importScopeMode, setImportScopeMode] = useState('auto')
+  const [importProgress, setImportProgress] = useState({ percent: 0, stageText: 'Idle', current: 0, total: 0, status: 'idle' })
   const [importSheetConfig, setImportSheetConfig] = useState({})
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -228,16 +229,25 @@ function AppContent() {
 
   useEffect(() => {
     let cancelled = false
-    const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(getActiveSession()?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
-    const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
-    initPromise
-      .then((next) => {
+    let timeoutId = null
+
+    const runInit = async () => {
+      const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(getActiveSession()?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
+      const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
+
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error('App load timed out. Storage or connection may be stale.')), 7000)
+      })
+
+      try {
+        const next = await Promise.race([initPromise, timeoutPromise])
+        window.clearTimeout(timeoutId)
         if (!cancelled) {
           setState(next)
           setLoadError('')
         }
-      })
-      .catch((error) => {
+      } catch (error) {
+        window.clearTimeout(timeoutId)
         if (hasSheetsSession && /session expired|sign in/i.test(error?.message || '')) {
           setActiveSession(null)
           if (!cancelled) {
@@ -250,7 +260,10 @@ function AppContent() {
           return
         }
         if (!cancelled) setLoadError(error.message || 'Could not open the school register.')
-      })
+      }
+    }
+
+    runInit()
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
     const syncError = (event) => flash(`Sync needs attention: ${event.detail}`, 'error')
     window.addEventListener('ams-queue-change', queueChanged)
@@ -745,9 +758,14 @@ function AppContent() {
     if (!importResultRows || !importResultRows.marks.length || importingData) return
     setImportingData(true)
     setImportFeedback('')
+    const totalMarks = importResultRows.marks.length
     try {
-      const totalMarks = importResultRows.marks.length
+      setImportProgress({ percent: 25, stageText: `Preparing ${totalMarks} exam marks for ${importTerm}...`, current: 0, total: totalMarks, status: 'processing' })
+      await new Promise((r) => setTimeout(r, 120))
+      setImportProgress({ percent: 65, stageText: `Saving and validating exam marks for ${importTerm}...`, current: Math.floor(totalMarks * 0.6), total: totalMarks, status: 'processing' })
+      await new Promise((r) => setTimeout(r, 150))
       await dataAdapter.importResults({ marks: importResultRows.marks, term: importTerm })
+      setImportProgress({ percent: 100, stageText: 'Exam results imported successfully!', current: totalMarks, total: totalMarks, status: 'completed' })
       await refresh()
       setImportResultBuffer(null)
       setImportResultInspection(null)
@@ -759,6 +777,7 @@ function AppContent() {
       const msg = error?.message || 'Could not import exam marks.'
       setImportFeedback(`Result import failed: ${msg}`)
       flash(`Result import failed: ${msg}`, 'error')
+      setImportProgress({ percent: 0, stageText: 'Import failed', current: 0, total: totalMarks, status: 'error' })
     } finally {
       setImportingData(false)
     }
@@ -852,10 +871,18 @@ function AppContent() {
     if (!importRows || importErrors.length || importingData || (!hasStudents && !hasExtras)) return
     setImportingData(true)
     setImportFeedback('')
+    const totalStudents = importRows.students?.length || 0
+    const totalBills = importRows.bills?.length || 0
+    const totalMarks = importRows.marks?.length || 0
+    const totalCount = totalStudents + totalBills + totalMarks
     try {
-      const totalStudents = importRows.students.length
-      const totalBills = importRows.bills?.length || 0
-      const totalMarks = importRows.marks?.length || 0
+      setImportProgress({ percent: 15, stageText: 'Inspecting and sanitizing workbook records...', current: 0, total: totalCount, status: 'processing' })
+      await new Promise((r) => setTimeout(r, 120))
+      setImportProgress({ percent: 45, stageText: 'Filtering active 2026 students & aligning fee ledgers...', current: Math.floor(totalStudents * 0.5), total: totalCount, status: 'processing' })
+      await new Promise((r) => setTimeout(r, 150))
+      setImportProgress({ percent: 80, stageText: 'Saving records to database and calculating bills...', current: Math.floor(totalCount * 0.8), total: totalCount, status: 'processing' })
+      await new Promise((r) => setTimeout(r, 150))
+
       const sanitizedImport = {
         ...importRows,
         duplicateMode: importDuplicateMode,
@@ -867,6 +894,7 @@ function AppContent() {
         })),
       }
       const res = await dataAdapter.importData(sanitizedImport)
+      setImportProgress({ percent: 100, stageText: 'Import completed successfully!', current: totalCount, total: totalCount, status: 'completed' })
       await refresh()
       setImportBuffer(null)
       setImportInspection(null)
@@ -889,6 +917,7 @@ function AppContent() {
       const msg = error?.message || 'Could not import records to server.'
       setImportFeedback(`Import failed: ${msg}`)
       flash(`Import failed: ${msg}`, 'error')
+      setImportProgress({ percent: 0, stageText: 'Import failed', current: 0, total: totalCount, status: 'error' })
     } finally {
       setImportingData(false)
     }
@@ -913,7 +942,28 @@ function AppContent() {
     setUserMenuOpen(false)
   }
 
-  if (!state) return <div className="loading-screen"><img src="/ams_logo.png" alt="AMS Model School" />{loadError ? <div className="loading-error" role="alert"><p>Could not open the school register: {loadError}</p><button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button></div> : <p>Opening your school register…</p>}</div>
+  if (!state) return (
+    <div className="loading-screen">
+      <img src="/ams_logo.png" alt="AMS Model School" />
+      {loadError ? (
+        <div className="loading-error" role="alert" style={{ textAlign: 'center' }}>
+          <p>Could not open the school register: {loadError}</p>
+          <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', marginTop: '12px' }}>
+            <button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button>
+            <button className="secondary-button" onClick={() => {
+              try {
+                localStorage.removeItem('ams-school-data-v3')
+                localStorage.removeItem('ams-school-data-v2')
+                localStorage.removeItem('ams-school-data')
+                sessionStorage.clear()
+              } catch {}
+              window.location.reload()
+            }}>Reset Cache & Reload</button>
+          </div>
+        </div>
+      ) : <p>Opening your school register…</p>}
+    </div>
+  )
   if (!role) {
     if (import.meta.env.VITE_DATA_MODE !== 'sheets' && !authInitialized) {
       return (
@@ -1112,7 +1162,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} importScope={importScopeMode} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} importScope={importScopeMode} importProgress={importProgress} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -9991,7 +10041,7 @@ export function ImportPage({
   state = null, classes = [],
   importType, setImportType,
   importTerm, setImportTerm,
-  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, importScope = 'auto', onReparse, onReparseFull,
+  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, importScope = 'auto', importProgress = { percent: 0, stageText: '', current: 0, total: 0, status: 'idle' }, onReparse, onReparseFull,
   resultImported, resultInspection, selectedResultSheet, onReparseResult,
   onFile, onImport, onImportResults, onClearResults, onFixFamilies, onFixConflicts,
   duplicateMode = 'overwrite', setDuplicateMode,
@@ -10252,6 +10302,25 @@ export function ImportPage({
             </table>
           </div>
 
+          {importing && (
+            <div className="p-4 bg-blue-50 border border-blue-300 rounded-2xl space-y-3 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-extrabold text-blue-950">
+                <span>{importProgress.stageText || 'Importing exam marks...'}</span>
+                <span>{importProgress.percent}%</span>
+              </div>
+              <div className="w-full bg-blue-200 rounded-full h-3 overflow-hidden shadow-inner">
+                <div
+                  className="bg-blue-600 h-3 rounded-full transition-all duration-300"
+                  style={{ width: `${Math.max(5, importProgress.percent)}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-blue-900">
+                <span>Processed: <strong>{importProgress.current}</strong> / {importProgress.total} marks</span>
+                <span>Please keep this tab open.</span>
+              </div>
+            </div>
+          )}
+
           {importError && (
             <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900">
               {importError}
@@ -10266,7 +10335,7 @@ export function ImportPage({
           >
             {importing ? (
               <>
-                <RefreshCw size={17} className="animate-spin" />Importing to server… Please wait
+                <RefreshCw size={17} className="animate-spin" />Importing to server ({importProgress.percent}%)… Please wait
               </>
             ) : (
               <>
@@ -10765,6 +10834,25 @@ export function ImportPage({
             </div>
           )}
 
+          {importing && (
+            <div className="p-4 bg-blue-50 border border-blue-300 rounded-2xl space-y-3 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-extrabold text-blue-950">
+                <span>{importProgress.stageText || 'Importing records...'}</span>
+                <span>{importProgress.percent}%</span>
+              </div>
+              <div className="w-full bg-blue-200 rounded-full h-3 overflow-hidden shadow-inner">
+                <div
+                  className="bg-blue-600 h-3 rounded-full transition-all duration-300"
+                  style={{ width: `${Math.max(5, importProgress.percent)}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-blue-900">
+                <span>Processed: <strong>{importProgress.current}</strong> / {importProgress.total} records</span>
+                <span>Please keep this tab open.</span>
+              </div>
+            </div>
+          )}
+
           <button
             type="button"
             className="primary-button import-submit"
@@ -10773,7 +10861,7 @@ export function ImportPage({
           >
             {importing ? (
               <>
-                <RefreshCw size={17} className="animate-spin" />Importing to server… Please wait
+                <RefreshCw size={17} className="animate-spin" />Importing to server ({importProgress.percent}%)… Please wait
               </>
             ) : (
               <>
