@@ -12,6 +12,7 @@ import {
   assignMissingFamilyIds,
   dataAdapter,
   detectFamilyConflicts,
+  IMPORT_SCOPE,
   inspectWorkbook,
   parseFullWorkbook,
   parseResultWorkbook,
@@ -180,6 +181,7 @@ function AppContent() {
   const [importingData, setImportingData] = useState(false)
   const [importFeedback, setImportFeedback] = useState('')
   const [importDuplicateMode, setImportDuplicateMode] = useState('overwrite')
+  const [importScopeMode, setImportScopeMode] = useState('auto')
   const [importSheetConfig, setImportSheetConfig] = useState({})
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -643,7 +645,8 @@ function AppContent() {
     setImportFeedback('')
     try {
       const buffer = await file.arrayBuffer()
-      const inspection = inspectWorkbook(buffer)
+      const explicitScope = importScopeMode === 'auto' ? undefined : importScopeMode
+      const inspection = inspectWorkbook(buffer, explicitScope ? { importScope: explicitScope } : {})
       if (importType === 'result') {
         const targetSheet = inspection.suggestedResultSheet || inspection.sheetNames[0]
         const parsed = parseResultWorkbook(buffer, { sheetName: targetSheet, term: importTerm })
@@ -653,6 +656,7 @@ function AppContent() {
         setImportResultRows(parsed)
       } else if (inspection.hasMultiSheetData) {
         const parsed = parseFullWorkbook(buffer, {
+          ...(explicitScope ? { importScope: explicitScope } : {}),
           existingStudents: state?.students || [],
           existingFamilies: state?.families || [],
           defaultTerm: importTerm,
@@ -690,19 +694,26 @@ function AppContent() {
     if (!importBuffer) return
     setImportFeedback('')
     try {
-      const targetConfig = nextConfig || importSheetConfig
+      const nextScope = extra.importScope || (importScopeMode === 'auto' ? undefined : importScopeMode)
+      if (extra.importScope) setImportScopeMode(extra.importScope)
+      const freshInspection = extra.importScope
+        ? inspectWorkbook(importBuffer, { importScope: extra.importScope })
+        : importInspection
+      const targetConfig = extra.resetSheetRoles ? undefined : (nextConfig || importSheetConfig)
       const nextMapping = extra.mapping || importMapping
       const targetSheet = extra.mappingSheet || importSheet
       const mappingBySheet = extra.mapping && targetSheet ? { [targetSheet]: extra.mapping } : undefined
       const parsed = parseFullWorkbook(importBuffer, {
-        sheetConfig: targetConfig,
+        ...(nextScope ? { importScope: nextScope } : {}),
+        ...(targetConfig ? { sheetConfig: targetConfig } : {}),
         ...(mappingBySheet ? { mappingBySheet } : {}),
         existingStudents: state?.students || [],
         existingFamilies: state?.families || [],
         defaultTerm: importTerm,
         sessionLabel: state?.settings?.sessionLabel,
       })
-      setImportSheetConfig(parsed.meta?.sheetConfig || targetConfig)
+      if (freshInspection) setImportInspection(freshInspection)
+      setImportSheetConfig(parsed.meta?.sheetConfig || targetConfig || {})
       if (extra.mapping) setImportMapping(nextMapping)
       else if (parsed.meta?.mapping) setImportMapping(parsed.meta.mapping)
       if (parsed.meta?.sheetName) setImportSheet(parsed.meta.sheetName)
@@ -1101,7 +1112,7 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
+            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} importScope={importScopeMode} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -9960,10 +9971,16 @@ const IMPORT_MAPPING_FIELDS = [
   ['fatherName', 'Father Name'],
   ['regNo', 'Reg. No.'],
   ['className', 'Class'],
+  ['nextClass', 'Next / Promoted Class'],
   ['sex', 'Gender / Sex'],
   ['familyId', 'Family ID'],
   ['rollNo', 'Roll No.'],
-  ['monthlyFee', 'Monthly Tuition'],
+  ['monthlyFee', 'Monthly Tuition / Fee'],
+  ['discountPercent', 'Discount / %'],
+  ['discountAmount', 'Discount Amount'],
+  ['finalFee', 'Final Fee'],
+  ['previousYearArrears', 'Prv Year Arrs'],
+  ['nextYearArrears', 'Next Year Arrs'],
   ['arrears', 'Arrears'],
   ['received', 'Received'],
   ['status', 'Enrolment Status'],
@@ -9974,7 +9991,7 @@ export function ImportPage({
   state = null, classes = [],
   importType, setImportType,
   importTerm, setImportTerm,
-  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, onReparse, onReparseFull,
+  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, importScope = 'auto', onReparse, onReparseFull,
   resultImported, resultInspection, selectedResultSheet, onReparseResult,
   onFile, onImport, onImportResults, onClearResults, onFixFamilies, onFixConflicts,
   duplicateMode = 'overwrite', setDuplicateMode,
@@ -10303,19 +10320,54 @@ export function ImportPage({
                     Multi-Sheet Workbook Detected ({Object.keys(activeSheetConfig).length} tabs in one Excel file)
                   </h4>
                   <p className="text-[11px] font-medium text-blue-900 mt-0.5">
-                    Review or adjust what each tab inside your workbook contains. Students, monthly fee history, arrears, fee structure, and class results will all be imported together.
+                    {(imported.meta?.importScope || importScope) === IMPORT_SCOPE.ACTIVE_2026
+                      ? '2026 Active Integration Mode: imports ONLY active "2026" students (MAR–FEB fees), November "Fee Entry", and "Result Guazette" — excluding historical years (2025/2024/2023) & helper tabs.'
+                      : 'Review or adjust what each tab inside your workbook contains. Students, monthly fee history, arrears, fee structure, and class results will all be imported together.'}
                   </p>
                 </div>
-                <span className="text-[11px] font-bold bg-white border border-blue-200 text-blue-900 px-2.5 py-1 rounded-full">
-                  {multiSheetMonths.length ? `${multiSheetMonths.length} month${multiSheetMonths.length === 1 ? '' : 's'} · ` : ''}
-                  {multiSheetTerms.length ? `${multiSheetTerms.join(', ')}` : 'All sheets unified'}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onReparseFull && (
+                    <select
+                      aria-label="Workbook Integration Scope"
+                      className="h-8 px-2.5 rounded-xl border border-blue-300 bg-white text-[11px] font-bold text-blue-950"
+                      value={imported.meta?.importScope || (importScope === 'auto' ? IMPORT_SCOPE.ACTIVE_2026 : importScope)}
+                      onChange={(e) => {
+                        onReparseFull(null, { importScope: e.target.value, resetSheetRoles: true })
+                      }}
+                    >
+                      <option value={IMPORT_SCOPE.ACTIVE_2026}>2026 Active Only (Recommended)</option>
+                      <option value={IMPORT_SCOPE.ALL_YEARS}>All Years Archive</option>
+                    </select>
+                  )}
+                  <span className="text-[11px] font-bold bg-white border border-blue-200 text-blue-900 px-2.5 py-1 rounded-full">
+                    {multiSheetMonths.length ? `${multiSheetMonths.length} month${multiSheetMonths.length === 1 ? '' : 's'} · ` : ''}
+                    {multiSheetTerms.length ? `${multiSheetTerms.join(', ')}` : 'All sheets unified'}
+                  </span>
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              {(imported.meta?.excludedSheets?.length > 0 || imported.meta?.excludedInactiveCount > 0) && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {imported.meta?.excludedSheets?.length > 0 && (
+                      <>Excluded tabs ({imported.meta.excludedSheets.length}): <strong>{imported.meta.excludedSheets.join(', ')}</strong></>
+                    )}
+                    {imported.meta?.excludedSheets?.length > 0 && imported.meta?.excludedInactiveCount > 0 && ' · '}
+                    {imported.meta?.excludedInactiveCount > 0 && (
+                      <>{imported.meta.excludedInactiveCount} non-active rows skipped from 2026</>
+                    )}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
                 <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Students</span>
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Active Students</span>
                   <strong className="text-sm text-slate-900">{imported.students.length}</strong>
+                </div>
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
+                  <span className="block text-[10px] font-bold uppercase text-slate-500">Unique Families</span>
+                  <strong className="text-sm text-slate-900">{imported.meta?.uniqueFamiliesCount ?? new Set(imported.students.map((s) => s.familyId).filter(Boolean)).size}</strong>
                 </div>
                 <div className="p-2.5 bg-white rounded-xl border border-blue-100">
                   <span className="block text-[10px] font-bold uppercase text-slate-500">Monthly Fee / Arrears</span>

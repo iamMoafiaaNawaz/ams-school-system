@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
 import {
+  IMPORT_SCOPE,
   LocalAdapter,
   SheetsAdapter,
   assignMissingFamilyIds,
+  createWorkbook2026Hooks,
   detectFamilyConflicts,
   inspectWorkbook,
   parseFullWorkbook,
@@ -1084,5 +1086,197 @@ describe('student persistence', () => {
     expect(parsed.bills.find((b) => b.studentId === '26001' && b.month === 'August 2025').paymentStatus).toBe('Paid')
     expect(parsed.payments.filter((p) => p.studentId === '26001').length).toBeGreaterThanOrEqual(6)
   })
+
+  it('integrates ONLY active 2026 data (2026 master MAR..FEB, Nov Fee Entry, Result Guazette) and excludes historical/helper sheets', () => {
+    const wb = XLSX.utils.book_new()
+
+    // Master "2026" sheet with 2-row 6-subcolumn MAR..FEB headers, separator cols, Prv/Next Year Arrs, blank & total rows, and an inactive Left row
+    const aoa2026 = [
+      [
+        'Status', 'Registration Number', 'Name', 'Gender', "Father's Name", 'Family ID',
+        'Class', 'Next Class', 'Fee', 'Discount', 'Final Fee', 'Prv Year Arrs', '---',
+        'MAR', '', '', '', '', '',
+        'NOV', '', '', '', '', '',
+        'JAN', '', '', '', '', '',
+        'FEB', '', '', '', '', '',
+        'Next Year Arrs',
+      ],
+      [
+        '', '', '', '', '', '',
+        '', '', '', '', '', '', '',
+        'Arrears', 'Fee', 'Total', 'Received', 'Date', 'Comment',
+        'Arrears', 'Fee', 'Total', 'Received', 'Date', 'Comment',
+        'Arrears', 'Fee', 'Total', 'Received', 'Date', 'Comment',
+        'Arrears', 'Fee', 'Total', 'Received', 'Date', 'Comment',
+        '',
+      ],
+      [
+        'Active', '26001', 'Zainab Ali', 'Female', 'Ali Raza', 'F0101',
+        'PGJ', 'PGS', '2000', '500', '1500', '300', '',
+        '300', '1500', '1800', '1800', '2026-03-10', 'Opening cleared',
+        '0', '1500', '1500', '0', '', '',
+        '0', '1500', '1500', '0', '', '',
+        '0', '1500', '1500', '0', '', '',
+        '0',
+      ],
+      [
+        'Active', '26002', 'Hamza Tariq', 'Male', 'Tariq Mahmood', 'F0102',
+        'Ten', 'Passed Out', '3000', '0', '3000', '0', '',
+        '0', '3000', '3000', '3000', '2026-03-12', 'Paid cash',
+        '0', '3000', '3000', '1000', '2026-11-05', 'First installment',
+        '0', '3000', '3000', '0', '', '',
+        '0', '3000', '3000', '0', '', '',
+        '2000',
+      ],
+      [
+        'Left', '26099', 'Former Student', 'Male', 'Salman', 'F0199',
+        'One', 'Two', '1800', '0', '1800', '500', '',
+        '500', '1800', '2300', '0', '', '',
+        '0', '0', '0', '0', '', '',
+        '0', '0', '0', '0', '', '',
+        '0', '0', '0', '0', '', '',
+        '2300',
+      ],
+      ['', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['Grand Total', '', '', '', '', '', '', '', '6800', '500', '6300', '800', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+    ]
+    const ws2026 = XLSX.utils.aoa_to_sheet(aoa2026)
+    ws2026['!merges'] = [
+      { s: { r: 0, c: 13 }, e: { r: 0, c: 18 } },
+      { s: { r: 0, c: 19 }, e: { r: 0, c: 24 } },
+      { s: { r: 0, c: 25 }, e: { r: 0, c: 30 } },
+      { s: { r: 0, c: 31 }, e: { r: 0, c: 36 } },
+    ]
+    XLSX.utils.book_append_sheet(wb, ws2026, '2026')
+
+    // Historical years (MUST be excluded in active_2026)
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Registration Number', 'Name', "Father's Name", 'Class', 'Mar', 'Apr'],
+      ['25001', 'Old 2025 Kid', 'Kamran', 'Nursery', '1200', '1200'],
+    ]), '2025')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Registration Number', 'Name', 'Class', 'Fee'],
+      ['24001', 'Old 2024 Kid', 'KG', '1100'],
+    ]), '2024')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Registration Number', 'Name', 'Class', 'Fee'],
+      ['23001', 'Old 2023 Kid', 'One', '1000'],
+    ]), '2023')
+
+    // Nov 2026 "Fee Entry" dated 2026-11-20 (adds Nov collection to 26001 and 26002, excludes non-2026 kid)
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Date', 'Reg. No.', 'Name', "Father's Name", 'Family ID', 'Class', 'Received', 'Comment'],
+      ['2026-11-20', '26001', 'Zainab Ali', 'Ali Raza', 'F0101', 'PGJ', '1500', 'Nov fee cleared on counter'],
+      ['2026-11-20', '26002', 'Hamza Tariq', 'Tariq Mahmood', 'F0102', 'Ten', '2000', 'Remaining Nov balance'],
+      ['2026-11-20', '25001', 'Old 2025 Kid', 'Kamran', 'F0055', 'Nursery', '1200', 'Should not pollute 2026'],
+    ]), 'Fee Entry')
+
+    // "Result Guazette" linked to active 2026 students with subject marks, %, total/800, grade, position, remarks, promoted class
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Reg. No.', 'Name', "Father's Name", 'Class', '---', 'English Written', 'English Oral', 'English Total', 'English %', 'Math Written', 'Total', 'Max Marks', 'Percentage', 'Grade', 'Class Position', 'Remarks', 'Promoted Class'],
+      ['26001', 'Zainab Ali', 'Ali Raza', 'PGJ', '', '80', '40', '120', '80', '90', '680', '800', '85%', 'A+', '1st', 'Excellent', 'PGS'],
+      ['26002', 'Hamza Tariq', 'Tariq Mahmood', 'Ten', '', '70', '30', '100', '66.7', '75', '600', '800', '75%', 'B+', '3rd', 'Pass', 'Graduated'],
+      ['26099', 'Former Student', 'Salman', 'One', '', '50', '20', '70', '46.7', '40', '400', '800', '50%', 'C', '10th', 'Left', ''],
+    ]), 'Result Guazette')
+
+    // Helper / extra tabs (MUST be excluded)
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Class', 'Monthly Fee'],
+      ['PGJ', '2000'],
+      ['Ten', '3000'],
+    ]), 'Fee')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Class', 'Total Students', 'Pass', 'Fail'],
+      ['PGJ', '20', '20', '0'],
+    ]), 'Class Result')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Class', 'Topper', 'Max'],
+      ['PGJ', 'Zainab Ali', '680'],
+    ]), 'Class Position Calc')
+
+    const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const inspection = inspectWorkbook(buffer)
+
+    expect(inspection.isActive2026Profile).toBe(true)
+    expect(inspection.importScope).toBe(IMPORT_SCOPE.ACTIVE_2026)
+    expect(inspection.sheetRoles['2026'].role).toBe('students')
+    expect(inspection.sheetRoles['Fee Entry'].role).toBe('fee_history')
+    expect(inspection.sheetRoles['Result Guazette'].role).toBe('results')
+    expect(inspection.sheetRoles['2025'].role).toBe('ignore')
+    expect(inspection.sheetRoles['2024'].role).toBe('ignore')
+    expect(inspection.sheetRoles['2023'].role).toBe('ignore')
+    expect(inspection.sheetRoles['Fee'].role).toBe('ignore')
+    expect(inspection.sheetRoles['Class Result'].role).toBe('ignore')
+    expect(inspection.sheetRoles['Class Position Calc'].role).toBe('ignore')
+
+    const hookCalls = []
+    const parsed = parseFullWorkbook(buffer, {
+      hooks: createWorkbook2026Hooks({
+        afterParse2026Student: (s) => {
+          hookCalls.push(s.regNo)
+          return s
+        },
+      }),
+    })
+
+    // Only the 2 active 2026 students imported (no 26099 Left, no 25001/24001/23001, no Grand Total, no duplicates from Fee Entry/Gazette)
+    expect(parsed.students).toHaveLength(2)
+    expect(parsed.students.map((s) => s.regNo)).toEqual(['26001', '26002'])
+    expect(hookCalls).toEqual(['26001', '26002'])
+    expect(parsed.meta.excludedInactiveCount).toBe(1)
+    expect(parsed.meta.uniqueFamiliesCount).toBe(2)
+    expect(parsed.meta.excludedSheets).toEqual(
+      expect.arrayContaining(['2025', '2024', '2023', 'Fee', 'Class Result', 'Class Position Calc']),
+    )
+
+    // Master 2026 fields + Gazette enrichment + smart Discount Rs 500 normalization
+    const zainab = parsed.students.find((s) => s.regNo === '26001')
+    expect(zainab.className).toBe('PGJ')
+    expect(zainab.nextClass).toBe('PGS')
+    expect(zainab.finalFee).toBe(1500)
+    expect(zainab.discountAmount).toBe(500)
+    expect(zainab.discountPercent).toBe(25)
+    expect(zainab.previousYearArrears).toBe(300)
+    expect(zainab.nextYearArrears).toBe(0)
+    expect(zainab.gazetteTotal).toBe(680)
+    expect(zainab.gazetteMaxMarks).toBe(800)
+    expect(zainab.gazettePercentage).toBe(85)
+    expect(zainab.gazetteGrade).toBe('A+')
+    expect(zainab.gazettePosition).toBe('1st')
+    expect(zainab.gazetteRemarks).toBe('Excellent')
+    expect(zainab.promotedClass).toBe('PGS')
+
+    // MAR 2026..FEB 2027 cycle resolution (JAN & FEB after MAR/NOV belong to 2027) + Comment field
+    expect(parsed.meta.monthsDetected).toEqual(
+      expect.arrayContaining(['March 2026', 'November 2026', 'January 2027', 'February 2027']),
+    )
+    expect(parsed.meta.monthsDetected).not.toContain('January 2026')
+    expect(parsed.meta.monthsDetected).not.toContain('March 2025')
+
+    const marZainab = parsed.bills.find((b) => b.studentId === '26001' && b.month === 'March 2026')
+    expect(marZainab.arrears).toBe(300)
+    expect(marZainab.received).toBe(1800)
+    expect(marZainab.comment).toBe('Opening cleared')
+
+    // Nov 2026 Fee Entry aligned to active students without creating 25001 orphan bill
+    const novZainab = parsed.bills.find((b) => b.studentId === '26001' && b.month === 'November 2026')
+    expect(novZainab.received).toBe(1500)
+    expect(novZainab.paymentStatus).toBe('Paid')
+    expect(novZainab.paymentDate).toBe('2026-11-20')
+    expect(novZainab.comment).toBe('Nov fee cleared on counter')
+
+    const novHamza = parsed.bills.find((b) => b.studentId === '26002' && b.month === 'November 2026')
+    expect(novHamza.received).toBe(2000)
+    expect(parsed.bills.some((b) => b.studentId === '25001')).toBe(false)
+
+    // Result Guazette marks linked strictly to active 2026 students with subject totals & percentages
+    const engZainab = parsed.marks.find((m) => m.studentId === '26001' && m.subject === 'English')
+    expect(engZainab.written).toBe(80)
+    expect(engZainab.oral).toBe(40)
+    expect(engZainab.total).toBe(120)
+    expect(engZainab.subjectPercent).toBe(80)
+    expect(parsed.marks.some((m) => m.studentId === '26099')).toBe(false)
+  })
 })
+
 
