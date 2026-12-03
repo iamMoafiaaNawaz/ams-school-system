@@ -5710,6 +5710,4 @@ export function parseResultWorkbook(buffer, options = {}) {
   return output
 }
 
-export const dataAdapter = environment.VITE_DATA_MODE === 'sheets'
-  ? new SheetsAdapter(environment.VITE_APPS_SCRIPT_URL)
-  : new LocalAdapter()
+export const dataAdapter = new LocalAdapter()

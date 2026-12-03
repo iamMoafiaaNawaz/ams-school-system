@@ -74,7 +74,7 @@ const NAVIGATION_MAIN = [
 ]
 
 const NAVIGATION_MORE = [
-  ['Reports', BarChart3], ['History', Activity], ['Excel Import', FileSpreadsheet],
+  ['Reports', BarChart3], ['History', Activity],
 ]
 
 const NAVIGATION = [...NAVIGATION_MAIN, ...NAVIGATION_MORE]
@@ -89,7 +89,6 @@ const PAGE_DESCRIPTIONS = {
   Reports: 'Check outstanding balances and review your fee collections.',
   History: 'Owner-only record of who changed school records and when.',
   Settings: 'Set your school’s class fees, paper fund months, numbering, and preferences.',
-  'Excel Import': 'Preview your workbook and fix any issues before importing.',
   'Student Profile': 'Comprehensive academic, family, and financial records for AMS Model School students.',
   'Add Student': 'Add a new student to your register.',
 }
@@ -1189,7 +1188,6 @@ function AppContent() {
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
-            {page === 'Excel Import' && <ImportPage state={state} classes={classes} importType={importType} setImportType={(next) => { setImportType(next); setImportFeedback('') }} importTerm={importTerm} setImportTerm={setImportTerm} imported={importRows} errors={importErrors} inspection={importInspection} selectedSheet={importSheet} mapping={importMapping} sheetConfig={importSheetConfig} importScope={importScopeMode} importProgress={importProgress} onReparse={reparseImport} onReparseFull={reparseFullImport} resultImported={importResultRows} resultInspection={importResultInspection} selectedResultSheet={importResultSheet} onReparseResult={reparseResultImport} onFile={handleExcelFile} onImport={importWorkbook} onImportResults={importResultsWorkbook} onClearResults={clearResultsForTerm} onFixFamilies={fixMissingFamilies} onFixConflicts={fixFamilyConflicts} duplicateMode={importDuplicateMode} setDuplicateMode={setImportDuplicateMode} onRemoveWorkbookDuplicates={removeDuplicateRowsInImport} onRemoveExistingDuplicates={removeExistingDuplicatesInImport} importing={importingData} importError={importFeedback} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
