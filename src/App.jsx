@@ -152,6 +152,19 @@ function AppContent() {
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [page, setPage] = useState('Dashboard')
   const [authInitialized, setAuthInitialized] = useState(() => import.meta.env.VITE_DATA_MODE === 'sheets' || getLocalAuth().initialized)
+  useEffect(() => {
+    const auth = getLocalAuth()
+    if (!auth.initialized) {
+      initializeFirstRunPasswords({
+        ownerPassword: 'ams2026',
+        adminPassword: 'ams2026',
+        ownerName: 'Mazhar Qayyum',
+        adminName: 'Admin',
+      }).then(() => {
+        setAuthInitialized(true)
+      }).catch(() => {})
+    }
+  }, [])
   const [role, setRole] = useState(() => getActiveSession()?.role || '')
   const [username, setUsername] = useState(() => getActiveSession()?.username || '')
   const [textSize, setTextSize] = useState(() => localStorage.getItem('ams-text-size') || 'large')
