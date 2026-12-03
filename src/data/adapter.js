@@ -41,12 +41,26 @@ export { IMPORT_SCOPE, ACTIVE_2026_CONFIG, createWorkbook2026Hooks } from './wor
 
 export const STORAGE_KEY = 'ams-school-data-v3'
 export const getStorageKey = () => getNamespacedKey(STORAGE_KEY)
-export const CURRENT_SCHEMA_VERSION = 4
+export const CURRENT_SCHEMA_VERSION = 5
+export const OFFICIAL_SEED_VERSION = 'nov-dec-2026-v1'
+const OFFICIAL_SEED_PATH = '/AMS_Official_NovDec_2026.json'
 const SAMPLE_PATH = '/AMS_Dummy_Data.xlsx'
 const environment = import.meta.env || {}
 
+const isDummyOrStaleSeed = (parsed) => {
+  if (!parsed || typeof parsed !== 'object') return false
+  const seedVer = parsed._officialSeedVersion || parsed.settings?.officialSeedVersion
+  if (seedVer === OFFICIAL_SEED_VERSION) return false
+  const students = Array.isArray(parsed.students) ? parsed.students : []
+  if (students.length === 0 || students.length > 35) return false
+  const hasAliAslam = students.some((s) => String(s?.regNo || '') === '22001' && /^ali aslam$/i.test(String(s?.name || '').trim()))
+  const hasAyeshaNaveed = students.some((s) => String(s?.regNo || '') === '22002' && /^ayesha naveed$/i.test(String(s?.name || '').trim()))
+  return hasAliAslam && hasAyeshaNaveed
+}
+
 export const initialState = () => ({
   _schemaVersion: CURRENT_SCHEMA_VERSION,
+  _officialSeedVersion: '',
   students: [],
   families: [],
   bills: [],
@@ -116,6 +130,9 @@ export function migrateAndValidateState(raw) {
   }
 
   state._schemaVersion = CURRENT_SCHEMA_VERSION
+  if (raw._officialSeedVersion || raw.settings?.officialSeedVersion) {
+    state._officialSeedVersion = String(raw._officialSeedVersion || raw.settings?.officialSeedVersion)
+  }
 
   state.settings = {
     ...DEFAULT_SETTINGS,
@@ -144,6 +161,12 @@ export function migrateAndValidateState(raw) {
       admissionDate: student.admissionDate || `${new Date().getFullYear()}-04-01`,
       exemptionStatus: student.exemptionStatus || (/no fee|orphan|staff child/i.test(String(student.status || '')) ? student.status : ''),
       other: Number(student.other || 0),
+      ...(student.discountLocked !== undefined || (Array.isArray(state.settings?.discountLockedIds) && state.settings.discountLockedIds.includes(String(student.regNo || student.id || '')))
+        ? { discountLocked: student.discountLocked !== undefined ? Boolean(student.discountLocked) : true }
+        : {}),
+      ...(student.tuitionWaived !== undefined || (Array.isArray(state.settings?.tuitionWaivedIds) && state.settings.tuitionWaivedIds.includes(String(student.regNo || student.id || '')))
+        ? { tuitionWaived: student.tuitionWaived !== undefined ? Boolean(student.tuitionWaived) : true }
+        : {}),
       ...(student.nextClass ? { nextClass: String(student.nextClass) } : {}),
       ...(student.promotedClass ? { promotedClass: String(student.promotedClass) } : {}),
       ...(student.discountAmount !== undefined ? { discountAmount: Number(student.discountAmount || 0) } : {}),
@@ -172,7 +195,9 @@ export function migrateAndValidateState(raw) {
 
   state.bills = Array.isArray(state.bills) ? state.bills : []
   state.payments = Array.isArray(state.payments) ? state.payments : []
-  state.advanceCredits = Array.isArray(state.advanceCredits) ? state.advanceCredits : []
+  state.advanceCredits = Array.isArray(state.advanceCredits) && state.advanceCredits.length > 0
+    ? state.advanceCredits
+    : (Array.isArray(state.settings?.advanceCreditsSeed) ? structuredClone(state.settings.advanceCreditsSeed) : [])
   state.history = Array.isArray(state.history) ? state.history : []
   state.families = Array.isArray(state.families) ? state.families : []
 
@@ -2904,12 +2929,40 @@ export class LocalAdapter {
     return getStorageKey()
   }
 
+  async fetchOfficialSeed() {
+    try {
+      const response = await fetch(OFFICIAL_SEED_PATH)
+      if (response.ok) {
+        const json = await response.json()
+        if (json && Array.isArray(json.students) && json.students.length > 0) {
+          return migrateAndValidateState({
+            ...initialState(),
+            ...json,
+            _officialSeedVersion: OFFICIAL_SEED_VERSION,
+            initialized: true,
+          })
+        }
+      }
+    } catch {
+      // Official JSON seed unavailable (e.g. offline test runner)
+    }
+    return null
+  }
+
   async initialize() {
     const key = this.getStorageKey()
     const stored = localStorage.getItem(key)
     if (stored) {
       try {
         const parsed = JSON.parse(stored)
+        if (isDummyOrStaleSeed(parsed)) {
+          const official = await this.fetchOfficialSeed()
+          if (official) {
+            this.memory = official
+            await this.persist()
+            return this.memory
+          }
+        }
         this.memory = migrateAndValidateState(parsed)
         return this.memory
       } catch (err) {
@@ -2926,6 +2979,14 @@ export class LocalAdapter {
         if (legacyStored) {
           try {
             const parsed = JSON.parse(legacyStored)
+            if (isDummyOrStaleSeed(parsed)) {
+              const official = await this.fetchOfficialSeed()
+              if (official) {
+                this.memory = official
+                await this.persist()
+                return this.memory
+              }
+            }
             this.memory = migrateAndValidateState(parsed)
             await this.persist()
             return this.memory
@@ -2934,6 +2995,13 @@ export class LocalAdapter {
           }
         }
       }
+    }
+
+    const official = await this.fetchOfficialSeed()
+    if (official) {
+      this.memory = official
+      await this.persist()
+      return this.memory
     }
 
     this.memory = initialState()
@@ -3856,14 +3924,23 @@ export class LocalAdapter {
       if (!savedBill) continue
 
       const siblings = familyMap.get(student.familyId) || [student]
+      const advCredit = (this.memory.advanceCredits || [])
+        .filter((c) => (String(c.studentId || '') === String(student.id) || String(c.regNo || '') === String(student.regNo)) && c.toMonth === month)
+        .reduce((sum, c) => sum + Number(c.amount || 0), 0)
       const recalculated = calculateStudentMonthlyBill(student, siblings, this.memory.settings, month, {
         previousRemaining: savedBill.arrears,
+        advanceCredit: advCredit,
       })
 
       const paymentsForStudent = this.memory.payments.filter(
         (p) => (String(p.studentId) === String(student.id) || String(p.regNo) === String(student.regNo)) && p.month === month
       )
-      const derived = deriveStudentAccount(recalculated, paymentsForStudent)
+      const derived = deriveStudentAccount(recalculated, paymentsForStudent, {
+        student,
+        settings: this.memory.settings,
+        hasPaymentsArray: true,
+        advanceCreditApplied: advCredit,
+      })
 
       Object.assign(savedBill, {
         ...recalculated,
@@ -4427,10 +4504,39 @@ export class LocalAdapter {
 
   async clearResultsTerm({ term }) {
     if (!this.memory) await this.initialize()
-    this.memory.marks = (this.memory.marks || []).filter((m) => m.term !== term)
-    this.recordHistory({ user: 'Owner', action: 'Cleared Exam Marks', record: `Cleared marks for ${term}`, oldValue: null, newValue: null })
+    this.memory.marks = term === '__ALL__' ? [] : (this.memory.marks || []).filter((m) => m.term !== term)
+    this.recordHistory({
+      user: 'Owner',
+      action: 'Cleared Exam Marks',
+      record: term === '__ALL__' ? 'Cleared all exam marks' : `Cleared marks for ${term}`,
+      oldValue: null,
+      newValue: null,
+    })
     await this.persist()
     return this.getState()
+  }
+
+  async clearAllMarks(user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can clear all exam marks.')
+    if (!this.memory) await this.initialize()
+    const oldCount = (this.memory.marks || []).length
+    this.memory.marks = []
+    this.recordHistory({
+      user,
+      action: 'Deleted all exam marks',
+      record: 'Marks',
+      oldValue: { count: oldCount },
+      newValue: { count: 0 },
+    })
+    await this.persist()
+    return this.getState()
+  }
+
+  async loadOfficialNovDec2026Data(user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can sync the official school fee data.')
+    const official = await this.fetchOfficialSeed()
+    if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
+    return this.restoreBackup(official, user, role)
   }
 
   async restoreBackup(data, user = 'Owner', role = 'Owner') {
@@ -4438,12 +4544,12 @@ export class LocalAdapter {
     if (!data || !Array.isArray(data.students) || !data.settings) throw new Error('Choose a complete AMS backup file.')
     if (!this.memory) await this.initialize()
     const oldValue = { students: this.memory.students.length, bills: this.memory.bills.length, marks: this.memory.marks.length }
-    this.memory = {
+    this.memory = migrateAndValidateState({
       ...initialState(),
       ...structuredClone(data),
       settings: { ...structuredClone(DEFAULT_SETTINGS), ...structuredClone(data.settings) },
       initialized: true,
-    }
+    })
     this.recordHistory({ user, action: 'Restored backup', record: 'School data', oldValue, newValue: { students: this.memory.students.length, bills: this.memory.bills.length, marks: this.memory.marks.length } })
     await this.persist()
     return this.getState()
@@ -4589,14 +4695,25 @@ export class SheetsAdapter extends LocalAdapter {
 
   async initialize() {
     const stored = localStorage.getItem(STORAGE_KEY)
-    this.memory = stored ? { ...initialState(), ...JSON.parse(stored) } : initialState()
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored)
+        if (!isDummyOrStaleSeed(parsed)) {
+          this.memory = migrateAndValidateState(parsed)
+          return this.memory
+        }
+      } catch {
+        // ignore invalid cached state
+      }
+    }
+    this.memory = (await this.fetchOfficialSeed()) || initialState()
     return this.memory
   }
 
   async getState() {
     try {
       const result = await this.request('getAllData', {}, localStorage.getItem('ams-sheets-token') || '')
-      this.memory = { ...initialState(), ...result }
+      this.memory = migrateAndValidateState({ ...initialState(), ...result })
       await this.persist()
     } catch (error) {
       if (navigator.onLine) throw error
@@ -5223,6 +5340,36 @@ export class SheetsAdapter extends LocalAdapter {
   async backupNow() {
     if (!navigator.onLine) throw new Error('Connect to the internet to save a Google Drive backup.')
     return this.request('backupNow', {}, localStorage.getItem('ams-sheets-token') || '')
+  }
+
+  async clearAllMarks(user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can clear all exam marks.')
+    if (!navigator.onLine) {
+      const res = await super.clearAllMarks(user, role)
+      this.enqueue('clearResultsTerm', { term: '__ALL__', user })
+      return res
+    }
+    const token = localStorage.getItem('ams-sheets-token') || ''
+    const existingTerms = Array.from(new Set((this.memory?.marks || []).map((m) => String(m.term || '')).filter(Boolean)))
+    await this.request('clearResultsTerm', { term: '__ALL__', user }, token)
+    const afterAll = await this.getState()
+    if ((afterAll.marks || []).length > 0 && existingTerms.length > 0) {
+      for (const t of existingTerms) {
+        await this.request('clearResultsTerm', { term: t, user }, token)
+      }
+      return this.getState()
+    }
+    return afterAll
+  }
+
+  async loadOfficialNovDec2026Data(user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can sync the official school fee data.')
+    const official = await this.fetchOfficialSeed()
+    if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
+    await this.restoreBackup(official, user, role)
+    this.memory = migrateAndValidateState(official)
+    await this.persist()
+    return this.getState().catch(() => structuredClone(this.memory))
   }
 
   async restoreBackup(data, user = 'Owner', role = 'Owner') {

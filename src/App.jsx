@@ -793,6 +793,33 @@ function AppContent() {
     }
   }
 
+  const syncOfficialNovDec2026Data = async () => {
+    if (!window.confirm('Load the official Nov–Dec 2026 fee dataset (268 students, Nov & Dec 2026 arrears & fees) and delete all uploaded exam marks?')) {
+      return
+    }
+    try {
+      const next = await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
+      setState(next)
+      setMonth('December 2026')
+      flash('Official Nov–Dec 2026 fee data synced (268 students, 0 marks).')
+    } catch (error) {
+      flash(`Could not sync official Nov–Dec 2026 data: ${error.message}`, 'error')
+    }
+  }
+
+  const deleteAllWrongMarks = async () => {
+    if (!window.confirm('Delete ALL uploaded exam marks across every class and term? All student and fee records will remain intact.')) {
+      return
+    }
+    try {
+      const next = await dataAdapter.clearAllMarks(username || role || 'Owner', role)
+      setState(next)
+      flash('All uploaded exam marks have been deleted.')
+    } catch (error) {
+      flash(`Could not delete exam marks: ${error.message}`, 'error')
+    }
+  }
+
   const reparseImport = ({ sheetName, mapping } = {}) => {
     if (!importBuffer) return
     setImportFeedback('')
@@ -1152,12 +1179,12 @@ function AppContent() {
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
-            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
+            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} role={role} marksCount={(state.marks || []).length} isOfficialSynced={Boolean(state._officialSeedVersion === 'nov-dec-2026-v1' || state.settings?.officialSeedVersion === 'nov-dec-2026-v1')} onSyncOfficialData={syncOfficialNovDec2026Data} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
-            {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} />}
+            {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} role={role} onDeleteAllMarks={deleteAllWrongMarks} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
@@ -1930,7 +1957,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
+export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile, role = '', marksCount = 0, isOfficialSynced = true, onSyncOfficialData = null }) {
   const accounts = students.map((student) => resolveStudentMonthAccount({
     student,
     bills,
@@ -1957,6 +1984,19 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
   return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /><span className="art-spark spark-one">✳</span><span className="art-spark spark-two">✳</span><span className="art-spark spark-three">✦</span></div><div className="welcome-index">01 <span>/ 04</span></div></section>
+    {role === 'Owner' && onSyncOfficialData && (!isOfficialSynced || marksCount > 0) && (
+      <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-extrabold text-blue-950">Official Nov–Dec 2026 Fee Data Ready (268 Students)</p>
+          <p className="text-xs text-blue-800">
+            Sync the verified 268 student records, Nov–Dec 2026 fees &amp; arrears, and remove all incorrect marks ({marksCount} marks currently stored).
+          </p>
+        </div>
+        <Button variant="primary" size="sm" icon={Database} onClick={onSyncOfficialData}>
+          Sync Official Nov–Dec 2026 Fee Data
+        </Button>
+      </div>
+    )}
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
@@ -6209,7 +6249,7 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
 
 const stateMoney = (students, bills) => formatMoney(students.reduce((sum, student) => sum + (bills.get(String(student.id))?.totalPayable || 0), 0))
 
-export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile, refresh, username }) {
+export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilter, classes, setClassFilter, flash, onDirtyChange, onProfile, refresh, username, role = '', onDeleteAllMarks = null }) {
   const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const settings = { ...DEFAULT_SETTINGS, ...state.settings }
   const availableClasses = ['All Classes', ...mergeClassOrder(settings.classOrder, classes.filter((name) => name !== 'All Classes'))]
@@ -6711,6 +6751,16 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
             >
               Print Result Cards
             </Button>
+            {role === 'Owner' && (state?.marks?.length || 0) > 0 && onDeleteAllMarks && (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={Trash2}
+                onClick={onDeleteAllMarks}
+              >
+                Delete All Marks ({state.marks.length})
+              </Button>
+            )}
           </div>
         </div>
       </Card>
@@ -9955,6 +10005,30 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   )}
 
                   {isOwner && (
+                    <div className="p-5 bg-blue-50/70 border border-blue-300 rounded-2xl space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Database size={18} className="text-blue-700" />
+                        <h4 className="text-sm font-extrabold text-blue-950">Sync Official Nov–Dec 2026 Fee Data (Owner Only)</h4>
+                      </div>
+                      <p className="text-xs text-blue-900 leading-relaxed">
+                        Loads all 268 students with their verified November &amp; December 2026 fees and arrears across the register and clears all uploaded exam marks.
+                      </p>
+                      <Button
+                        variant="primary"
+                        icon={RefreshCw}
+                        onClick={async () => {
+                          if (window.confirm('Sync the official Nov–Dec 2026 fee dataset (268 students, Nov & Dec arrears) and clear all uploaded exam marks?')) {
+                            await dataAdapter.loadOfficialNovDec2026Data(role || 'Owner', role)
+                            await refresh()
+                            flash('Official Nov–Dec 2026 fee data synced (268 students, all wrong marks removed).')
+                          }
+                        }}
+                      >
+                        Sync Official Nov–Dec 2026 Fee Data
+                      </Button>
+                    </div>
+                  )}
+                  {isOwner && (
                     <div className="p-5 bg-amber-50/60 border border-amber-300 rounded-2xl space-y-3">
                       <div className="flex items-center gap-2">
                         <AlertTriangle size={18} className="text-amber-700" />
@@ -10878,8 +10952,8 @@ export function ImportPage({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
-        <a className="sample-link" href="/AMS_Dummy_Data.xlsx" download>
-          Download fee register template <ChevronRight size={14} />
+        <a className="sample-link" href="/AMS_Official_NovDec_2026.xlsx" download>
+          Download official 2026 fee register (.xlsx) <ChevronRight size={14} />
         </a>
         <button
           type="button"

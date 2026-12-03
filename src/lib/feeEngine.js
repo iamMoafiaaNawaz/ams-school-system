@@ -222,7 +222,7 @@ export function getEffectiveFeeSchedule(settings = DEFAULT_SETTINGS, month) {
  * Rule: The student record must NOT store its own class fee; it is looked up from Settings.
  */
 export function getStudentTuition(student, settings = DEFAULT_SETTINGS, month) {
-  if (isNoFeeStudent(student, settings)) return 0
+  if (isNoFeeStudent(student, settings) || student?.tuitionWaived === true) return 0
   const className = student?.className || student?.class || ''
   const schedule = getEffectiveFeeSchedule(settings, month)
   const rate = schedule.feeRates?.[className] ?? settings?.feeRates?.[className] ?? DEFAULT_FEE_RATES[className] ?? 0
@@ -279,7 +279,9 @@ export function calculateDiscounts(student, activeFamilyStudents = [], settings 
   let discountPercent = 0
   let isSiblingDiscount = false
 
-  if (isThirdChild) {
+  if (student?.discountLocked === true) {
+    discountPercent = studentDiscount
+  } else if (isThirdChild) {
     const siblingPct = money(settings?.siblingDiscountPercent ?? 50)
     if (studentDiscount > siblingPct) {
       discountPercent = studentDiscount

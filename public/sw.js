@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ams-school-v2'
+const CACHE_NAME = 'ams-school-v3'
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -6,7 +6,8 @@ const APP_SHELL = [
   '/ams_logo.png',
   '/avatar_male.svg',
   '/avatar_female.svg',
-  '/AMS_Dummy_Data.xlsx',
+  '/AMS_Official_NovDec_2026.json',
+  '/AMS_Official_NovDec_2026.xlsx',
 ]
 
 self.addEventListener('install', (event) => {
@@ -37,8 +38,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   const url = new URL(request.url)
-  const isCodeAsset = url.pathname.startsWith('/assets/') || /\.(?:js|css|html|webmanifest)$/i.test(url.pathname)
-  if (isCodeAsset) {
+  const isDynamicOrCodeAsset = url.pathname.startsWith('/assets/') || /\.(?:js|css|html|webmanifest|json|xlsx)$/i.test(url.pathname)
+  if (isDynamicOrCodeAsset) {
     event.respondWith(
       fetch(request).then((response) => {
         if (response.ok) {

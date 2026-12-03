@@ -537,7 +537,7 @@ function clearResultsTerm(data, identity) {
   if (!term) throw new Error('Specify a term to clear.');
   const sheet = sheetFor('Marks');
   const all = records(sheet);
-  const kept = all.filter(function (row) { return String(row.Term_Type) !== term; });
+  const kept = term === '__ALL__' ? [] : all.filter(function (row) { return String(row.Term_Type) !== term; });
   replaceBackupRows('Marks', kept);
   logActivity(identity, 'Cleared Exam Marks', 'Marks/' + term, String(all.length), String(kept.length));
   return { cleared: all.length - kept.length, term: term };

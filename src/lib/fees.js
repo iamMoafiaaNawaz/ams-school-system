@@ -206,15 +206,18 @@ export function calculateStudentBill(student, options = {}) {
   const { month, feeRates = DEFAULT_FEE_RATES, settings = DEFAULT_SETTINGS, previousRemaining = 0, siblingIndex, payments = [], advanceCredit = 0 } = options
   const explicitDiscount = Math.min(100, money(student.discountPercent ?? student.discount_percent ?? student.concession ?? student.concessionPercent ?? student.discount ?? 0))
   const noFee = isNoFeeStudent(student, settings) || explicitDiscount >= 100
+  const tuitionWaived = Boolean(student.tuitionWaived) && !noFee
   const className = student.className || student.class || ''
   const ratesForMonth = feeScheduleForMonth(settings, month, feeRates)
-  const tuition = money(ratesForMonth.feeRates[className] ?? feeRates[className] ?? student.tuition ?? student.classFee ?? student.class_fee ?? 0)
+  const tuition = tuitionWaived ? 0 : money(ratesForMonth.feeRates[className] ?? feeRates[className] ?? student.tuition ?? student.classFee ?? student.class_fee ?? 0)
   const isThirdSibling = siblingIndex === (Number(settings.siblingDiscountChild ?? 3) - 1)
-  const siblingDiscountEnabled = settings.siblingDiscountEnabled !== false
+  const siblingDiscountEnabled = settings.siblingDiscountEnabled !== false && student.discountLocked !== true
   const maxDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent ?? 100)))
-  const discountRate = isThirdSibling && siblingDiscountEnabled
-    ? Math.max(0, Math.min(maxDiscount, Number(settings.siblingDiscountPercent ?? 50)))
-    : Math.min(explicitDiscount, maxDiscount)
+  const discountRate = tuitionWaived
+    ? 0
+    : isThirdSibling && siblingDiscountEnabled
+      ? Math.max(0, Math.min(maxDiscount, Number(settings.siblingDiscountPercent ?? 50)))
+      : Math.min(explicitDiscount, maxDiscount)
   const tuitionAfterDiscount = Math.round(tuition * (1 - discountRate / 100))
   const months = settings.paperFundMonths || []
   const monthName = String(month || '').split(' ')[0].toLowerCase()
