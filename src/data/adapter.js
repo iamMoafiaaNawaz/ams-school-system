@@ -27,6 +27,8 @@ import {
   saveLocalUser,
   deactivateLocalUser,
   removeLocalUser,
+  initializeFirstRunPasswords,
+  getLocalAuth,
 } from '../lib/auth.js'
 import { getNamespacedKey } from '../lib/storage.js'
 import {
@@ -2967,6 +2969,17 @@ export class LocalAdapter {
   }
 
   async initialize() {
+    const auth = getLocalAuth()
+    if (!auth.initialized) {
+      try {
+        await initializeFirstRunPasswords({
+          ownerPassword: 'ams2026',
+          adminPassword: 'ams2026',
+          ownerName: 'Mazhar Qayyum',
+          adminName: 'Admin',
+        })
+      } catch {}
+    }
     const key = this.getStorageKey()
     const stored = localStorage.getItem(key)
     if (stored) {
