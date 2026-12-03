@@ -39,6 +39,8 @@ import {
 
 export { IMPORT_SCOPE, ACTIVE_2026_CONFIG, createWorkbook2026Hooks } from './workbook2026Profile.js'
 
+import officialData from '../../public/AMS_Official_NovDec_2026.json'
+
 export const STORAGE_KEY = 'ams-school-data-v3'
 export const getStorageKey = () => getNamespacedKey(STORAGE_KEY)
 export const CURRENT_SCHEMA_VERSION = 5
@@ -2951,7 +2953,15 @@ export class LocalAdapter {
         }
       }
     } catch {
-      // Official JSON seed unavailable (e.g. offline test runner)
+      // Fall through to embedded officialData
+    }
+    if (officialData && Array.isArray(officialData.students) && officialData.students.length > 0) {
+      return migrateAndValidateState({
+        ...initialState(),
+        ...structuredClone(officialData),
+        _officialSeedVersion: OFFICIAL_SEED_VERSION,
+        initialized: true,
+      })
     }
     return null
   }
