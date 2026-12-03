@@ -56,6 +56,7 @@ import {
   saveLocalUser,
   deactivateLocalUser,
   migrateFakeNames,
+  syncDefaultAdminAccount,
 } from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 import {
@@ -157,12 +158,14 @@ function AppContent() {
     if (!auth.initialized) {
       initializeFirstRunPasswords({
         ownerPassword: 'ams2026',
-        adminPassword: 'ams2026',
+        adminPassword: 'rizwan@1234',
         ownerName: 'Mazhar Qayyum',
-        adminName: 'Admin',
+        adminName: 'Rizwan',
       }).then(() => {
         setAuthInitialized(true)
       }).catch(() => {})
+    } else {
+      syncDefaultAdminAccount().catch(() => {})
     }
   }, [])
   const [role, setRole] = useState(() => getActiveSession()?.role || '')
@@ -1721,7 +1724,12 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(getLockoutState)
-  const [users] = useState(() => (isSheetsMode ? [] : listLocalUsers()))
+  const [users, setUsers] = useState(() => (isSheetsMode ? [] : listLocalUsers()))
+  useEffect(() => {
+    if (!isSheetsMode) {
+      setUsers(listLocalUsers())
+    }
+  }, [isSheetsMode, role])
   const [selectedUserKey, setSelectedUserKey] = useState('')
   const [sheetsAccountName, setSheetsAccountName] = useState(() => {
     try { return localStorage.getItem('ams-sheets-last-user-Owner') || '' } catch { return '' }

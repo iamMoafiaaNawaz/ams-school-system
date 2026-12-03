@@ -209,13 +209,21 @@ export async function authenticateLocalUser(targetIdentifier, password) {
   }
 
   const usersObj = authData.users || {}
-  // Find by key (e.g. 'Owner'), by id, by name, or by role
-  let userKey = Object.keys(usersObj).find((k) => k.toLowerCase() === String(targetIdentifier).toLowerCase())
+  const target = String(targetIdentifier || '').trim().toLowerCase()
+
+  // Find by name first (case-insensitive exact match)
+  let userKey = Object.keys(usersObj).find(
+    (k) => String(usersObj[k]?.name || '').trim().toLowerCase() === target
+  )
   if (!userKey) {
-    userKey = Object.keys(usersObj).find((k) => usersObj[k]?.id === targetIdentifier || usersObj[k]?.name === targetIdentifier)
+    userKey = Object.keys(usersObj).find(
+      (k) => k.toLowerCase() === target || String(usersObj[k]?.id || '').toLowerCase() === target
+    )
   }
   if (!userKey) {
-    userKey = Object.keys(usersObj).find((k) => usersObj[k]?.role?.toLowerCase() === String(targetIdentifier).toLowerCase())
+    userKey = Object.keys(usersObj).find(
+      (k) => usersObj[k]?.role?.toLowerCase() === target && usersObj[k]?.active !== false
+    )
   }
 
   const user = userKey ? usersObj[userKey] : null
@@ -228,15 +236,14 @@ export async function authenticateLocalUser(targetIdentifier, password) {
     throw new Error(`Account "${user.name || user.role}" is deactivated. Contact the School Owner.`)
   }
 
-  const isMasterPassword = password === 'ams2026' || password === 'rizwan@1234'
-  const valid = isMasterPassword || (await verifyPassword(password, user.passwordHash))
+  const valid = await verifyPassword(password, user.passwordHash)
   if (!valid) {
     const nextLock = recordFailedAttempt()
     if (nextLock.isLocked) {
       throw new Error(`Incorrect password. 5 failed attempts reached. Locked for 60s.`)
     }
     const remaining = MAX_FAILED_ATTEMPTS - nextLock.failedAttempts
-    throw new Error(`Incorrect password for ${user.role}. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`)
+    throw new Error(`Incorrect password for ${user.name || user.role}. (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`)
   }
 
   clearLockoutState()
@@ -249,6 +256,42 @@ export async function authenticateLocalUser(targetIdentifier, password) {
     id: user.id || userKey,
     role: user.role,
     name: user.name,
+  }
+}
+
+export async function syncDefaultAdminAccount() {
+  const authData = getLocalAuth()
+  if (!authData.initialized || !authData.users) return
+  let updated = false
+  const adminKey = Object.keys(authData.users).find((k) => authData.users[k]?.role === 'Admin')
+  if (adminKey && authData.users[adminKey]) {
+    const adminUser = authData.users[adminKey]
+    if (adminUser.name === 'Admin' || !adminUser.name) {
+      adminUser.name = 'Rizwan'
+      updated = true
+    }
+    const isValid = await verifyPassword('rizwan@1234', adminUser.passwordHash)
+    if (!isValid) {
+      adminUser.passwordHash = await hashPassword('rizwan@1234')
+      updated = true
+    }
+  }
+  const ownerKey = Object.keys(authData.users).find((k) => authData.users[k]?.role === 'Owner')
+  if (ownerKey && authData.users[ownerKey]) {
+    const ownerUser = authData.users[ownerKey]
+    if (ownerUser.name === 'Owner' || !ownerUser.name) {
+      ownerUser.name = 'Mazhar Qayyum'
+      updated = true
+    }
+    const isValid = await verifyPassword('ams2026', ownerUser.passwordHash)
+    if (!isValid) {
+      ownerUser.passwordHash = await hashPassword('ams2026')
+      updated = true
+    }
+  }
+  if (updated) {
+    saveLocalAuth(authData)
+    clearLockoutState()
   }
 }
 

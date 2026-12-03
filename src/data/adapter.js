@@ -29,6 +29,7 @@ import {
   removeLocalUser,
   initializeFirstRunPasswords,
   getLocalAuth,
+  syncDefaultAdminAccount,
 } from '../lib/auth.js'
 import { getNamespacedKey } from '../lib/storage.js'
 import {
@@ -2974,10 +2975,14 @@ export class LocalAdapter {
       try {
         await initializeFirstRunPasswords({
           ownerPassword: 'ams2026',
-          adminPassword: 'ams2026',
+          adminPassword: 'rizwan@1234',
           ownerName: 'Mazhar Qayyum',
-          adminName: 'Admin',
+          adminName: 'Rizwan',
         })
+      } catch {}
+    } else {
+      try {
+        await syncDefaultAdminAccount()
       } catch {}
     }
     const key = this.getStorageKey()
@@ -3102,7 +3107,8 @@ export class LocalAdapter {
   }
 
   async login(name, password, role) {
-    const account = await authenticateLocalUser(role, password)
+    const identifier = name || role
+    const account = await authenticateLocalUser(identifier, password)
     return { ...account, name: name || account.name }
   }
 
