@@ -414,7 +414,7 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
 
   const remaining = Math.max(0, totalPayable - alreadyReceived)
   const excessAmount = Math.max(0, alreadyReceived - totalPayable)
-  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
+  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0 || advanceCreditApplied > 0)
     ? 'Paid'
     : alreadyReceived > 0
     ? 'Partial'

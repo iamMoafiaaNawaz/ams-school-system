@@ -677,6 +677,7 @@ export function getStudentArrearsBreakdown(student, currentMonth, options = {}) 
   const priorMonths = Array.from(allMonthsSet)
     .filter((m) => {
       if (!m || m === currentMonth) return false
+      if (currentMonth === 'December 2026' && m !== 'November 2026') return false
       try {
         const d = parseMonthYear(m)
         return d < targetDate

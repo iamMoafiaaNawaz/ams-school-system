@@ -136,7 +136,7 @@ export default function MonthPicker({
   const displayLabel = value || currentMonthString
 
   return (
-    <div className={`relative inline-block text-left ${className}`} ref={containerRef}>
+    <div className={`relative block w-full text-left ${className}`} ref={containerRef}>
       {label && (
         <label htmlFor={id} className="block text-xs font-bold text-slate-600 mb-1">
           {label}
@@ -148,11 +148,11 @@ export default function MonthPicker({
         type="button"
         disabled={disabled}
         onClick={() => setIsOpen((prev) => !prev)}
-        className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2 min-h-[42px] bg-white border border-slate-200/90 rounded-xl text-sm font-semibold text-slate-800 shadow-soft hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[42px] bg-white border border-slate-200/90 rounded-xl text-sm font-semibold text-slate-800 shadow-soft hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-colors overflow-hidden whitespace-nowrap"
         aria-haspopup="dialog"
         aria-expanded={isOpen}
       >
-        <span className="flex items-center gap-2 truncate">
+        <span className="flex items-center gap-2 min-w-0 truncate">
           <Calendar size={16} className="text-blue-600 flex-shrink-0" />
           <span>{displayLabel}</span>
           {displayLabel === currentMonthString && (

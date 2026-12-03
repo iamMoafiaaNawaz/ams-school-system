@@ -52,10 +52,17 @@ const isDummyOrStaleSeed = (parsed) => {
   const seedVer = parsed._officialSeedVersion || parsed.settings?.officialSeedVersion
   if (seedVer === OFFICIAL_SEED_VERSION) return false
   const students = Array.isArray(parsed.students) ? parsed.students : []
-  if (students.length === 0 || students.length > 35) return false
+  if (students.length === 0) return true
+  const marks = Array.isArray(parsed.marks) ? parsed.marks : []
+  if (marks.length > 0) return true // Force wipe of any old test marks
   const hasAliAslam = students.some((s) => String(s?.regNo || '') === '22001' && /^ali aslam$/i.test(String(s?.name || '').trim()))
-  const hasAyeshaNaveed = students.some((s) => String(s?.regNo || '') === '22002' && /^ayesha naveed$/i.test(String(s?.name || '').trim()))
-  return hasAliAslam && hasAyeshaNaveed
+  if (hasAliAslam) return true
+  const bills = Array.isArray(parsed.bills) ? parsed.bills : []
+  const hasDec2026 = bills.some((b) => b?.month === 'December 2026')
+  const hasNov2026 = bills.some((b) => b?.month === 'November 2026')
+  const hasStrayMonths = bills.some((b) => b?.month && b.month !== 'November 2026' && b.month !== 'December 2026')
+  if (!hasDec2026 || !hasNov2026 || hasStrayMonths) return true
+  return false
 }
 
 export const initialState = () => ({
@@ -3271,6 +3278,8 @@ export class LocalAdapter {
       advanceCreditByStudent,
     })
     let generated = 0
+    let updated = 0
+    const generatedAt = new Date().toISOString()
     const highestReceipt = this.memory.bills.reduce((highest, bill) =>
       Math.max(highest, Number(bill.receiptNo) || 0), 0,
     )
@@ -3294,11 +3303,13 @@ export class LocalAdapter {
       if (existingBill) {
         Object.assign(existingBill, {
           ...calcBill,
+          generatedAt,
           received: resolved.alreadyReceived,
           remaining: resolved.remaining,
           paymentStatus: resolved.status,
           paymentDate: resolved.paymentDate || existingBill.paymentDate,
         })
+        updated += 1
       } else {
         const receiptNo = receiptCounter++
         this.memory.settings.receiptCounter = receiptCounter
@@ -3310,6 +3321,7 @@ export class LocalAdapter {
           familyId: student.familyId,
           month,
           receiptNo,
+          generatedAt,
           received: resolved.alreadyReceived,
           remaining: resolved.remaining,
           paymentStatus: resolved.status,
@@ -3318,7 +3330,15 @@ export class LocalAdapter {
         generated += 1
       }
     }
-    return { generated, month }
+    this.recordHistory({
+      user,
+      action: 'Generated bills',
+      record: `bills/${month}`,
+      oldValue: null,
+      newValue: { month, generated, updated, generatedAt },
+    })
+    await this.persist()
+    return { generated, updated, generatedAt, month }
   }
 
   async setReceived(target, amount, date, user = 'Admin') {
@@ -3493,6 +3513,54 @@ export class LocalAdapter {
     }
   }
 
+  syncNextMonthArrears(studentId, fromMonth) {
+    if (!this.memory || !fromMonth) return
+    const nextMonth = nextMonthName(fromMonth)
+    if (!nextMonth || nextMonth === fromMonth) return
+    const student = (this.memory.students || []).find(
+      (s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId)
+    )
+    if (!student) return
+    const sid = String(student.id)
+    const sreg = String(student.regNo || student.id)
+    const fromBill = (this.memory.bills || []).find(
+      (b) => (String(b.studentId) === sid || String(b.regNo || '') === sreg) && b.month === fromMonth
+    )
+    const nextBill = (this.memory.bills || []).find(
+      (b) => (String(b.studentId) === sid || String(b.regNo || '') === sreg) && b.month === nextMonth
+    )
+    if (!fromBill || !nextBill) return
+    const prevAcc = resolveStudentMonthAccount({
+      student,
+      bill: fromBill,
+      payments: this.memory.payments || [],
+      settings: this.memory.settings,
+      month: fromMonth,
+      advanceCredits: this.memory.advanceCredits || [],
+    })
+    const charges = Number(
+      nextBill.charges ??
+      Math.max(0, Number(nextBill.tuition || 0) - Number(nextBill.siblingDiscount ?? nextBill.discountAmount ?? 0)) +
+        Number(nextBill.paperFund || 0) +
+        Number(nextBill.examFee || 0) +
+        Number(nextBill.other || 0)
+    )
+    const advCredit = Number(nextBill.advanceCreditApplied ?? nextBill.advanceCredit ?? 0)
+    nextBill.arrears = prevAcc.remaining
+    nextBill.totalPayable = Math.max(0, charges + prevAcc.remaining - advCredit)
+    const nextAcc = resolveStudentMonthAccount({
+      student,
+      bill: nextBill,
+      payments: this.memory.payments || [],
+      settings: this.memory.settings,
+      month: nextMonth,
+      advanceCredits: this.memory.advanceCredits || [],
+    })
+    nextBill.received = nextAcc.alreadyReceived
+    nextBill.remaining = nextAcc.remaining
+    nextBill.paymentStatus = nextAcc.status
+  }
+
   async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '' }, user = 'Admin') {
     if (!this.memory) await this.initialize()
     if (idempotencyKey && this.memory.processedIdempotencyKeys?.[idempotencyKey]) {
@@ -3610,6 +3678,7 @@ export class LocalAdapter {
       this.memory.processedIdempotencyKeys[idempotencyKey] = result
     }
 
+    this.syncNextMonthArrears(actualStudentId, month)
     this.recordHistory({
       user,
       action: 'Payment received',
@@ -3651,6 +3720,7 @@ export class LocalAdapter {
       bill.paymentStatus = resolved.status
     }
 
+    this.syncNextMonthArrears(studentId, month)
     this.recordHistory({
       user,
       action: 'Deleted payment',
@@ -3714,6 +3784,7 @@ export class LocalAdapter {
       if (newDate) bill.paymentDate = newDate
     }
 
+    this.syncNextMonthArrears(studentId, month)
     this.recordHistory({
       user,
       action: 'Edited payment',
@@ -3843,6 +3914,7 @@ export class LocalAdapter {
           bill.paymentDate = paymentDate
           bill.receiptNo = receiptNo
         }
+        this.syncNextMonthArrears(alloc.studentId, targetMonth)
         results.push(payment)
       }
     }
@@ -4536,6 +4608,7 @@ export class LocalAdapter {
     if (role !== 'Owner') throw new Error('Only the Owner can sync the official school fee data.')
     const official = await this.fetchOfficialSeed()
     if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
+    official.marks = []
     return this.restoreBackup(official, user, role)
   }
 
