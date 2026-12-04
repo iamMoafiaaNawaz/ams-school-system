@@ -1355,7 +1355,68 @@ describe('auth preservation, settings sync, and registration numbering regressio
     expect(nextRegistrationNumber(existing, 2026, { regNoFormat: 'year2-serial3', numberingPrefix: 'A' })).toBe('26005')
     expect(nextRegistrationNumber(existing, 2026, { regNoFormat: 'prefix-year2-serial3', numberingPrefix: 'B' })).toBe('B26005')
   })
+
+  it('sends Rs. 10 partial payments with familyId, normalizes recalculateBills count, and syncs carryOverpaymentForward in SheetsAdapter', async () => {
+    const calls = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push(body)
+      if (body.action === 'recordPayment') {
+        return { ok: true, json: async () => ({ ok: true, data: { id: '26001-December-2026', received: 10, remaining: 1490, paymentStatus: 'Partial' } }) }
+      }
+      if (body.action === 'recalculateBills') {
+        return { ok: true, json: async () => ({ ok: true, data: { updated: 14, month: 'December 2026' } }) }
+      }
+      if (body.action === 'carryOverpaymentForward') {
+        return { ok: true, json: async () => ({ ok: true, data: { credit: body.data.credit } }) }
+      }
+      return { ok: true, json: async () => ({ ok: true, data: {} }) }
+    }))
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    sheets.memory = {
+      students: [{ id: '26001', regNo: '26001', name: 'Ayesha', familyId: 'F0001', className: 'One', status: 'Active' }],
+      families: [{ id: 'F0001', familyId: 'F0001', fatherName: 'Tariq' }],
+      bills: [{ id: '26001-December-2026', studentId: '26001', regNo: '26001', month: 'December 2026', tuition: 1500, totalPayable: 1500, received: 0, remaining: 1500 }],
+      payments: [{ id: 'p-over', studentId: '26001', regNo: '26001', month: 'November 2026', amount: 2000, date: '2026-11-10' }],
+      advanceCredits: [],
+      marks: [],
+      history: [],
+      settings: { feeRates: { One: 1500 } },
+    }
+    sheets.memory.bills.push({ id: '26001-November-2026', studentId: '26001', regNo: '26001', month: 'November 2026', tuition: 1500, totalPayable: 1500, received: 2000, remaining: 0 })
+
+    const partialRes = await sheets.recordStudentPayment({
+      studentId: '26001',
+      month: 'December 2026',
+      amount: 10,
+      date: '2026-12-04',
+      idempotencyKey: 'idem-rs10',
+    }, 'Rizwan')
+    expect(partialRes.received).toBe(10)
+    const payCall = calls.find((c) => c.action === 'recordPayment')
+    expect(payCall.data).toMatchObject({
+      studentId: '26001',
+      month: 'December 2026',
+      amount: 10,
+      familyId: 'F0001',
+      idempotencyKey: 'idem-rs10',
+    })
+
+    const recalcRes = await sheets.recalculateBills({ month: 'December 2026' }, 'Owner')
+    expect(recalcRes.updatedCount).toBe(14)
+
+    await sheets.carryOverpaymentForward({ studentId: '26001', month: 'November 2026', reason: 'Excess credit' }, 'Owner', 'Owner')
+    const carryCall = calls.find((c) => c.action === 'carryOverpaymentForward')
+    expect(carryCall.data).toMatchObject({
+      studentId: '26001',
+      month: 'November 2026',
+      toMonth: 'December 2026',
+      amount: 500,
+    })
+  })
 })
+
 
 
 

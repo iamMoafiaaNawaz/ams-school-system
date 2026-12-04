@@ -4911,7 +4911,14 @@ export class SheetsAdapter extends LocalAdapter {
       await this.persist()
       return next
     }
-    const request = { studentId: currentBill.studentId, month: currentBill.month, amount: difference, date, familyId: currentBill.familyId }
+    const matchedStudent = this.memory?.students?.find((s) => String(s.id) === String(currentBill.studentId) || String(s.regNo) === String(currentBill.studentId))
+    const request = {
+      studentId: currentBill.studentId,
+      month: currentBill.month,
+      amount: difference,
+      date: date || new Date().toISOString().slice(0, 10),
+      familyId: currentBill.familyId || matchedStudent?.familyId || '',
+    }
     if (navigator.onLine) return this.request('recordPayment', request, localStorage.getItem('ams-sheets-token') || '')
     const next = { ...currentBill, ...getPaymentStatus(currentBill.totalPayable, received), paymentDate: date || currentBill.paymentDate || '' }
     this.enqueue('recordPayment', request)
@@ -5349,8 +5356,16 @@ export class SheetsAdapter extends LocalAdapter {
     return this.request('clearResultsTerm', { term, user: 'Owner' }, localStorage.getItem('ams-sheets-token') || '')
   }
 
-  async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '' }, user = 'Admin') {
-    const payload = { studentId, month, amount: Number(amount), date: date || new Date().toISOString().slice(0, 10), idempotencyKey }
+  async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '', familyId = '' }, user = 'Admin') {
+    const matchedStudent = this.memory?.students?.find((s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId))
+    const payload = {
+      studentId,
+      month,
+      amount: Number(amount),
+      date: date || new Date().toISOString().slice(0, 10),
+      idempotencyKey,
+      familyId: familyId || matchedStudent?.familyId || '',
+    }
     if (!navigator.onLine) {
       const res = await super.recordStudentPayment(payload, user)
       this.enqueue('recordPayment', payload)
@@ -5395,7 +5410,30 @@ export class SheetsAdapter extends LocalAdapter {
       this.enqueue('recalculateBills', { month })
       return res
     }
-    return this.request('recalculateBills', { month }, localStorage.getItem('ams-sheets-token') || '')
+    const res = await this.request('recalculateBills', { month }, localStorage.getItem('ams-sheets-token') || '')
+    return { ...res, updatedCount: res?.updatedCount ?? res?.updated ?? 0 }
+  }
+
+  async carryOverpaymentForward({ studentId, month, reason = '' }, user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') {
+      throw new Error('Only the School Owner can carry an overpayment forward as advance credit.')
+    }
+    const credit = await super.carryOverpaymentForward({ studentId, month, reason }, user, role)
+    const payload = {
+      studentId,
+      month,
+      reason,
+      credit,
+      toMonth: credit?.toMonth,
+      amount: credit?.amount,
+      regNo: credit?.regNo,
+    }
+    if (!navigator.onLine) {
+      this.enqueue('carryOverpaymentForward', payload)
+      return credit
+    }
+    await this.request('carryOverpaymentForward', payload, localStorage.getItem('ams-sheets-token') || '')
+    return credit
   }
 
   async listUsers() {
@@ -5464,6 +5502,17 @@ export class SheetsAdapter extends LocalAdapter {
     await this.restoreBackup(official, user, role)
     this.memory = migrateAndValidateState(official)
     await this.persist()
+    return this.getState().catch(() => structuredClone(this.memory))
+  }
+
+  async resetToDemoData(user = 'Owner', role = 'Owner') {
+    if (role !== 'Owner') throw new Error('Only the Owner can reset the school database.')
+    await super.resetToDemoData(user)
+    if (!navigator.onLine) {
+      this.enqueue('restoreBackup', { backup: this.memory, user })
+      return structuredClone(this.memory)
+    }
+    await this.request('restoreBackup', { backup: this.memory }, localStorage.getItem('ams-sheets-token') || '')
     return this.getState().catch(() => structuredClone(this.memory))
   }
 

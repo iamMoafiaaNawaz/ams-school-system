@@ -1190,7 +1190,7 @@ function AppContent() {
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} role={role} marksCount={(state.marks || []).length} isOfficialSynced={Boolean(state._officialSeedVersion === 'nov-dec-2026-v1' || state.settings?.officialSeedVersion === 'nov-dec-2026-v1')} onSyncOfficialData={syncOfficialNovDec2026Data} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
-            {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} />}
+            {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} username={username} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} role={role} onDeleteAllMarks={deleteAllWrongMarks} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
@@ -1808,9 +1808,15 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <h2>Welcome back</h2>
               <p>Choose your account and enter your password.</p>
               {isSheetsMode && (
-                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                  <CheckCircle2 size={12} /> Connected to School Cloud Server
-                </div>
+                import.meta.env.VITE_APPS_SCRIPT_URL ? (
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                    <CheckCircle2 size={12} /> Connected to School Google Sheet
+                  </div>
+                ) : (
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
+                    <AlertTriangle size={12} /> Set VITE_APPS_SCRIPT_URL to connect School Google Sheet
+                  </div>
+                )
               )}
             </div>
 
@@ -4166,6 +4172,7 @@ export function FeeRegister({
   onPreview,
   onMakeBills,
   role,
+  username,
 }) {
   const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const [drafts, setDrafts] = useState({})
@@ -4466,7 +4473,7 @@ export function FeeRegister({
             amount,
             date: todayIso,
             idempotencyKey,
-          }, state?.user || 'Admin')
+          }, username || 'Admin')
           savedIds.add(student.id)
           count++
         }
@@ -4542,7 +4549,7 @@ export function FeeRegister({
     if (!recalculateModal) return
     try {
       setRecalculateModal((prev) => ({ ...prev, loading: true }))
-      const res = await dataAdapter.recalculateBills({ month }, state?.user || 'Admin')
+      const res = await dataAdapter.recalculateBills({ month }, username || 'Admin')
       await refresh()
       setRecalculateModal(null)
       if (flash) flash(`${res.updatedCount} bills recalculated for ${month}.`)
@@ -5805,7 +5812,7 @@ export function FeeRegister({
                 amount,
                 date: paymentDate,
                 month,
-                user: state?.user || 'Admin',
+                user: username || 'Admin',
                 idempotencyKey,
               })
               await refresh()
@@ -5828,7 +5835,7 @@ export function FeeRegister({
           payments={state?.payments || []}
           totalPayable={paymentHistoryModal.totalPayable}
           role={role}
-          username={state?.user || 'Admin'}
+          username={username || 'Admin'}
           onClose={() => setPaymentHistoryModal(null)}
           onRefresh={refresh}
           onPreview={onPreview}
@@ -6393,7 +6400,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     }
     setOralOverrides(nextMap)
     try {
-      await dataAdapter.save('settings', { ...settings, oralMarksEnabledByClass: nextMap }, username || getActiveSession()?.username || 'Owner')
+      await dataAdapter.save('settings', { oralMarksEnabledByClass: nextMap }, username || getActiveSession()?.username || 'Owner')
       flash(nextEnabled
         ? `Oral marks enabled for ${className === 'All Classes' ? 'all classes' : className}.`
         : `Oral marks disabled for ${className === 'All Classes' ? 'all classes' : className} (Written only).`)
@@ -8670,8 +8677,8 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       flash('User name is required.', 'error')
       return
     }
-    if (!newUserForm.password || newUserForm.password.length < 4) {
-      flash('Password must be at least 4 characters long.', 'error')
+    if (!newUserForm.password || newUserForm.password.length < 6) {
+      flash('Password must be at least 6 characters long.', 'error')
       return
     }
     if (newUserForm.password !== newUserForm.confirmPassword) {
@@ -8766,8 +8773,8 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const handleResetPassword = async (e) => {
     e.preventDefault()
     if (!resetPasswordUser) return
-    if (!newResetPassword || newResetPassword.length < 4) {
-      flash('Password must be at least 4 characters long.', 'error')
+    if (!newResetPassword || newResetPassword.length < 6) {
+      flash('Password must be at least 6 characters long.', 'error')
       return
     }
     try {
@@ -9665,11 +9672,33 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           variant="primary"
                           size="sm"
                           icon={Plus}
-                          onClick={() => setShowAddUserModal(true)}
+                          onClick={() => {
+                            setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+                            setShowAddUserModal(true)
+                          }}
                         >
                           Add User
                         </Button>
                       </div>
+
+                      {!usersList.some((u) => u.role === 'Admin' && u.active !== false) && (
+                        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="text-xs text-amber-900">
+                            <strong>No Admin account exists yet.</strong> Create an Admin account here for daily school tasks (fee collection, admissions, and marks).
+                          </div>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            icon={Plus}
+                            onClick={() => {
+                              setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+                              setShowAddUserModal(true)
+                            }}
+                          >
+                            Create Admin Account
+                          </Button>
+                        </div>
+                      )}
 
                       <div className="table-wrap">
                         <table className="data-table">
@@ -9794,7 +9823,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             label="Initial Password"
                             value={newUserForm.password}
                             onChange={(e) => setNewUserForm((curr) => ({ ...curr, password: e.target.value }))}
-                            placeholder="Min 4 characters"
+                            placeholder="Min 6 characters"
                             required
                           />
                           <Input
@@ -9860,7 +9889,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             label="New Password"
                             value={newResetPassword}
                             onChange={(e) => setNewResetPassword(e.target.value)}
-                            placeholder="Min 4 characters"
+                            placeholder="Min 6 characters"
                             required
                           />
                           <p className="text-xs text-slate-500">As School Owner, you can directly set a new password without needing the current password.</p>
@@ -9874,60 +9903,79 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => (
-                      <div key={targetRole} className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
-                        <div className="flex items-center gap-2">
-                          <Key size={18} className="text-slate-600" />
-                          <h4 className="text-sm font-extrabold text-slate-900">Change {targetRole} Password</h4>
-                        </div>
-                        <div className="space-y-3">
-                          {targetRole === role && (
-                            <Input
-                              type="password"
-                              label="Current password"
-                              autoComplete="current-password"
-                              value={passwordDraft[targetRole]?.currentPassword || ''}
-                              onChange={(e) =>
-                                setPasswordDraft((curr) => ({
-                                  ...curr,
-                                  [targetRole]: { ...curr[targetRole], currentPassword: e.target.value },
-                                }))
-                              }
-                            />
+                    {(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => {
+                      const adminMissing = targetRole === 'Admin' && isOwner && !usersList.some((u) => u.role === 'Admin')
+                      return (
+                        <div key={targetRole} className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
+                          <div className="flex items-center gap-2">
+                            <Key size={18} className="text-slate-600" />
+                            <h4 className="text-sm font-extrabold text-slate-900">Change {targetRole} Password</h4>
+                          </div>
+                          {adminMissing ? (
+                            <div className="space-y-3">
+                              <p className="text-xs text-slate-600">No Admin account has been created yet. Create an Admin account first so they can sign in.</p>
+                              <Button
+                                variant="primary"
+                                icon={Plus}
+                                onClick={() => {
+                                  setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+                                  setShowAddUserModal(true)
+                                }}
+                              >
+                                Create Admin Account
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {targetRole === role && (
+                                <Input
+                                  type="password"
+                                  label="Current password"
+                                  autoComplete="current-password"
+                                  value={passwordDraft[targetRole]?.currentPassword || ''}
+                                  onChange={(e) =>
+                                    setPasswordDraft((curr) => ({
+                                      ...curr,
+                                      [targetRole]: { ...curr[targetRole], currentPassword: e.target.value },
+                                    }))
+                                  }
+                                />
+                              )}
+                              <Input
+                                type="password"
+                                label="New password"
+                                autoComplete="new-password"
+                                value={passwordDraft[targetRole]?.newPassword || ''}
+                                onChange={(e) =>
+                                  setPasswordDraft((curr) => ({
+                                    ...curr,
+                                    [targetRole]: { ...curr[targetRole], newPassword: e.target.value },
+                                  }))
+                                }
+                              />
+                              <Input
+                                type="password"
+                                label="Confirm new password"
+                                autoComplete="new-password"
+                                value={passwordDraft[targetRole]?.confirmPassword || ''}
+                                onChange={(e) =>
+                                  setPasswordDraft((curr) => ({
+                                    ...curr,
+                                    [targetRole]: { ...curr[targetRole], confirmPassword: e.target.value },
+                                  }))
+                                }
+                              />
+                              <Button
+                                variant="secondary"
+                                onClick={() => savePassword(targetRole)}
+                              >
+                                Update {targetRole} Password
+                              </Button>
+                            </div>
                           )}
-                          <Input
-                            type="password"
-                            label="New password"
-                            autoComplete="new-password"
-                            value={passwordDraft[targetRole]?.newPassword || ''}
-                            onChange={(e) =>
-                              setPasswordDraft((curr) => ({
-                                ...curr,
-                                [targetRole]: { ...curr[targetRole], newPassword: e.target.value },
-                              }))
-                            }
-                          />
-                          <Input
-                            type="password"
-                            label="Confirm new password"
-                            autoComplete="new-password"
-                            value={passwordDraft[targetRole]?.confirmPassword || ''}
-                            onChange={(e) =>
-                              setPasswordDraft((curr) => ({
-                                ...curr,
-                                [targetRole]: { ...curr[targetRole], confirmPassword: e.target.value },
-                              }))
-                            }
-                          />
-                          <Button
-                            variant="secondary"
-                            onClick={() => savePassword(targetRole)}
-                          >
-                            Update {targetRole} Password
-                          </Button>
                         </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
 
                   {role === 'Owner' && (
@@ -9968,6 +10016,21 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
               {section === 'Backup' && (
                 <div className="space-y-5">
+                  <div className={`p-4 rounded-2xl border flex items-start gap-3 ${import.meta.env.VITE_DATA_MODE === 'sheets' ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950' : 'bg-slate-50 border-slate-200 text-slate-800'}`}>
+                    <Database size={18} className="shrink-0 mt-0.5" />
+                    <div className="text-xs space-y-1">
+                      <strong className="text-sm block">
+                        {import.meta.env.VITE_DATA_MODE === 'sheets'
+                          ? 'Active Database: Single School Google Sheet (Live Sync)'
+                          : 'Active Database: Browser Local Storage'}
+                      </strong>
+                      <p className="opacity-85">
+                        {import.meta.env.VITE_DATA_MODE === 'sheets'
+                          ? 'Every student edit, even a Rs. 10 partial fee payment, receipt entry, exam mark, and full Activity History audit log writes directly to your single connected School Google Sheet.'
+                          : 'Changes are currently stored on this device. Set VITE_DATA_MODE=sheets and VITE_APPS_SCRIPT_URL to save live across all devices in your School Google Sheet.'}
+                      </p>
+                    </div>
+                  </div>
                   {import.meta.env.VITE_DATA_MODE === 'sheets' && isOwner && (
                     <div className="p-5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
                       <h4 className="text-sm font-extrabold text-emerald-950">School Google Drive Backup</h4>
@@ -10073,7 +10136,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                         icon={RotateCcw}
                         onClick={async () => {
                           if (window.confirm('This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.')) {
-                            await dataAdapter.resetToDemoData(role || 'Owner')
+                            await dataAdapter.resetToDemoData(username || role || 'Owner', role)
                             await refresh()
                             flash('All school data has been reset to the original demo dataset.')
                           }

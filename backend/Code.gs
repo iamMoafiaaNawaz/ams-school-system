@@ -36,20 +36,83 @@ function jsonResponse(body, callback) {
     .setMimeType(callback ? ContentService.MimeType.JAVASCRIPT : ContentService.MimeType.JSON);
 }
 
+function normalizeMonthLabel_(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, Session.getScriptTimeZone(), 'MMMM yyyy');
+  }
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    const d = new Date(text);
+    if (!isNaN(d.getTime())) return Utilities.formatDate(d, Session.getScriptTimeZone(), 'MMMM yyyy');
+  }
+  return text;
+}
+
+function normalizeIsoDate_(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  }
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
+  return text;
+}
+
+function normalizeTimestamp_(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
+    return value.toISOString();
+  }
+  return String(value);
+}
+
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('AMS School Office')
+      .addItem('1. Setup School Sheets', 'setupSchoolSheets')
+      .addItem('2. Create Owner Account', 'setupOwner')
+      .addItem('3. Create Admin Account', 'createAdmin')
+      .addSeparator()
+      .addItem('4. Save Google Drive Backup Now', 'menuBackupNow')
+      .addItem('5. Enable Daily Auto-Backup (11 PM)', 'enableDailyAutoBackup')
+      .addToUi();
+  } catch (ignored) { /* Menu only applies in interactive Spreadsheet UI */ }
+}
+
+function menuBackupNow() {
+  const res = backupNow({ name: 'Sheet Menu (Owner)', role: 'Owner' });
+  try {
+    SpreadsheetApp.getUi().alert('Google Drive Backup Saved', 'Backup folder: ' + res.folderName + '\nSnapshot link: ' + res.url, SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (ignored) {}
+  return res;
+}
+
+function getUiSafely_(actionLabel) {
+  try {
+    return SpreadsheetApp.getUi();
+  } catch (error) {
+    throw new Error('Cannot open popup inside Apps Script editor for ' + actionLabel + '. Reload the Google Sheet and use menu "AMS School Office -> ' + actionLabel + '", OR create the Admin from the web app Settings -> Users & security, OR run setupQuickStart(ownerName, ownerPassword, adminName, adminPassword).');
+  }
+}
+
 function updatePaymentDate(data, identity) {
-  const studentId = String(data.studentId || '');
-  const month = String(data.month || '');
-  const date = String(data.date || '');
+  const studentId = String(data.studentId || '').trim();
+  const month = normalizeMonthLabel_(data.month || '');
+  const date = normalizeIsoDate_(data.date || '');
   if (!studentId || !month || !date) throw new Error('Choose a payment date to save.');
   const sheet = sheetFor('Payments');
-  const matching = records(sheet).filter(function (payment) { return String(payment.Student_ID) === studentId && payment.Month_Year === month; });
+  const matching = records(sheet).filter(function (payment) {
+    return String(payment.Student_ID) === studentId && normalizeMonthLabel_(payment.Month_Year) === month;
+  });
   if (!matching.length) throw new Error('There is no recorded payment for this bill to update.');
   const payment = matching[matching.length - 1];
   const found = findByKey(sheet, 1, payment.Payment_ID);
-  const oldDate = payment.Date;
+  const oldDate = normalizeIsoDate_(payment.Date);
   sheet.getRange(found.row, 6).setValue(date);
   logActivity(identity, 'Updated payment date', 'Payments/' + payment.Payment_ID, String(oldDate), date);
-  return { updated: true };
+  return { updated: true, date: date };
 }
 
 function doGet(event) {
@@ -104,14 +167,29 @@ function setupSchoolSheets() {
   ];
   const settings = spreadsheet.getSheetByName('Settings');
   defaults.forEach(function (pair) { if (!findByKey(settings, 1, pair[0])) settings.appendRow(pair); });
+  seedFeeStructure();
   seedSubjectsConfig();
   SpreadsheetApp.flush();
 }
 
-function setupOwner(name, password) {
-  const ui = SpreadsheetApp.getUi();
-  if (!name) name = ui.prompt('Owner account', 'Enter the Owner’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
-  if (!password) password = ui.prompt('Owner password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+function setupOwner(nameArg, passwordArg) {
+  let name = nameArg ? String(nameArg).trim() : '';
+  let password = passwordArg ? String(passwordArg) : '';
+  let ui = null;
+  const interactive = !name || !password;
+  if (interactive) {
+    ui = getUiSafely_('2. Create Owner Account');
+    if (!name) {
+      const nameResp = ui.prompt('Owner account', 'Enter the Owner’s display name:', ui.ButtonSet.OK_CANCEL);
+      if (nameResp.getSelectedButton() !== ui.Button.OK) return;
+      name = nameResp.getResponseText().trim();
+    }
+    if (!password) {
+      const passResp = ui.prompt('Owner password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL);
+      if (passResp.getSelectedButton() !== ui.Button.OK) return;
+      password = passResp.getResponseText();
+    }
+  }
   if (!name || !password || password.length < 6) throw new Error('Provide an owner name and a password with at least 6 characters.');
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -125,6 +203,15 @@ function setupOwner(name, password) {
   } finally {
     lock.releaseLock();
   }
+  if (interactive && ui) {
+    const hasAdmin = records(sheetFor('Users')).some(function (u) { return u.Role === 'Admin'; });
+    if (!hasAdmin) {
+      const askAdmin = ui.alert('Owner Created', 'Owner "' + name + '" has been created.\n\nDo you also want to create an Admin account now?', ui.ButtonSet.YES_NO);
+      if (askAdmin === ui.Button.YES) {
+        createAdmin();
+      }
+    }
+  }
 }
 
 function createAdmin(nameArg, passwordArg) {
@@ -133,14 +220,36 @@ function createAdmin(nameArg, passwordArg) {
   let name = nameArg ? String(nameArg).trim() : '';
   let password = passwordArg ? String(passwordArg) : '';
   if (!name || !password) {
-    const ui = SpreadsheetApp.getUi();
-    if (!name) name = ui.prompt('Admin account', 'Enter the Admin’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
-    if (!password) password = ui.prompt('Admin password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+    const ui = getUiSafely_('3. Create Admin Account');
+    if (!name) {
+      const nameResp = ui.prompt('Admin account', 'Enter the Admin’s display name:', ui.ButtonSet.OK_CANCEL);
+      if (nameResp.getSelectedButton() !== ui.Button.OK) return;
+      name = nameResp.getResponseText().trim();
+    }
+    if (!password) {
+      const passResp = ui.prompt('Admin password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL);
+      if (passResp.getSelectedButton() !== ui.Button.OK) return;
+      password = passResp.getResponseText();
+    }
   }
   if (!name || password.length < 6) throw new Error('Provide an Admin name and a password with at least 6 characters.');
   if (records(sheet).some(function (user) { return String(user.Name).toLowerCase() === name.toLowerCase(); })) throw new Error('That user name already exists.');
   const salt = Utilities.getUuid();
   sheet.appendRow([Utilities.getUuid(), name, 'Admin', salt + '$' + hashPassword(salt, password), 'true', '']);
+  logActivity({ name: 'Sheet Setup', role: 'Owner' }, 'Created user', 'Users/Admin', '', name + ' (Admin)');
+}
+
+function setupQuickStart(ownerName, ownerPassword, adminName, adminPassword) {
+  setupSchoolSheets();
+  const sheet = sheetFor('Users');
+  const users = records(sheet);
+  if (!users.some(function (u) { return u.Role === 'Owner'; })) {
+    setupOwner(ownerName, ownerPassword);
+  }
+  if (adminName && adminPassword && !records(sheet).some(function (u) { return u.Role === 'Admin' && String(u.Name).toLowerCase() === String(adminName).trim().toLowerCase(); })) {
+    createAdmin(adminName, adminPassword);
+  }
+  return { ok: true, users: listUsers() };
 }
 
 function seedFeeStructure() {
@@ -184,13 +293,23 @@ function login(data) {
 }
 
 function readAction(action, params, identity) {
+  const familyRows = records(sheetFor('Families'));
+  const familiesById = {};
+  familyRows.forEach(function (fam) {
+    familiesById[String(fam.Family_ID || '')] = fam.Father_Name || '';
+  });
   if (action === 'getStudents') return records(sheetFor('Students')).filter(function (student) {
     return !params.className || student.Class === params.className;
+  }).map(function (row) { return normalizeStudent(row, familiesById); });
+  if (action === 'getHistory') return records(sheetFor('Activity_History')).map(function (entry) {
+    return { id: entry.Log_ID, time: normalizeTimestamp_(entry.Time), user: entry.User, action: entry.Action, record: entry.Record, oldValue: entry.Old_Value, newValue: entry.New_Value };
   });
-  if (action === 'getHistory') return records(sheetFor('Activity_History'));
-  if (action === 'getFeeRegister') return records(sheetFor('Monthly_Billing')).filter(function (bill) {
-    return (!params.month || bill.Month_Year === params.month) && (!params.className || records(sheetFor('Students')).some(function (student) { return student.Student_ID === bill.Student_ID && student.Class === params.className; }));
-  }).map(normalizeBill);
+  if (action === 'getFeeRegister') {
+    const targetMonth = normalizeMonthLabel_(params.month || '');
+    return records(sheetFor('Monthly_Billing')).filter(function (bill) {
+      return (!targetMonth || normalizeMonthLabel_(bill.Month_Year) === targetMonth) && (!params.className || records(sheetFor('Students')).some(function (student) { return String(student.Student_ID) === String(bill.Student_ID) && student.Class === params.className; }));
+    }).map(normalizeBill);
+  }
   if (action === 'getResults') return records(sheetFor('Marks')).filter(function (mark) {
     return (!params.className || mark.Class === params.className) && (!params.term || mark.Term_Type === params.term);
   }).map(normalizeMark);
@@ -206,12 +325,23 @@ function readAction(action, params, identity) {
     settings[item.Key] = value;
   });
   result.settings = normalizeSettings(settings);
-  result.students = result.students.map(normalizeStudent);
+  result.advanceCredits = Array.isArray(result.settings.advanceCredits) ? result.settings.advanceCredits : [];
+  result.families = familyRows.map(function (fam) {
+    return {
+      id: String(fam.Family_ID || ''),
+      familyId: String(fam.Family_ID || ''),
+      fatherName: fam.Father_Name || '',
+      contactNo: fam.Contact_No || '',
+      address: fam.Address || '',
+      createdOn: normalizeTimestamp_(fam.Created_On),
+    };
+  });
+  result.students = result.students.map(function (row) { return normalizeStudent(row, familiesById); });
   result.bills = result.bills.map(normalizeBill);
   result.marks = result.marks.map(normalizeMark);
   result.payments = result.payments.map(normalizePayment);
   result.history = (result.history || []).map(function (entry) {
-    return { id: entry.Log_ID, time: entry.Time, user: entry.User, action: entry.Action, record: entry.Record, oldValue: entry.Old_Value, newValue: entry.New_Value };
+    return { id: entry.Log_ID, time: normalizeTimestamp_(entry.Time), user: entry.User, action: entry.Action, record: entry.Record, oldValue: entry.Old_Value, newValue: entry.New_Value };
   });
   const lastPaymentByBill = new Map();
   result.payments.forEach(function (payment) { lastPaymentByBill.set(payment.studentId + '|' + payment.month, payment); });
@@ -234,6 +364,7 @@ function writeAction(action, data, identity) {
       case 'recalculateBills': result = recalculateBills(data, identity); break;
       case 'recordPayment': result = recordPayment(data, identity); break;
       case 'receiveFamilyPayment': result = receiveFamilyPayment(data, identity); break;
+      case 'carryOverpaymentForward': requireRole(identity, ['Owner']); result = carryOverpaymentForward(data, identity); break;
       case 'deletePayment': requireRole(identity, ['Owner']); result = deletePayment(data, identity); break;
       case 'editPayment': requireRole(identity, ['Owner']); result = editPayment(data, identity); break;
       case 'updatePaymentDate': result = updatePaymentDate(data, identity); break;
@@ -298,6 +429,18 @@ function saveRecord(data, identity) {
   return upsert(sheetFor(sheetName), mapRecord(sheetName, data.record || {}), identity, collection);
 }
 
+function updateStudentFlagListSetting_(key, studentId, flagValue) {
+  const settingsSheet = sheetFor('Settings');
+  const existing = findByKey(settingsSheet, 1, key);
+  const currentList = existing ? parseJsonSetting(existing.record.Value, []) : [];
+  const nextSet = new Set(Array.isArray(currentList) ? currentList.map(String) : []);
+  if (flagValue) nextSet.add(String(studentId));
+  else nextSet.delete(String(studentId));
+  const encoded = JSON.stringify(Array.from(nextSet));
+  if (existing) settingsSheet.getRange(existing.row, 2).setValue(encoded);
+  else settingsSheet.appendRow([key, encoded]);
+}
+
 function saveStudent(student, identity, mode) {
   const id = String(student.regNo || student.Student_ID || student.id || '').trim();
   const name = String(student.name || student.Name || '').trim();
@@ -323,13 +466,34 @@ function saveStudent(student, identity, mode) {
   }).map(function (row) { return Number(row.Roll_No) || 0; });
   const rollNo = student.rollNo || (existing && existing.record.Class === className && existing.record.Roll_No)
     || String(Math.max(0, ...classRolls) + 1);
+  if (student.discountLocked !== undefined) {
+    updateStudentFlagListSetting_('discountLockedIds', id, Boolean(student.discountLocked));
+  }
+  if (student.tuitionWaived !== undefined) {
+    updateStudentFlagListSetting_('tuitionWaivedIds', id, Boolean(student.tuitionWaived));
+  }
   const record = mapRecord('Students', Object.assign({}, student, {
     id: id, regNo: id, name: name, fatherName: fatherName, className: className,
     sex: sex, familyId: familyId, status: student.status || 'Active', rollNo: rollNo,
   }));
   upsert(sheet, record, null, id);
+  if (existing) {
+    const billing = sheetFor('Monthly_Billing');
+    records(billing).forEach(function (bill) {
+      if (String(bill.Student_ID) !== id || Number(bill.Received || 0) > 0) return;
+      const cleanMonth = normalizeMonthLabel_(bill.Month_Year);
+      const fresh = calculateBill(record, cleanMonth);
+      fresh.Ledger_ID = bill.Ledger_ID;
+      fresh.Student_ID = id;
+      fresh.Month_Year = cleanMonth;
+      fresh.Received = 0;
+      fresh.Remaining = fresh.Total_Payable;
+      fresh.Receipt_No = bill.Receipt_No || fresh.Receipt_No;
+      upsert(billing, fresh, null, bill.Ledger_ID);
+    });
+  }
   logActivity(identity, existing ? 'Updated student' : 'Added student', 'Students/' + id, old, JSON.stringify(record));
-  return record;
+  return normalizeStudent(record);
 }
 
 function findOrCreateFamily(fatherName) {
@@ -352,18 +516,43 @@ function formatFamilyId(format, serial) {
   return pattern.replace(match[0], String(serial).padStart(match[0].length, '0'));
 }
 
+function isStudentNoFee_(student, settings) {
+  const noFeeStatuses = parseJsonSetting(settings.noFeeStatuses || settings.No_Fee_Statuses, ['Orphan', 'Staff Child']);
+  const tuitionWaivedIds = parseJsonSetting(settings.tuitionWaivedIds, []);
+  const sid = String(student.Student_ID || student.regNo || student.id || '');
+  if (Array.isArray(tuitionWaivedIds) && tuitionWaivedIds.map(String).indexOf(sid) >= 0) return true;
+  if (student.tuitionWaived === true) return true;
+  const exemptionStatus = String(student.Exemption_Status || student.exemptionStatus || '');
+  const rawDiscountNum = parseFloat(String(student.Discount_Percent ?? student.discountPercent ?? '0').replace(/%/g, '').trim()) || 0;
+  return rawDiscountNum >= 100
+    || exemptionStatus.toLowerCase() === 'no fee'
+    || /100\s*%|full\s*concession|free\s*education|concession\s*100|waived/i.test(exemptionStatus)
+    || (Array.isArray(noFeeStatuses) && noFeeStatuses.some(function (status) { return exemptionStatus.toLowerCase().indexOf(String(status).toLowerCase()) >= 0; }));
+}
+
+function findStudentBill_(bills, studentId, month) {
+  const sid = String(studentId || '').trim();
+  const cleanMonth = normalizeMonthLabel_(month);
+  const targetLedgerId = sid + '-' + cleanMonth.replace(/\s+/g, '-');
+  return bills.find(function (b) {
+    return String(b.Ledger_ID) === targetLedgerId
+      || (String(b.Student_ID) === sid && normalizeMonthLabel_(b.Month_Year) === cleanMonth);
+  }) || null;
+}
+
 function generateBills(data, identity) {
   const students = records(sheetFor('Students')).filter(function (student) { return student.Status === 'Active' && (!data.className || student.Class === data.className); });
   const billing = sheetFor('Monthly_Billing');
-  const month = String(data.month || '');
+  const existingBills = records(billing);
+  const month = normalizeMonthLabel_(data.month || '');
   if (!month) throw new Error('Choose a month before making bills.');
   let generated = 0;
   students.forEach(function (student) {
-    const ledgerId = student.Student_ID + '-' + month.replace(/\s+/g, '-');
-    if (findByKey(billing, 1, ledgerId)) return;
+    if (findStudentBill_(existingBills, student.Student_ID, month)) return;
+    const ledgerId = String(student.Student_ID) + '-' + month.replace(/\s+/g, '-');
     const row = calculateBill(student, month);
     row.Ledger_ID = ledgerId;
-    row.Student_ID = student.Student_ID;
+    row.Student_ID = String(student.Student_ID);
     row.Month_Year = month;
     upsert(billing, row, null, ledgerId);
     logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(row));
@@ -373,28 +562,30 @@ function generateBills(data, identity) {
 }
 
 function calculateBill(student, month) {
-  const family = records(sheetFor('Students')).filter(function (item) { return item.Family_ID === student.Family_ID && item.Status === 'Active'; }).sort(function (a, b) { return String(a.Student_ID).localeCompare(String(b.Student_ID), undefined, { numeric: true }); });
-  const position = family.findIndex(function (item) { return item.Student_ID === student.Student_ID; });
+  const cleanMonth = normalizeMonthLabel_(month);
+  const studentFamilyId = String(student.Family_ID || '');
+  const studentId = String(student.Student_ID || '');
+  const family = records(sheetFor('Students')).filter(function (item) {
+    return String(item.Family_ID || '') === studentFamilyId && item.Status === 'Active';
+  }).sort(function (a, b) {
+    return String(a.Student_ID).localeCompare(String(b.Student_ID), undefined, { numeric: true });
+  });
+  const position = family.findIndex(function (item) { return String(item.Student_ID) === studentId; });
   const settings = settingsMap();
   const storedRates = records(sheetFor('Fee_Structure')).reduce(function (result, item) {
     result[item.Class] = Number(item.Base_Tuition_Fee || 0);
     return result;
   }, {});
   const rateHistory = parseJsonSetting(settings.feeRateHistory || settings.Fee_Rate_History, []);
-  const billMonth = monthKey(month);
-  const matchingRate = rateHistory.filter(function (entry) {
+  const billMonth = monthKey(cleanMonth);
+  const matchingRate = (Array.isArray(rateHistory) ? rateHistory : []).filter(function (entry) {
     return entry.effectiveFrom && monthKey(entry.effectiveFrom) <= billMonth;
   }).sort(function (a, b) { return monthKey(a.effectiveFrom).localeCompare(monthKey(b.effectiveFrom)); }).pop();
   const rates = matchingRate && matchingRate.feeRates
     ? matchingRate.feeRates
     : storedRates;
-  const noFeeStatuses = parseJsonSetting(settings.noFeeStatuses || settings.No_Fee_Statuses, ['Orphan', 'Staff Child']);
-  const exemptionStatus = String(student.Exemption_Status || '');
+  const noFee = isStudentNoFee_(student, settings);
   const rawDiscountNum = parseFloat(String(student.Discount_Percent || '0').replace(/%/g, '').trim()) || 0;
-  const noFee = rawDiscountNum >= 100
-    || exemptionStatus.toLowerCase() === 'no fee'
-    || /100\s*%|full\s*concession|free\s*education|concession\s*100|waived/i.test(exemptionStatus)
-    || noFeeStatuses.some(function (status) { return exemptionStatus.toLowerCase().indexOf(String(status).toLowerCase()) >= 0; });
   const tuition = Number(rates[student.Class] || 0);
   const maximumDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent || 100)));
   const discountPercent = Math.min(maximumDiscount, Math.max(0, rawDiscountNum));
@@ -406,66 +597,184 @@ function calculateBill(student, month) {
     : discountPercent;
   const siblingDiscount = noFee ? 0 : Math.round(tuition * effectivePct / 100);
   const paperMonths = parseJsonSetting(settings.paperFundMonths || settings.Paper_Fund_Months, []);
-  const monthName = month.split(' ')[0].toLowerCase();
+  const monthName = cleanMonth.split(' ')[0].toLowerCase();
   const paperRates = matchingRate && matchingRate.paperFundRates
     ? matchingRate.paperFundRates
     : parseJsonSetting(settings.paperFundRates || settings.Paper_Fund_Rates, {});
   const examRates = matchingRate && matchingRate.examFeeRates
     ? matchingRate.examFeeRates
     : parseJsonSetting(settings.examFeeRates || settings.Exam_Fee_Rates, {});
-  const paperFund = !noFee && paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; }) ? Number(paperRates[student.Class] ?? settings.paperFundRate ?? settings.Paper_Fund_Rate ?? 0) : 0;
+  const paperFund = !noFee && Array.isArray(paperMonths) && paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
+    ? Number(paperRates[student.Class] ?? settings.paperFundRate ?? settings.Paper_Fund_Rate ?? 0)
+    : 0;
   const examMonths = parseJsonSetting(settings.examFeeMonths || settings.Exam_Fee_Months, []);
-  const examFee = !noFee && examMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
+  const examFee = !noFee && Array.isArray(examMonths) && examMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
     ? Number(examRates[student.Class] ?? settings.examFeeRate ?? settings.Exam_Fee_Rate ?? 0)
     : 0;
-  const arrears = previousBalance(student.Student_ID, month);
+  const arrears = previousBalance(studentId, cleanMonth);
   const other = noFee ? 0 : Math.max(0, Number(student.Other || 0));
-  const total = noFee ? 0 : Math.max(0, tuition - siblingDiscount) + paperFund + examFee + other + arrears;
+  const advanceCredits = parseJsonSetting(settings.advanceCredits, []);
+  const advCredit = Array.isArray(advanceCredits)
+    ? advanceCredits.filter(function (c) {
+        return (String(c.studentId || '') === studentId || String(c.regNo || '') === studentId)
+          && normalizeMonthLabel_(c.toMonth) === cleanMonth;
+      }).reduce(function (s, c) { return s + Number(c.amount || 0); }, 0)
+    : 0;
+  const total = noFee ? 0 : Math.max(0, Math.max(0, tuition - siblingDiscount) + paperFund + examFee + other + arrears - advCredit);
   return {
     Tuition: noFee ? 0 : tuition, Sibling_Discount: noFee ? 0 : siblingDiscount,
     Paper_Fund: paperFund, Exam_Fee: examFee,
     Other: other, Arrears: noFee ? 0 : arrears, Total_Payable: total,
-    Received: 0, Remaining: total, Payment_Status: noFee ? 'No Fee' : 'Unpaid', Receipt_No: nextReceiptNumber(settings),
+    Received: 0, Remaining: total, Payment_Status: noFee ? 'No Fee' : (total === 0 ? 'Paid' : 'Unpaid'), Receipt_No: nextReceiptNumber(settings),
   };
 }
 
 function monthKey(value) {
-  const text = String(value || '');
+  const text = normalizeMonthLabel_(value);
   const yearMonth = text.match(/^(\d{4})-(\d{1,2})$/);
   if (yearMonth) return yearMonth[1] + '-' + String(yearMonth[2]).padStart(2, '0');
   const date = new Date(text + ' 1');
   return isNaN(date.getTime()) ? text : date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
 }
 
-function previousBalance(studentId, month) {
-  const date = new Date(month + ' 1');
-  if (isNaN(date.getTime())) return 0;
+function previousMonthLabel_(month) {
+  const clean = normalizeMonthLabel_(month);
+  const date = new Date(clean + ' 1');
+  if (isNaN(date.getTime())) return '';
   date.setMonth(date.getMonth() - 1);
-  const previous = Utilities.formatDate(date, Session.getScriptTimeZone(), 'MMMM yyyy');
-  const bill = records(sheetFor('Monthly_Billing')).find(function (item) { return String(item.Student_ID) === String(studentId) && item.Month_Year === previous; });
+  return Utilities.formatDate(date, Session.getScriptTimeZone(), 'MMMM yyyy');
+}
+
+function nextMonthLabel_(month) {
+  const clean = normalizeMonthLabel_(month);
+  const date = new Date(clean + ' 1');
+  if (isNaN(date.getTime())) return '';
+  date.setMonth(date.getMonth() + 1);
+  return Utilities.formatDate(date, Session.getScriptTimeZone(), 'MMMM yyyy');
+}
+
+function previousBalance(studentId, month) {
+  const previous = previousMonthLabel_(month);
+  if (!previous) return 0;
+  const bill = findStudentBill_(records(sheetFor('Monthly_Billing')), studentId, previous);
   return bill ? Math.max(0, Number(bill.Remaining || 0)) : 0;
 }
 
-function recordPayment(data, identity) {
-  const studentId = String(data.studentId || '');
-  const amount = Number(data.amount);
-  if (!studentId || !Number.isFinite(amount) || amount <= 0) throw new Error('Choose a student and enter a payment greater than zero.');
+function syncNextMonthArrears_(studentId, fromMonth) {
+  const cleanFrom = normalizeMonthLabel_(fromMonth);
+  const nextMonth = nextMonthLabel_(cleanFrom);
+  if (!nextMonth || nextMonth === cleanFrom) return;
   const ledger = sheetFor('Monthly_Billing');
-  const month = String(data.month || '');
-  const bill = records(ledger).find(function (row) { return row.Student_ID === studentId && row.Month_Year === month; });
-  if (!bill) throw new Error('Make this month’s bills before recording a payment.');
-  const old = JSON.stringify(bill);
-  if (amount > Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0))) {
-    throw new Error('Payment cannot be greater than the remaining bill balance.');
+  const allBills = records(ledger);
+  const fromBill = findStudentBill_(allBills, studentId, cleanFrom);
+  const nextBill = findStudentBill_(allBills, studentId, nextMonth);
+  if (!fromBill || !nextBill) return;
+  const nextArrears = Math.max(0, Number(fromBill.Remaining || 0));
+  const netTuition = Math.max(0, Number(nextBill.Tuition || 0) - Number(nextBill.Sibling_Discount || 0));
+  const charges = netTuition + Number(nextBill.Paper_Fund || 0) + Number(nextBill.Exam_Fee || 0) + Number(nextBill.Other || 0);
+  const settings = settingsMap();
+  const advanceCredits = parseJsonSetting(settings.advanceCredits, []);
+  const advCredit = Array.isArray(advanceCredits)
+    ? advanceCredits.filter(function (c) {
+        return (String(c.studentId || '') === String(studentId) || String(c.regNo || '') === String(studentId))
+          && normalizeMonthLabel_(c.toMonth) === nextMonth;
+      }).reduce(function (s, c) { return s + Number(c.amount || 0); }, 0)
+    : 0;
+  const nextTotalPayable = Math.max(0, charges + nextArrears - advCredit);
+  const nextReceived = Number(nextBill.Received || 0);
+  const nextRemaining = Math.max(0, nextTotalPayable - nextReceived);
+  const nextStatus = nextBill.Payment_Status === 'No Fee'
+    ? 'No Fee'
+    : (nextRemaining === 0 ? 'Paid' : nextReceived > 0 ? 'Partial' : 'Unpaid');
+  const updatedNext = Object.assign({}, nextBill, {
+    Arrears: nextArrears,
+    Total_Payable: nextTotalPayable,
+    Remaining: nextRemaining,
+    Payment_Status: nextStatus,
+  });
+  upsert(ledger, updatedNext, null, nextBill.Ledger_ID);
+}
+
+function recordPayment(data, identity) {
+  const idemKey = String(data.idempotencyKey || '').trim();
+  if (idemKey) {
+    const cached = CacheService.getScriptCache().get('ams-idem-' + idemKey);
+    if (cached) return JSON.parse(cached);
   }
+  const studentId = String(data.studentId || '').trim();
+  const amount = Number(data.amount);
+  const month = normalizeMonthLabel_(data.month || '');
+  if (!studentId || !month || !Number.isFinite(amount) || amount <= 0) throw new Error('Choose a student, month and enter a payment greater than zero.');
+  if (amount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.');
+
+  const students = records(sheetFor('Students'));
+  const student = students.find(function (s) { return String(s.Student_ID) === studentId; });
+  const settings = settingsMap();
+  if (student && isStudentNoFee_(student, settings)) {
+    throw new Error('Cannot receive payments for No Fee student (' + student.Name + ').');
+  }
+
+  const ledger = sheetFor('Monthly_Billing');
+  let bill = findStudentBill_(records(ledger), studentId, month);
+  if (!bill) {
+    if (!student) throw new Error('Student not found.');
+    const ledgerId = studentId + '-' + month.replace(/\s+/g, '-');
+    const created = calculateBill(student, month);
+    created.Ledger_ID = ledgerId;
+    created.Student_ID = studentId;
+    created.Month_Year = month;
+    upsert(ledger, created, null, ledgerId);
+    logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(created));
+    bill = created;
+  }
+
+  const old = JSON.stringify(bill);
+  const currentRemaining = Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0));
+  if (amount > currentRemaining) {
+    throw new Error('Payment (Rs. ' + amount + ') cannot be greater than the remaining bill balance (Rs. ' + currentRemaining + ').');
+  }
+
   const received = Number(bill.Received || 0) + amount;
   const remaining = Math.max(0, Number(bill.Total_Payable || 0) - received);
-  const next = Object.assign({}, bill, { Received: received, Remaining: remaining, Payment_Status: remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid' });
+  const nextStatus = remaining === 0 ? 'Paid' : (received > 0 ? 'Partial' : 'Unpaid');
+  const next = Object.assign({}, bill, {
+    Month_Year: month,
+    Received: received,
+    Remaining: remaining,
+    Payment_Status: nextStatus,
+  });
   upsert(ledger, next, null, bill.Ledger_ID);
-  const payment = { Payment_ID: Utilities.getUuid(), Family_ID: String(data.familyId || ''), Student_ID: studentId, Month_Year: month, Amount: amount, Date: data.date || new Date().toISOString(), Receipt_No: bill.Receipt_No };
+
+  const paymentDate = normalizeIsoDate_(data.date || new Date());
+  const familyId = String(data.familyId || (student && student.Family_ID) || '');
+  const payment = {
+    Payment_ID: Utilities.getUuid(),
+    Family_ID: familyId,
+    Student_ID: studentId,
+    Month_Year: month,
+    Amount: amount,
+    Date: paymentDate,
+    Receipt_No: bill.Receipt_No,
+  };
   appendMapped(sheetFor('Payments'), payment);
-  logActivity(identity, 'Recorded payment', 'Monthly_Billing/' + bill.Ledger_ID, old, JSON.stringify(next));
-  return next;
+  syncNextMonthArrears_(studentId, month);
+  logActivity(
+    identity,
+    'Recorded payment',
+    'Monthly_Billing/' + bill.Ledger_ID,
+    old,
+    JSON.stringify(Object.assign({}, next, { paidNow: amount, paymentDate: paymentDate, paymentId: payment.Payment_ID }))
+  );
+
+  const normalizedBill = Object.assign(normalizeBill(next), { paymentDate: paymentDate });
+  const response = Object.assign({}, normalizedBill, {
+    payment: normalizePayment(payment),
+    bill: normalizedBill,
+  });
+  if (idemKey) {
+    try { CacheService.getScriptCache().put('ams-idem-' + idemKey, JSON.stringify(response), TOKEN_TTL_SECONDS); } catch (ignored) {}
+  }
+  return response;
 }
 
 function saveMarks(data, identity) {
@@ -474,11 +783,23 @@ function saveMarks(data, identity) {
   const settings = settingsMap();
   const oralByClass = parseJsonSetting(settings.oralMarksEnabledByClass, {});
   const subjectRows = records(sheetFor('Subjects_Config'));
+  const normalizedSettings = normalizeSettings(settings);
   const prepared = marks.map(function (source) {
     const mark = Object.assign({}, source);
     const written = Number(mark.written || 0);
     const oral = Number(mark.oral || 0);
-    const subject = subjectRows.find(function (item) { return item.Class === mark.className && item.Subject === mark.subject; });
+    let subject = subjectRows.find(function (item) {
+      return String(item.Class || '') === String(mark.className || '')
+        && String(item.Subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
+    });
+    if (!subject && normalizedSettings.subjectsByClass && Array.isArray(normalizedSettings.subjectsByClass[mark.className])) {
+      const cfg = normalizedSettings.subjectsByClass[mark.className].find(function (s) {
+        return String(s.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
+      });
+      if (cfg) {
+        subject = { Class: mark.className, Subject: cfg.subject, Max_Written: cfg.maxWritten, Max_Oral: cfg.maxOral };
+      }
+    }
     if (!subject) throw new Error('This subject is not configured for the selected class.');
     const oralEnabled = oralByClass[mark.className] === true || Number(subject.Max_Oral || 0) > 0;
     const maxWritten = Number(subject.Max_Written || 100);
@@ -626,21 +947,38 @@ function removeUser(data, identity) {
 }
 
 function receiveFamilyPayment(data, identity) {
-  const familyId = String(data.familyId || '');
-  const month = String(data.month || '');
+  const idemKey = String(data.idempotencyKey || '').trim();
+  if (idemKey) {
+    const cached = CacheService.getScriptCache().get('ams-idem-' + idemKey);
+    if (cached) return JSON.parse(cached);
+  }
+  const familyId = String(data.familyId || '').trim();
+  const month = normalizeMonthLabel_(data.month || '');
   const amount = Number(data.amount || 0);
-  if (!familyId || !month || amount <= 0) throw new Error('Select a family, month, and amount greater than zero.');
+  if (!familyId || !month || !Number.isFinite(amount) || amount <= 0) throw new Error('Select a family, month, and amount greater than zero.');
+  if (amount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.');
+  const settings = settingsMap();
   const students = records(sheetFor('Students')).filter(function (s) {
-    return String(s.Family_ID) === familyId && s.Status === 'Active';
+    return String(s.Family_ID) === familyId && s.Status === 'Active' && !isStudentNoFee_(s, settings);
   });
+  if (!students.length) throw new Error('No fee-paying active students found for this family.');
   const ledger = sheetFor('Monthly_Billing');
   const bills = records(ledger);
   let remainingToAllocate = amount;
   const updated = [];
   students.forEach(function (student) {
     if (remainingToAllocate <= 0) return;
-    const bill = bills.find(function (b) { return String(b.Student_ID) === String(student.Student_ID) && b.Month_Year === month; });
-    if (!bill) return;
+    let bill = findStudentBill_(bills, student.Student_ID, month);
+    if (!bill) {
+      const ledgerId = String(student.Student_ID) + '-' + month.replace(/\s+/g, '-');
+      const created = calculateBill(student, month);
+      created.Ledger_ID = ledgerId;
+      created.Student_ID = String(student.Student_ID);
+      created.Month_Year = month;
+      upsert(ledger, created, null, ledgerId);
+      logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(created));
+      bill = created;
+    }
     const due = Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0));
     if (due <= 0) return;
     const pay = Math.min(due, remainingToAllocate);
@@ -648,36 +986,73 @@ function receiveFamilyPayment(data, identity) {
     remainingToAllocate -= pay;
   });
   if (!updated.length) throw new Error('No pending bills found for this family in ' + month + '.');
-  return { allocated: amount - remainingToAllocate, billsUpdated: updated.length };
+  const allocated = amount - remainingToAllocate;
+  logActivity(identity, 'Family payment received', 'Families/' + familyId, '', JSON.stringify({ month: month, allocated: allocated, billsUpdated: updated.length }));
+  const res = { allocated: allocated, billsUpdated: updated.length, payments: updated.map(function (u) { return u.payment; }) };
+  if (idemKey) {
+    try { CacheService.getScriptCache().put('ams-idem-' + idemKey, JSON.stringify(res), TOKEN_TTL_SECONDS); } catch (ignored) {}
+  }
+  return res;
+}
+
+function carryOverpaymentForward(data, identity) {
+  requireRole(identity, ['Owner']);
+  const studentId = String(data.studentId || '').trim();
+  const month = normalizeMonthLabel_(data.month || '');
+  if (!studentId || !month) throw new Error('Choose a student and month to carry overpayment forward.');
+  const settingsSheet = sheetFor('Settings');
+  const existingSetting = findByKey(settingsSheet, 1, 'advanceCredits');
+  const currentCredits = existingSetting ? parseJsonSetting(existingSetting.record.Value, []) : [];
+  const nextCredits = Array.isArray(currentCredits) ? currentCredits.slice() : [];
+  const toMonth = normalizeMonthLabel_(data.toMonth || nextMonthLabel_(month));
+  const credit = data.credit || {
+    id: Utilities.getUuid(),
+    studentId: studentId,
+    regNo: String(data.regNo || studentId),
+    fromMonth: month,
+    toMonth: toMonth,
+    amount: Number(data.amount || 0),
+    createdBy: identity.name,
+    createdAt: new Date().toISOString(),
+    reason: String(data.reason || ('Overpayment in ' + month + ' carried forward to ' + toMonth)),
+  };
+  if (Number(credit.amount || 0) <= 0) throw new Error('Overpayment amount must be greater than zero.');
+  nextCredits.push(credit);
+  const encoded = JSON.stringify(nextCredits);
+  if (existingSetting) settingsSheet.getRange(existingSetting.row, 2).setValue(encoded);
+  else settingsSheet.appendRow(['advanceCredits', encoded]);
+  if (toMonth) recalculateBills({ month: toMonth }, identity);
+  logActivity(identity, 'Carried overpayment forward', 'Students/' + studentId, '', JSON.stringify(credit));
+  return { credit: credit, advanceCredits: nextCredits };
 }
 
 function recalculateBills(data, identity) {
-  const month = String(data.month || '');
+  const month = normalizeMonthLabel_(data.month || '');
   if (!month) throw new Error('Specify a month to recalculate.');
   const billing = sheetFor('Monthly_Billing');
+  const existingBills = records(billing);
   const students = records(sheetFor('Students')).filter(function (s) { return s.Status === 'Active'; });
   let updatedCount = 0;
   students.forEach(function (student) {
-    const ledgerId = student.Student_ID + '-' + month.replace(/\s+/g, '-');
-    const existing = findByKey(billing, 1, ledgerId);
+    const existing = findStudentBill_(existingBills, student.Student_ID, month);
     if (!existing) return;
-    const received = Number(existing.record.Received || 0);
+    const received = Number(existing.Received || 0);
     const fresh = calculateBill(student, month);
     const remaining = fresh.Total_Payable === 0 ? 0 : Math.max(0, fresh.Total_Payable - received);
-    fresh.Ledger_ID = ledgerId;
-    fresh.Student_ID = student.Student_ID;
+    fresh.Ledger_ID = existing.Ledger_ID;
+    fresh.Student_ID = String(student.Student_ID);
     fresh.Month_Year = month;
     fresh.Received = received;
     fresh.Remaining = remaining;
     fresh.Payment_Status = fresh.Total_Payable === 0 && fresh.Payment_Status === 'No Fee'
       ? 'No Fee'
       : (remaining === 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid');
-    fresh.Receipt_No = existing.record.Receipt_No || fresh.Receipt_No;
-    upsert(billing, fresh, null, ledgerId);
+    fresh.Receipt_No = existing.Receipt_No || fresh.Receipt_No;
+    upsert(billing, fresh, null, existing.Ledger_ID);
     updatedCount += 1;
   });
   logActivity(identity, 'Recalculated bills', 'Monthly_Billing/' + month, '', String(updatedCount) + ' bills');
-  return { updated: updatedCount, month: month };
+  return { updated: updatedCount, updatedCount: updatedCount, month: month };
 }
 
 function deletePayment(data, identity) {
@@ -688,13 +1063,14 @@ function deletePayment(data, identity) {
   const rec = found.record;
   sheet.deleteRow(found.row);
   const ledger = sheetFor('Monthly_Billing');
-  const billFound = findByKey(ledger, 1, rec.Student_ID + '-' + String(rec.Month_Year).replace(/\s+/g, '-'));
-  if (billFound) {
-    const b = billFound.record;
+  const recMonth = normalizeMonthLabel_(rec.Month_Year);
+  const b = findStudentBill_(records(ledger), rec.Student_ID, recMonth);
+  if (b) {
     const nextRecv = Math.max(0, Number(b.Received || 0) - Number(rec.Amount || 0));
     const nextRem = Math.max(0, Number(b.Total_Payable || 0) - nextRecv);
     const status = nextRem === 0 && Number(b.Total_Payable || 0) > 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
-    upsert(ledger, Object.assign({}, b, { Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+    upsert(ledger, Object.assign({}, b, { Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+    syncNextMonthArrears_(rec.Student_ID, recMonth);
   }
   logActivity(identity, 'Deleted payment', 'Payments/' + paymentId, JSON.stringify(rec), String(data.reason || ''));
   return { deleted: paymentId };
@@ -703,21 +1079,22 @@ function deletePayment(data, identity) {
 function editPayment(data, identity) {
   const paymentId = String(data.paymentId || data.id || '');
   const newAmount = Number(data.newAmount);
-  const newDate = String(data.newDate || '');
+  const newDate = normalizeIsoDate_(data.newDate || '');
   const sheet = sheetFor('Payments');
   const found = findByKey(sheet, 1, paymentId);
   if (!found) throw new Error('Payment record not found.');
   const oldRec = found.record;
   const diff = newAmount - Number(oldRec.Amount || 0);
-  sheet.getRange(found.row, 5, 1, 2).setValues([[newAmount, newDate || oldRec.Date]]);
+  sheet.getRange(found.row, 5, 1, 2).setValues([[newAmount, newDate || normalizeIsoDate_(oldRec.Date)]]);
   const ledger = sheetFor('Monthly_Billing');
-  const billFound = findByKey(ledger, 1, oldRec.Student_ID + '-' + String(oldRec.Month_Year).replace(/\s+/g, '-'));
-  if (billFound) {
-    const b = billFound.record;
+  const recMonth = normalizeMonthLabel_(oldRec.Month_Year);
+  const b = findStudentBill_(records(ledger), oldRec.Student_ID, recMonth);
+  if (b) {
     const nextRecv = Math.max(0, Number(b.Received || 0) + diff);
     const nextRem = Math.max(0, Number(b.Total_Payable || 0) - nextRecv);
     const status = nextRem === 0 && Number(b.Total_Payable || 0) > 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
-    upsert(ledger, Object.assign({}, b, { Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+    upsert(ledger, Object.assign({}, b, { Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID);
+    syncNextMonthArrears_(oldRec.Student_ID, recMonth);
   }
   logActivity(identity, 'Edited payment', 'Payments/' + paymentId, JSON.stringify(oldRec), JSON.stringify({ amount: newAmount, date: newDate }));
   return { updated: paymentId };
@@ -1241,7 +1618,10 @@ function importData(data, identity) {
 
 function restoreBackup(backup, identity) {
   if (!backup || !Array.isArray(backup.students) || !backup.settings) throw new Error('Choose a complete AMS backup file.');
-  const settings = backup.settings;
+  const settings = Object.assign({}, backup.settings);
+  if (Array.isArray(backup.advanceCredits)) {
+    settings.advanceCredits = backup.advanceCredits;
+  }
   replaceBackupRows('Students', backup.students.map(function (row) { return mapRecord('Students', row); }));
   const families = backup.families && backup.families.length
     ? backup.families
@@ -1388,17 +1768,52 @@ function normalizeSettings(settings) {
   }, decoded);
 }
 
-function normalizeStudent(row) {
-  return { id: String(row.Student_ID), regNo: String(row.Student_ID), name: row.Name, sex: row.Sex, fatherName: fatherForFamily(row.Family_ID), familyId: row.Family_ID, className: row.Class, rollNo: row.Roll_No, admissionDate: row.Admission_Date, exemptionStatus: row.Exemption_Status, discountPercent: Number(row.Discount_Percent || 0), photoLink: row.Photo_Link, status: row.Status, leavingReason: row.Leaving_Reason };
+function normalizeStudent(row, familiesById) {
+  const familyId = String(row.Family_ID || '');
+  const fatherName = familiesById && familiesById[familyId] !== undefined
+    ? familiesById[familyId]
+    : fatherForFamily(familyId);
+  return {
+    id: String(row.Student_ID),
+    regNo: String(row.Student_ID),
+    name: row.Name,
+    sex: row.Sex,
+    fatherName: fatherName,
+    familyId: familyId,
+    className: row.Class,
+    rollNo: String(row.Roll_No || ''),
+    admissionDate: normalizeIsoDate_(row.Admission_Date),
+    exemptionStatus: row.Exemption_Status || '',
+    discountPercent: Number(row.Discount_Percent || 0),
+    photoLink: row.Photo_Link || '',
+    status: row.Status || 'Active',
+    leavingReason: row.Leaving_Reason || '',
+  };
 }
 
 function fatherForFamily(familyId) {
-  const family = records(sheetFor('Families')).find(function (row) { return row.Family_ID === familyId; });
+  const fid = String(familyId || '');
+  const family = records(sheetFor('Families')).find(function (row) { return String(row.Family_ID || '') === fid; });
   return family ? family.Father_Name : '';
 }
 
 function normalizeBill(row) {
-  return { id: row.Ledger_ID, studentId: String(row.Student_ID), month: row.Month_Year, tuition: Number(row.Tuition || 0), siblingDiscount: Number(row.Sibling_Discount || 0), paperFund: Number(row.Paper_Fund || 0), examFee: Number(row.Exam_Fee || 0), other: Number(row.Other || 0), arrears: Number(row.Arrears || 0), totalPayable: Number(row.Total_Payable || 0), received: Number(row.Received || 0), remaining: Number(row.Remaining || 0), paymentStatus: row.Payment_Status, receiptNo: row.Receipt_No };
+  return {
+    id: row.Ledger_ID,
+    studentId: String(row.Student_ID),
+    month: normalizeMonthLabel_(row.Month_Year),
+    tuition: Number(row.Tuition || 0),
+    siblingDiscount: Number(row.Sibling_Discount || 0),
+    paperFund: Number(row.Paper_Fund || 0),
+    examFee: Number(row.Exam_Fee || 0),
+    other: Number(row.Other || 0),
+    arrears: Number(row.Arrears || 0),
+    totalPayable: Number(row.Total_Payable || 0),
+    received: Number(row.Received || 0),
+    remaining: Number(row.Remaining || 0),
+    paymentStatus: row.Payment_Status,
+    receiptNo: row.Receipt_No,
+  };
 }
 
 function normalizeMark(row) {
@@ -1406,7 +1821,15 @@ function normalizeMark(row) {
 }
 
 function normalizePayment(row) {
-  return { id: row.Payment_ID, familyId: row.Family_ID, studentId: String(row.Student_ID), month: row.Month_Year, amount: Number(row.Amount || 0), date: row.Date, receiptNo: row.Receipt_No };
+  return {
+    id: row.Payment_ID,
+    familyId: String(row.Family_ID || ''),
+    studentId: String(row.Student_ID),
+    month: normalizeMonthLabel_(row.Month_Year),
+    amount: Number(row.Amount || 0),
+    date: normalizeIsoDate_(row.Date),
+    receiptNo: row.Receipt_No,
+  };
 }
 
 function mapRecord(sheetName, record) {
