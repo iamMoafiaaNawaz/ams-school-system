@@ -56,7 +56,6 @@ import {
   saveLocalUser,
   deactivateLocalUser,
   migrateFakeNames,
-  syncDefaultAdminAccount,
 } from './lib/auth.js'
 import ToastViewport from './ToastViewport.jsx'
 import {
@@ -153,21 +152,6 @@ function AppContent() {
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [page, setPage] = useState('Dashboard')
   const [authInitialized, setAuthInitialized] = useState(() => import.meta.env.VITE_DATA_MODE === 'sheets' || getLocalAuth().initialized)
-  useEffect(() => {
-    const auth = getLocalAuth()
-    if (!auth.initialized) {
-      initializeFirstRunPasswords({
-        ownerPassword: 'ams2026',
-        adminPassword: 'rizwan@1234',
-        ownerName: 'Mazhar Qayyum',
-        adminName: 'Rizwan',
-      }).then(() => {
-        setAuthInitialized(true)
-      }).catch(() => {})
-    } else {
-      syncDefaultAdminAccount().catch(() => {})
-    }
-  }, [])
   const [role, setRole] = useState(() => getActiveSession()?.role || '')
   const [username, setUsername] = useState(() => getActiveSession()?.username || '')
   const [textSize, setTextSize] = useState(() => localStorage.getItem('ams-text-size') || 'large')
@@ -250,8 +234,9 @@ function AppContent() {
       const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(getActiveSession()?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
       const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
 
+      const timeoutMs = hasSheetsSession ? 25000 : 10000
       const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = window.setTimeout(() => reject(new Error('App load timed out. Storage or connection may be stale.')), 7000)
+        timeoutId = window.setTimeout(() => reject(new Error('App load timed out. Storage or connection may be stale.')), timeoutMs)
       })
 
       try {
@@ -265,6 +250,10 @@ function AppContent() {
         window.clearTimeout(timeoutId)
         if (hasSheetsSession && /session expired|sign in/i.test(error?.message || '')) {
           setActiveSession(null)
+          try {
+            localStorage.removeItem('ams-sheets-token')
+            localStorage.removeItem('ams-sheets-user')
+          } catch {}
           if (!cancelled) {
             setRole('')
             setUsername('')
@@ -979,6 +968,10 @@ function AppContent() {
 
   const handleSignOut = () => {
     setActiveSession(null)
+    try {
+      localStorage.removeItem('ams-sheets-token')
+      localStorage.removeItem('ams-sheets-user')
+    } catch {}
     setRole('')
     setUsername('')
     setUserMenuOpen(false)
@@ -2003,7 +1996,7 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
   return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /><span className="art-spark spark-one">✳</span><span className="art-spark spark-two">✳</span><span className="art-spark spark-three">✦</span></div><div className="welcome-index">01 <span>/ 04</span></div></section>
-    {role === 'Owner' && onSyncOfficialData && (!isOfficialSynced || marksCount > 0) && (
+    {role === 'Owner' && onSyncOfficialData && !isOfficialSynced && (
       <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm font-extrabold text-blue-950">Official Nov–Dec 2026 Fee Data Ready (268 Students)</p>
@@ -2054,7 +2047,6 @@ export function StudentsPage({
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" icon={Plus} onClick={onAdd}>Add student</Button>
-            <Button variant="secondary" icon={Upload} onClick={() => onNavigate('Excel Import')}>Import Excel</Button>
           </div>
         }
       />
@@ -2173,7 +2165,7 @@ function AdmissionModal({
     const defaultClass = classOrder[0] || 'Nursery'
     return {
       name: '',
-      regNo: nextRegistrationNumber(students, new Date().getFullYear(), settings.regNoFormat),
+      regNo: nextRegistrationNumber(students, new Date().getFullYear(), settings),
       sex: 'Male',
       fatherName: '',
       className: defaultClass,
@@ -2182,7 +2174,7 @@ function AdmissionModal({
       discountPercent: 0,
       familyId: '',
     }
-  }, [initialStudent, classOrder, settings.regNoFormat, computeNextRoll, students])
+  }, [initialStudent, classOrder, settings, computeNextRoll, students])
 
   const [form, setForm] = useState(initialForm)
   const isFormDirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(initialForm), [form, initialForm])
@@ -2284,13 +2276,17 @@ function AdmissionModal({
           .map((s) => parseInt(String(s.familyId).replace(/[^\d]/g, ''), 10))
           .filter((n) => !isNaN(n))
         const nextNum = nums.length ? Math.max(...nums) + 1 : 1
-        finalFamilyId = `F${String(nextNum).padStart(4, '0')}`
+        const famPattern = String(settings?.familyIdFormat || 'F####')
+        const famHashes = famPattern.match(/#+/)
+        finalFamilyId = famHashes
+          ? famPattern.replace(famHashes[0], String(nextNum).padStart(famHashes[0].length, '0'))
+          : `F${String(nextNum).padStart(4, '0')}`
       }
     }
 
     let finalRegNo = form.regNo
     if (!isEditing) {
-      finalRegNo = nextRegistrationNumber(students, new Date().getFullYear(), settings.regNoFormat)
+      finalRegNo = nextRegistrationNumber(students, new Date().getFullYear(), settings)
     }
 
     setSaving(true)
@@ -2753,7 +2749,11 @@ export function ProfilePage({
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
         }
       }),
-    })), state.settings.grades || DEFAULT_SETTINGS.grades, state.settings.absentRule)
+    })), state.settings.grades || DEFAULT_SETTINGS.grades, state.settings.absentRule, {
+      overallPassPercentage: state.settings.passPercentage,
+      failedStudentsGetPosition: state.settings.failedStudentsGetPosition,
+      defaultSubjectPassPercent: state.settings.subjectPassPercentage || 33,
+    })
       .filter((result) => String(result.id) === String(student.id))
       .map((result) => ({ ...result, session: period.session, term: period.term }))
   })
@@ -8587,6 +8587,21 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const fromState = () => ({ ...structuredClone(DEFAULT_SETTINGS), ...state.settings })
   const [saved, setSaved] = useState(fromState)
   const [draft, setDraft] = useState(fromState)
+  useEffect(() => {
+    const nextSaved = { ...structuredClone(DEFAULT_SETTINGS), ...state.settings }
+    setSaved((prevSaved) => {
+      setDraft((prevDraft) => {
+        const synced = { ...nextSaved }
+        for (const key of Object.keys(prevDraft)) {
+          if (JSON.stringify(prevDraft[key]) !== JSON.stringify(prevSaved[key])) {
+            synced[key] = prevDraft[key]
+          }
+        }
+        return synced
+      })
+      return nextSaved
+    })
+  }, [state.settings])
   const [section, setSection] = useState(initialSection || (role === 'Owner' ? 'School info' : 'Fees'))
   const [effectiveFromMonth, setEffectiveFromMonth] = useState(new Date().toISOString().slice(0, 7))
   const [sameTuition, setSameTuition] = useState('')
@@ -9535,7 +9550,14 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   <Select
                     label="Reg. No. format"
                     value={draft.regNoFormat}
-                    onChange={(e) => update('regNoFormat', e.target.value)}
+                    onChange={(e) => {
+                      const nextFormat = e.target.value
+                      setDraft((current) => ({
+                        ...current,
+                        regNoFormat: nextFormat,
+                        numberingPrefix: nextFormat === 'year2-serial3' ? '' : (current.numberingPrefix || 'A'),
+                      }))
+                    }}
                     options={[
                       { value: 'prefix-year2-serial3', label: 'Alphanumeric: A + Year prefix + 3-digit serial (e.g. A26001)' },
                       { value: 'year2-serial3', label: 'Numeric: Year prefix + 3-digit serial (e.g. 26001)' },
@@ -9543,9 +9565,10 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                   />
                   <Input
                     label="Reg. No. prefix"
-                    value={draft.numberingPrefix ?? 'A'}
+                    value={draft.regNoFormat === 'year2-serial3' ? '' : (draft.numberingPrefix ?? 'A')}
+                    disabled={draft.regNoFormat === 'year2-serial3'}
                     onChange={(e) => update('numberingPrefix', e.target.value)}
-                    helperText="Letter prefix for registration numbers (default: A)"
+                    helperText={draft.regNoFormat === 'year2-serial3' ? 'Switch Reg. No. format to Alphanumeric to use a prefix' : 'Letter prefix for registration numbers (default: A)'}
                   />
                   <Select
                     label="Roll No. rule"
@@ -9850,17 +9873,6 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                     </div>
                   )}
 
-                  {isOwner && (
-                    <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl max-w-sm">
-                      <NumberField
-                        label="Session timeout (minutes)"
-                        value={draft.sessionTimeoutMinutes}
-                        onChange={(e) => update('sessionTimeoutMinutes', Number(e.target.value || 1))}
-                        helperText="Automatically sign out after inactivity"
-                      />
-                    </div>
-                  )}
-
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => (
                       <div key={targetRole} className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
@@ -10075,33 +10087,35 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
               )}
             </CardContent>
 
-            <CardFooter className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border-t border-slate-200/90 py-3.5 px-6 -mx-6 -mb-6 rounded-b-2xl shadow-[0_-4px_16px_rgba(0,0,0,0.06)] flex items-center justify-between gap-3">
-              <Button
-                variant="secondary"
-                icon={RotateCcw}
-                onClick={reset}
-              >
-                Reset to Defaults
-              </Button>
-              <div className="flex items-center gap-2">
-                {currentChanged && (
-                  <span className="text-xs text-amber-700 font-semibold hidden sm:inline">
-                    You have unsaved changes
-                  </span>
-                )}
-                {section !== 'Backup' && (
-                  <Button
-                    variant="primary"
-                    icon={Save}
-                    loading={saving}
-                    disabled={!currentChanged}
-                    onClick={save}
-                  >
-                    Save Settings
-                  </Button>
-                )}
-              </div>
-            </CardFooter>
+            {!(section === 'Users and security' && !isOwner) && (
+              <CardFooter className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border-t border-slate-200/90 py-3.5 px-6 -mx-6 -mb-6 rounded-b-2xl shadow-[0_-4px_16px_rgba(0,0,0,0.06)] flex items-center justify-between gap-3">
+                <Button
+                  variant="secondary"
+                  icon={RotateCcw}
+                  onClick={reset}
+                >
+                  Reset to Defaults
+                </Button>
+                <div className="flex items-center gap-2">
+                  {currentChanged && (
+                    <span className="text-xs text-amber-700 font-semibold hidden sm:inline">
+                      You have unsaved changes
+                    </span>
+                  )}
+                  {section !== 'Backup' && (
+                    <Button
+                      variant="primary"
+                      icon={Save}
+                      loading={saving}
+                      disabled={!currentChanged}
+                      onClick={save}
+                    >
+                      Save Settings
+                    </Button>
+                  )}
+                </div>
+              </CardFooter>
+            )}
           </Card>
         </div>
       </div>

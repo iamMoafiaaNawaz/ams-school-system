@@ -111,8 +111,8 @@ function setupSchoolSheets() {
 function setupOwner(name, password) {
   const ui = SpreadsheetApp.getUi();
   if (!name) name = ui.prompt('Owner account', 'Enter the Owner’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
-  if (!password) password = ui.prompt('Owner password', 'Enter a password with at least 10 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
-  if (!name || !password || password.length < 10) throw new Error('Provide an owner name and a password with at least 10 characters.');
+  if (!password) password = ui.prompt('Owner password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+  if (!name || !password || password.length < 6) throw new Error('Provide an owner name and a password with at least 6 characters.');
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -135,9 +135,9 @@ function createAdmin(nameArg, passwordArg) {
   if (!name || !password) {
     const ui = SpreadsheetApp.getUi();
     if (!name) name = ui.prompt('Admin account', 'Enter the Admin’s display name:', ui.ButtonSet.OK_CANCEL).getResponseText().trim();
-    if (!password) password = ui.prompt('Admin password', 'Enter a password with at least 10 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
+    if (!password) password = ui.prompt('Admin password', 'Enter a password with at least 6 characters:', ui.ButtonSet.OK_CANCEL).getResponseText();
   }
-  if (!name || password.length < 10) throw new Error('Provide an Admin name and a password with at least 10 characters.');
+  if (!name || password.length < 6) throw new Error('Provide an Admin name and a password with at least 6 characters.');
   if (records(sheet).some(function (user) { return String(user.Name).toLowerCase() === name.toLowerCase(); })) throw new Error('That user name already exists.');
   const salt = Utilities.getUuid();
   sheet.appendRow([Utilities.getUuid(), name, 'Admin', salt + '$' + hashPassword(salt, password), 'true', '']);
@@ -268,7 +268,7 @@ function writeAction(action, data, identity) {
 function changePassword(data, identity) {
   const targetRole = String(data.targetRole || identity.role);
   const password = String(data.newPassword || '');
-  if (password.length < 10) throw new Error('Passwords must be at least 10 characters long.');
+  if (password.length < 6) throw new Error('Passwords must be at least 6 characters long.');
   if (targetRole !== identity.role && identity.role !== 'Owner') throw new Error('Admins can change only their own password.');
   if (!['Owner', 'Admin'].includes(targetRole)) throw new Error('Choose Owner or Admin.');
   const sheet = sheetFor('Users');
@@ -309,7 +309,15 @@ function saveStudent(student, identity, mode) {
   const existing = findByKey(sheet, 1, id);
   if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.');
   const old = existing ? JSON.stringify(existing.record) : '';
-  const familyId = findOrCreateFamily(fatherName);
+  let familyId = String(student.familyId || student.Family_ID || '').trim();
+  if (familyId) {
+    const famSheet = sheetFor('Families');
+    if (!findByKey(famSheet, 1, familyId)) {
+      famSheet.appendRow([familyId, fatherName, '', '', new Date().toISOString()]);
+    }
+  } else {
+    familyId = findOrCreateFamily(fatherName);
+  }
   const classRolls = records(sheet).filter(function (row) {
     return row.Class === className && String(row.Student_ID) !== id;
   }).map(function (row) { return Number(row.Roll_No) || 0; });
@@ -733,7 +741,7 @@ function readmitStudent(data, identity) {
 
 function saveSettings(data, identity) {
   const settings = data.settings || {};
-  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes', 'rememberMe'];
+  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes', 'rememberMe'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(key) >= 0; })) {
     throw new Error('Only the Owner can change one or more of these settings.');
   }
@@ -744,7 +752,6 @@ function saveSettings(data, identity) {
   const sheet = sheetFor('Settings');
   if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass }, identity);
   Object.keys(settings).forEach(function (key) {
-    if (key === 'subjectsByClass') return;
     if (key === 'feeRates') {
       const rates = settings[key] || {};
       Object.keys(rates).forEach(function (className) {
@@ -1366,13 +1373,15 @@ function normalizeSettings(settings) {
   Object.keys(subjectsByClass).forEach(function (className) {
     subjectsByClass[className].sort(function (a, b) { return a.order - b.order; });
   });
+  const defaultGrades = [{ grade: 'A+', minimum: 80 }, { grade: 'A', minimum: 70 }, { grade: 'B', minimum: 60 }, { grade: 'C', minimum: 50 }, { grade: 'D', minimum: 40 }, { grade: 'F', minimum: 0 }];
+  const parsedGrades = parseJsonSetting(settings.Grade_Bands, defaultGrades);
   return Object.assign({
     paperFundMonths: parseJsonSetting(settings.Paper_Fund_Months, ['October', 'January', 'April']),
     paperFundRate: Number(settings.Paper_Fund_Rate || 500),
     examFeeRate: Number(settings.Exam_Fee_Rate || 0),
     examFeeMonths: parseJsonSetting(settings.Exam_Fee_Months, []),
     slipsPerPage: Number(settings.Slips_Per_Page || 4),
-    grades: parseJsonSetting(settings.Grade_Bands, []),
+    grades: Array.isArray(parsedGrades) && parsedGrades.length ? parsedGrades : defaultGrades,
     feeRates: feeRates,
     subjectsByClass: subjectsByClass,
     urduSlipNote: settings.Urdu_Slip_Note || '',

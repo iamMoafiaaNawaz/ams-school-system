@@ -197,7 +197,7 @@ export async function initializeFirstRunPasswords({ ownerPassword, adminPassword
   return authData
 }
 
-export async function authenticateLocalUser(targetIdentifier, password) {
+export async function authenticateLocalUser(targetIdentifier, password, expectedRole = null) {
   const lockout = getLockoutState()
   if (lockout.isLocked) {
     throw new Error(`Too many failed attempts. Login locked for ${lockout.remainingSeconds}s.`)
@@ -210,26 +210,36 @@ export async function authenticateLocalUser(targetIdentifier, password) {
 
   const usersObj = authData.users || {}
   const target = String(targetIdentifier || '').trim().toLowerCase()
+  const roleFilter = expectedRole ? String(expectedRole).trim().toLowerCase() : ''
 
-  // Find by name first (case-insensitive exact match)
+  const matchesRole = (k) => !roleFilter || String(usersObj[k]?.role || '').trim().toLowerCase() === roleFilter
+
+  // Find by name first (case-insensitive exact match), preferring matching expectedRole
   let userKey = Object.keys(usersObj).find(
-    (k) => String(usersObj[k]?.name || '').trim().toLowerCase() === target
+    (k) => matchesRole(k) && String(usersObj[k]?.name || '').trim().toLowerCase() === target
   )
   if (!userKey) {
     userKey = Object.keys(usersObj).find(
-      (k) => k.toLowerCase() === target || String(usersObj[k]?.id || '').toLowerCase() === target
+      (k) => matchesRole(k) && (k.toLowerCase() === target || String(usersObj[k]?.id || '').toLowerCase() === target)
     )
   }
   if (!userKey) {
     userKey = Object.keys(usersObj).find(
-      (k) => usersObj[k]?.role?.toLowerCase() === target && usersObj[k]?.active !== false
+      (k) => matchesRole(k) && usersObj[k]?.role?.toLowerCase() === target && usersObj[k]?.active !== false
+    )
+  }
+  if (!userKey && !roleFilter) {
+    userKey = Object.keys(usersObj).find(
+      (k) => String(usersObj[k]?.name || '').trim().toLowerCase() === target
+        || k.toLowerCase() === target
+        || String(usersObj[k]?.id || '').toLowerCase() === target
     )
   }
 
   const user = userKey ? usersObj[userKey] : null
   if (!user || !user.passwordHash) {
     recordFailedAttempt()
-    throw new Error(`No account found for "${targetIdentifier}".`)
+    throw new Error(expectedRole ? `No ${expectedRole} account found for "${targetIdentifier}".` : `No account found for "${targetIdentifier}".`)
   }
 
   if (user.active === false) {
@@ -260,39 +270,8 @@ export async function authenticateLocalUser(targetIdentifier, password) {
 }
 
 export async function syncDefaultAdminAccount() {
-  const authData = getLocalAuth()
-  if (!authData.initialized || !authData.users) return
-  let updated = false
-  const adminKey = Object.keys(authData.users).find((k) => authData.users[k]?.role === 'Admin')
-  if (adminKey && authData.users[adminKey]) {
-    const adminUser = authData.users[adminKey]
-    if (adminUser.name === 'Admin' || !adminUser.name) {
-      adminUser.name = 'Rizwan'
-      updated = true
-    }
-    const isValid = await verifyPassword('rizwan@1234', adminUser.passwordHash)
-    if (!isValid) {
-      adminUser.passwordHash = await hashPassword('rizwan@1234')
-      updated = true
-    }
-  }
-  const ownerKey = Object.keys(authData.users).find((k) => authData.users[k]?.role === 'Owner')
-  if (ownerKey && authData.users[ownerKey]) {
-    const ownerUser = authData.users[ownerKey]
-    if (ownerUser.name === 'Owner' || !ownerUser.name) {
-      ownerUser.name = 'Mazhar Qayyum'
-      updated = true
-    }
-    const isValid = await verifyPassword('ams2026', ownerUser.passwordHash)
-    if (!isValid) {
-      ownerUser.passwordHash = await hashPassword('ams2026')
-      updated = true
-    }
-  }
-  if (updated) {
-    saveLocalAuth(authData)
-    clearLockoutState()
-  }
+  // Never overwrite existing user passwords with hardcoded defaults.
+  return
 }
 
 export async function updateLocalPassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {

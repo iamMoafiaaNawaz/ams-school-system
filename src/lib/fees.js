@@ -50,7 +50,9 @@ export function nextRegistrationNumber(students = [], year = new Date().getFullY
   let serialLen = 3
 
   if (typeof formatOrSettings === 'object' && formatOrSettings !== null) {
-    prefix = String(formatOrSettings.numberingPrefix ?? (formatOrSettings.regNoFormat?.startsWith('prefix-') ? 'A' : '')).trim()
+    prefix = formatOrSettings.regNoFormat === 'year2-serial3'
+      ? ''
+      : String(formatOrSettings.numberingPrefix ?? (formatOrSettings.regNoFormat?.startsWith('prefix-') ? 'A' : '')).trim()
     yearDigits = formatOrSettings.numberingYearFormat === 'year4' ? 4 : 2
     serialLen = Number(formatOrSettings.numberingSerialLength ?? 3)
   } else if (typeof formatOrSettings === 'string') {

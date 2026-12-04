@@ -13,6 +13,8 @@ import {
   removeWorkbookDuplicates,
   resolveFamilyIdConflicts,
 } from './adapter.js'
+import { getLocalAuth, initializeFirstRunPasswords } from '../lib/auth.js'
+import { nextRegistrationNumber } from '../lib/fees.js'
 
 function createStorage() {
   const values = new Map()
@@ -1278,5 +1280,82 @@ describe('student persistence', () => {
     expect(parsed.marks.some((m) => m.studentId === '26099')).toBe(false)
   })
 })
+
+describe('auth preservation, settings sync, and registration numbering regressions', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createStorage())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    vi.stubGlobal('window', { addEventListener: vi.fn(), dispatchEvent: vi.fn() })
+    vi.stubGlobal('navigator', { onLine: true })
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('does not seed hardcoded passwords on LocalAdapter.initialize() and never overwrites custom Admin passwords', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    expect(getLocalAuth().initialized).toBe(false)
+
+    await initializeFirstRunPasswords({
+      ownerName: 'Principal',
+      ownerPassword: 'my-secret-owner-pw',
+      adminName: 'Clerk',
+      adminPassword: 'my-secret-admin-pw',
+    })
+
+    const reloaded = new LocalAdapter()
+    await reloaded.initialize()
+    await expect(reloaded.login('Clerk', 'my-secret-admin-pw', 'Admin')).resolves.toMatchObject({ role: 'Admin', name: 'Clerk' })
+    await expect(reloaded.login('Clerk', 'rizwan@1234', 'Admin')).rejects.toThrow()
+    await expect(reloaded.login('Principal', 'my-secret-owner-pw', 'Admin')).rejects.toThrow()
+  })
+
+  it('persists settings & class edits across SheetsAdapter devices via server sync', async () => {
+    const serverState = {
+      students: [{ id: '26001', regNo: '26001', name: 'Hina', fatherName: 'Tariq', familyId: 'F0001', className: 'Ten', sex: 'Female', status: 'Active' }],
+      families: [{ id: 'F0001', familyId: 'F0001', fatherName: 'Tariq' }],
+      bills: [{ id: '26001-January-2027', studentId: '26001', month: 'January 2027', totalPayable: 2000, received: 0, remaining: 2000 }],
+      marks: [],
+      payments: [],
+      history: [],
+      settings: { schoolName: 'Updated School', passPercentage: 45 },
+    }
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.action === 'login') return { ok: true, json: async () => ({ ok: true, data: { token: 'tok-1', name: 'Principal', role: 'Owner' } }) }
+      if (body.action === 'saveSettings') {
+        serverState.settings = { ...serverState.settings, ...body.data.settings }
+        return { ok: true, json: async () => ({ ok: true, data: serverState.settings }) }
+      }
+      if (body.action === 'saveStudent') {
+        serverState.students[0] = { ...serverState.students[0], ...body.data.student }
+        return { ok: true, json: async () => ({ ok: true, data: serverState.students[0] }) }
+      }
+      if (body.action === 'getAllData') {
+        return { ok: true, json: async () => ({ ok: true, data: serverState }) }
+      }
+      return { ok: true, json: async () => ({ ok: true, data: {} }) }
+    }))
+
+    const deviceA = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    await deviceA.login('Principal', 'secret123', 'Owner')
+    await deviceA.updateSettings({ schoolName: 'AMS New Campus', passPercentage: 50 }, 'Principal')
+    await deviceA.saveStudent({ ...serverState.students[0], className: 'Nine' }, 'Principal', 'update')
+
+    const deviceB = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    const synced = await deviceB.getState()
+    expect(synced.students[0].className).toBe('Nine')
+    expect(synced.settings.schoolName).toBe('AMS New Campus')
+    expect(synced.settings.passPercentage).toBe(50)
+    expect(synced.bills).toHaveLength(1)
+  })
+
+  it('generates registration numbers respecting both numeric format and custom numberingPrefix', () => {
+    const existing = [{ regNo: 'A26001' }, { regNo: 'B26004' }]
+    expect(nextRegistrationNumber(existing, 2026, { regNoFormat: 'year2-serial3', numberingPrefix: 'A' })).toBe('26005')
+    expect(nextRegistrationNumber(existing, 2026, { regNoFormat: 'prefix-year2-serial3', numberingPrefix: 'B' })).toBe('B26005')
+  })
+})
+
 
 

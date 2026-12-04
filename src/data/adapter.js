@@ -27,9 +27,6 @@ import {
   saveLocalUser,
   deactivateLocalUser,
   removeLocalUser,
-  initializeFirstRunPasswords,
-  getLocalAuth,
-  syncDefaultAdminAccount,
 } from '../lib/auth.js'
 import { getNamespacedKey } from '../lib/storage.js'
 import {
@@ -57,17 +54,8 @@ const isDummyOrStaleSeed = (parsed) => {
   const seedVer = parsed._officialSeedVersion || parsed.settings?.officialSeedVersion
   if (seedVer === OFFICIAL_SEED_VERSION) return false
   const students = Array.isArray(parsed.students) ? parsed.students : []
-  if (students.length === 0) return true
-  const marks = Array.isArray(parsed.marks) ? parsed.marks : []
-  if (marks.length > 0) return true // Force wipe of any old test marks
   const hasAliAslam = students.some((s) => String(s?.regNo || '') === '22001' && /^ali aslam$/i.test(String(s?.name || '').trim()))
-  if (hasAliAslam) return true
-  const bills = Array.isArray(parsed.bills) ? parsed.bills : []
-  const hasDec2026 = bills.some((b) => b?.month === 'December 2026')
-  const hasNov2026 = bills.some((b) => b?.month === 'November 2026')
-  const hasStrayMonths = bills.some((b) => b?.month && b.month !== 'November 2026' && b.month !== 'December 2026')
-  if (!hasDec2026 || !hasNov2026 || hasStrayMonths) return true
-  return false
+  return Boolean(!seedVer && hasAliAslam)
 }
 
 export const initialState = () => ({
@@ -2941,7 +2929,7 @@ export class LocalAdapter {
     return getStorageKey()
   }
 
-  async fetchOfficialSeed() {
+  async fetchOfficialSeed({ allowFallback = false } = {}) {
     try {
       const response = await fetch(OFFICIAL_SEED_PATH)
       if (response.ok) {
@@ -2951,18 +2939,29 @@ export class LocalAdapter {
             ...initialState(),
             ...json,
             _officialSeedVersion: OFFICIAL_SEED_VERSION,
+            settings: {
+              ...DEFAULT_SETTINGS,
+              ...(json.settings || {}),
+              officialSeedVersion: OFFICIAL_SEED_VERSION,
+            },
             initialized: true,
           })
         }
       }
     } catch {
-      // Fall through to embedded officialData
+      // Ignore fetch failure unless explicit fallback is requested
     }
-    if (officialData && Array.isArray(officialData.students) && officialData.students.length > 0) {
+    if (allowFallback && officialData && Array.isArray(officialData.students) && officialData.students.length > 0) {
+      const cloned = structuredClone(officialData)
       return migrateAndValidateState({
         ...initialState(),
-        ...structuredClone(officialData),
+        ...cloned,
         _officialSeedVersion: OFFICIAL_SEED_VERSION,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...(cloned.settings || {}),
+          officialSeedVersion: OFFICIAL_SEED_VERSION,
+        },
         initialized: true,
       })
     }
@@ -2970,21 +2969,6 @@ export class LocalAdapter {
   }
 
   async initialize() {
-    const auth = getLocalAuth()
-    if (!auth.initialized) {
-      try {
-        await initializeFirstRunPasswords({
-          ownerPassword: 'ams2026',
-          adminPassword: 'rizwan@1234',
-          ownerName: 'Mazhar Qayyum',
-          adminName: 'Rizwan',
-        })
-      } catch {}
-    } else {
-      try {
-        await syncDefaultAdminAccount()
-      } catch {}
-    }
     const key = this.getStorageKey()
     const stored = localStorage.getItem(key)
     if (stored) {
@@ -3108,8 +3092,8 @@ export class LocalAdapter {
 
   async login(name, password, role) {
     const identifier = name || role
-    const account = await authenticateLocalUser(identifier, password)
-    return { ...account, name: name || account.name }
+    const account = await authenticateLocalUser(identifier, password, role)
+    return { ...account, name: account.name || name }
   }
 
   async changePassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {
@@ -4635,7 +4619,7 @@ export class LocalAdapter {
 
   async loadOfficialNovDec2026Data(user = 'Owner', role = 'Owner') {
     if (role !== 'Owner') throw new Error('Only the Owner can sync the official school fee data.')
-    const official = await this.fetchOfficialSeed()
+    const official = await this.fetchOfficialSeed({ allowFallback: true })
     if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
     official.marks = []
     return this.restoreBackup(official, user, role)
@@ -4658,6 +4642,7 @@ export class LocalAdapter {
   }
 
   async updateSettings(settings, user = 'Owner') {
+    if (!this.memory) await this.initialize()
     const oldValue = this.memory.settings
     const { effectiveFromMonth, ...persistedSettings } = settings
 
@@ -4796,7 +4781,8 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async initialize() {
-    const stored = localStorage.getItem(STORAGE_KEY)
+    const key = this.getStorageKey()
+    const stored = localStorage.getItem(key)
     if (stored) {
       try {
         const parsed = JSON.parse(stored)
@@ -4819,7 +4805,10 @@ export class SheetsAdapter extends LocalAdapter {
       await this.persist()
     } catch (error) {
       if (navigator.onLine) throw error
-      if (!localStorage.getItem(STORAGE_KEY)) throw new Error('School records are not available offline on this device yet. Connect to the internet and sign in first.')
+      if (!this.memory) await this.initialize()
+      if (!localStorage.getItem(this.getStorageKey()) && !this.memory?.initialized) {
+        throw new Error('School records are not available offline on this device yet. Connect to the internet and sign in first.')
+      }
     }
     return structuredClone(this.memory)
   }
@@ -4947,7 +4936,10 @@ export class SheetsAdapter extends LocalAdapter {
     const updated = await super.updateSettings(settings, user)
     const persistedSettings = { ...requestedSettings }
     if (['feeRates', 'paperFundRates', 'examFeeRates'].some((key) => requestedSettings[key])) persistedSettings.feeRateHistory = updated.feeRateHistory
-    return this.request('saveSettings', { settings: persistedSettings, user }, localStorage.getItem('ams-sheets-token') || '')
+    const remoteResult = await this.request('saveSettings', { settings: persistedSettings, user }, localStorage.getItem('ams-sheets-token') || '')
+    this.memory.settings = { ...this.memory.settings, ...(remoteResult && typeof remoteResult === 'object' ? remoteResult : {}), ...updated }
+    await this.persist()
+    return structuredClone(this.memory.settings)
   }
 
   async changePassword(data) {
@@ -5466,8 +5458,9 @@ export class SheetsAdapter extends LocalAdapter {
 
   async loadOfficialNovDec2026Data(user = 'Owner', role = 'Owner') {
     if (role !== 'Owner') throw new Error('Only the Owner can sync the official school fee data.')
-    const official = await this.fetchOfficialSeed()
+    const official = await this.fetchOfficialSeed({ allowFallback: true })
     if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
+    official.marks = []
     await this.restoreBackup(official, user, role)
     this.memory = migrateAndValidateState(official)
     await this.persist()
@@ -5492,9 +5485,10 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async syncQueue() {
-    if (!navigator.onLine) return
-    const queue = JSON.parse(localStorage.getItem('ams-pending-writes') || '[]')
     const token = localStorage.getItem('ams-sheets-token') || ''
+    if (!navigator.onLine || !token) return
+    const queue = JSON.parse(localStorage.getItem('ams-pending-writes') || '[]')
+    if (!queue.length) return
     while (queue.length) {
       const item = queue[0]
       try {
@@ -5729,4 +5723,6 @@ export function parseResultWorkbook(buffer, options = {}) {
   return output
 }
 
-export const dataAdapter = new LocalAdapter()
+export const dataAdapter = environment.VITE_DATA_MODE === 'sheets'
+  ? new SheetsAdapter(environment.VITE_APPS_SCRIPT_URL)
+  : new LocalAdapter()
