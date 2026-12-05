@@ -263,7 +263,7 @@ const HEADER_FIELD_ALIASES = {
   paperFund: ['paperfund', 'paper fund'],
   other: ['other', 'othercharges', 'misc'],
   totalPayable: ['finalfee', 'totalpayable', 'totaldue', 'netfee', 'payable', 'total', 'bill'],
-  arrears: ['arrears', 'previousbalance', 'prevdues', 'balancebf'],
+  arrears: ['arrears', 'previousbalance', 'prevdues', 'balancebf', 'previousarrears', 'prevarrears', 'oldarrears', 'arrearsbalance', 'arrs'],
   received: ['received', 'paid', 'amountreceived', 'paidamount', 'deposited'],
   paymentDate: ['paymentdate', 'paiddate', 'receiptdate', 'entrydate', 'date'],
   comment: ['comment', 'comments', 'remarks', 'note', 'notes'],
@@ -870,7 +870,10 @@ export function inspectWorkbook(buffer, options = {}) {
   const activeRoles = new Set(Object.values(sheetRoles).map((r) => r.role).filter((r) => r !== 'ignore'))
   const feeHistoryCount = Object.values(sheetRoles).filter((r) => r.role === 'fee_history').length
   const resultSheetCount = Object.values(sheetRoles).filter((r) => r.role === 'results').length
-  const hasMultiSheetData = activeRoles.size > 1 || feeHistoryCount >= 1 || resultSheetCount >= 1 || sheetNames.length >= 3
+  const hasWideMonthData = sheetNames.some((n) =>
+    (sheetHeaders[n] || []).filter((h) => !/(?:prv|prev|previous|next)\s*year/i.test(h) && Boolean(detectMonthFromText(h, sheetRoles[n]?.detectedYear || undefined))).length >= 2
+  )
+  const hasMultiSheetData = activeRoles.size > 1 || feeHistoryCount >= 1 || resultSheetCount >= 1 || sheetNames.length >= 3 || isActive2026Profile || hasWideMonthData
 
   return {
     sheetNames,

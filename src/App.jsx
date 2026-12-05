@@ -195,8 +195,6 @@ function AppContent() {
     try { return sessionStorage.getItem('ams-name-banner-dismissed') === 'true' } catch { return false }
   })
   const [migrationCount, setMigrationCount] = useState(0)
-  const [syncingOfficialData, setSyncingOfficialData] = useState(false)
-  const [officialSyncError, setOfficialSyncError] = useState('')
   const [appConfirm, setAppConfirm] = useState(null)
   const [appConfirmBusy, setAppConfirmBusy] = useState(false)
 
@@ -365,23 +363,27 @@ function AppContent() {
     const advanceCredits = state.advanceCredits || []
 
     // Calculate arrears strictly using resolveStudentMonthAccount (single source of truth)
+    const targetMonthTime = parseMonthYear(month).getTime()
     const previousRemainingByStudent = Object.fromEntries(
       activeStudents.map((student) => {
         const sid = String(student.id)
         const sreg = String(student.regNo || '')
-        const lastMonthBill = (state.bills || []).find((b) =>
-          (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === lastMonthKey
-        )
-        const prevAccount = lastMonthBill
+        const matchesStudent = (b) => String(b.studentId) === sid || String(b.studentId) === sreg || String(b.regNo || '') === sreg
+        const lastMonthBill = (state.bills || []).find((b) => matchesStudent(b) && b.month === lastMonthKey)
+        const priorBill = lastMonthBill || (state.bills || [])
+          .filter((b) => matchesStudent(b) && b.month && parseMonthYear(b.month).getTime() < targetMonthTime)
+          .sort((a, b) => parseMonthYear(a.month).getTime() - parseMonthYear(b.month).getTime())
+          .at(-1)
+        const prevAccount = priorBill
           ? resolveStudentMonthAccount({
               student,
-              bill: lastMonthBill,
+              bill: priorBill,
               payments: state.payments || [],
               settings: effectiveSettings,
-              month: lastMonthKey,
+              month: priorBill.month,
               advanceCredits,
             })
-          : { remaining: 0 }
+          : { remaining: Math.max(0, Number(student.previousYearArrears ?? student.previousRemaining ?? 0)) }
         return [sid, prevAccount.remaining]
       })
     )
@@ -801,32 +803,6 @@ function AppContent() {
     }
   }
 
-  const syncOfficialNovDec2026Data = () => {
-    setOfficialSyncError('')
-    setAppConfirm({
-      title: 'Upload All 268 Students & Fee History to Google Sheet',
-      message: 'This will save all 268 students, 158 families, and verified November & December 2026 fee & arrears bills directly into your connected School Google Sheet and remove any incorrect exam marks.',
-      confirmLabel: 'Upload 268 Students & Fee Data',
-      variant: 'primary',
-      onConfirm: async () => {
-        setSyncingOfficialData(true)
-        setOfficialSyncError('')
-        try {
-          const next = await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
-          setState(next)
-          setMonth('December 2026')
-          flash('Official Nov–Dec 2026 fee data synced (268 students saved to Google Sheet).')
-        } catch (error) {
-          const msg = error?.message || 'Could not sync official Nov–Dec 2026 data.'
-          setOfficialSyncError(msg)
-          flash(`Could not sync official Nov–Dec 2026 data: ${msg}`, 'error')
-        } finally {
-          setSyncingOfficialData(false)
-        }
-      },
-    })
-  }
-
   const deleteAllWrongMarks = () => {
     setAppConfirm({
       title: 'Delete All Uploaded Exam Marks',
@@ -1208,7 +1184,7 @@ function AppContent() {
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
-            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} role={role} marksCount={(state.marks || []).length} isOfficialSynced={Boolean(state._officialSeedVersion === 'nov-dec-2026-v1' || state.settings?.officialSeedVersion === 'nov-dec-2026-v1')} onSyncOfficialData={syncOfficialNovDec2026Data} syncingOfficialData={syncingOfficialData} officialSyncError={officialSyncError} />}
+            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} username={username} />}
@@ -2084,7 +2060,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile, role = '', marksCount = 0, isOfficialSynced = true, onSyncOfficialData = null, syncingOfficialData = false, officialSyncError = '' }) {
+export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile }) {
   const accounts = students.map((student) => resolveStudentMonthAccount({
     student,
     bills,
@@ -2111,30 +2087,6 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
   return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /><span className="art-spark spark-one">✳</span><span className="art-spark spark-two">✳</span><span className="art-spark spark-three">✦</span></div><div className="welcome-index">01 <span>/ 04</span></div></section>
-    {role === 'Owner' && onSyncOfficialData && (!isOfficialSynced || students.length === 0) && (
-      <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-extrabold text-blue-950">
-              {students.length === 0
-                ? 'School Google Sheet Currently Has 0 Students — Upload Official Nov–Dec 2026 Fee Data'
-                : 'Official Nov–Dec 2026 Fee Data Ready (268 Students)'}
-            </p>
-            <p className="text-xs text-blue-800">
-              Upload all 268 student records, 158 families, and verified Nov–Dec 2026 fees &amp; arrears directly to your Google Sheet ({marksCount} marks currently stored).
-            </p>
-          </div>
-          <Button variant="primary" size="sm" icon={Database} loading={syncingOfficialData} onClick={onSyncOfficialData}>
-            Sync Official Nov–Dec 2026 Fee Data
-          </Button>
-        </div>
-        {officialSyncError && (
-          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
-            {officialSyncError}
-          </div>
-        )}
-      </div>
-    )}
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
@@ -8739,7 +8691,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const [passwordFeedback, setPasswordFeedback] = useState({})
   const [selectedAdminUserId, setSelectedAdminUserId] = useState('')
   const [saving, setSaving] = useState(false)
-  const [syncingOfficial, setSyncingOfficial] = useState(false)
   const [resettingDemo, setResettingDemo] = useState(false)
   const [backupFeedback, setBackupFeedback] = useState(null)
   const [confirmDialog, setConfirmDialog] = useState(null)
@@ -10412,47 +10363,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     </div>
                   )}
 
-                  {isOwner && (
-                    <div className="p-5 bg-blue-50/70 border border-blue-300 rounded-2xl space-y-3">
-                      <div className="flex items-center gap-2">
-                        <Database size={18} className="text-blue-700" />
-                        <h4 className="text-sm font-extrabold text-blue-950">Sync Official Nov–Dec 2026 Fee Data (Owner Only)</h4>
-                      </div>
-                      <p className="text-xs text-blue-900 leading-relaxed">
-                        Loads all 268 students with their verified November &amp; December 2026 fees and arrears across the register and clears all uploaded exam marks.
-                      </p>
-                      <Button
-                        variant="primary"
-                        icon={RefreshCw}
-                        loading={syncingOfficial}
-                        onClick={() => {
-                          setBackupFeedback(null)
-                          setConfirmDialog({
-                            title: 'Upload All 268 Students & Fee Data?',
-                            message: 'Sync the official Nov–Dec 2026 fee dataset (268 students, 158 families, Nov & Dec bills & arrears) into your database and clear uploaded exam marks?',
-                            confirmLabel: 'Sync Official Data Now',
-                            variant: 'primary',
-                            onConfirm: async () => {
-                              setSyncingOfficial(true)
-                              try {
-                                await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
-                                await refresh()
-                                const msg = 'Official Nov–Dec 2026 fee data synced (268 students, 158 families saved).'
-                                setBackupFeedback({ type: 'success', text: msg })
-                                flash(msg)
-                              } catch (err) {
-                                setBackupFeedback({ type: 'error', text: err?.message || 'Could not sync official fee data.' })
-                              } finally {
-                                setSyncingOfficial(false)
-                              }
-                            },
-                          })
-                        }}
-                      >
-                        Sync Official Nov–Dec 2026 Fee Data
-                      </Button>
-                    </div>
-                  )}
                   {isOwner && (
                     <div className="p-5 bg-amber-50/60 border border-amber-300 rounded-2xl space-y-3">
                       <div className="flex items-center gap-2">

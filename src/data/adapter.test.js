@@ -1453,4 +1453,29 @@ describe('auth preservation, settings sync, and registration numbering regressio
       new SheetsAdapter('https://script.google.com/macros/s/test/exec').login('Rizwan', 'secret12', 'Owner')
     ).rejects.toThrow(/Anyone/i)
   })
+
+  it('flags wide multi-month single-sheet workbooks for multi-month import and preserves prior arrears across months', () => {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['Status', 'Reg. No.', 'Name', 'Gender', "Father's Name", 'Family ID', 'Class', 'Fee', 'NOV Arrears', 'NOV Fee', 'NOV Total', 'NOV Received', 'DEC Arrears', 'DEC Fee', 'DEC Total', 'DEC Received'],
+      ['Active', '25021', 'Muhammad Rajab', 'Male', 'Muhammad Shoiab', 'F0226', 'PGJ', 1200, 2900, 1200, 4100, 0, 4100, 1200, 5300, 0],
+    ]), '2026')
+    const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+    const inspection = inspectWorkbook(buffer)
+    expect(inspection.hasMultiSheetData).toBe(true)
+
+    const parsed = parseFullWorkbook(buffer)
+    expect(parsed.students).toHaveLength(1)
+    expect(parsed.bills.find((b) => b.regNo === '25021' && b.month === 'November 2026')).toMatchObject({
+      arrears: 2900,
+      tuition: 1200,
+      totalPayable: 4100,
+    })
+    expect(parsed.bills.find((b) => b.regNo === '25021' && b.month === 'December 2026')).toMatchObject({
+      arrears: 4100,
+      tuition: 1200,
+      totalPayable: 5300,
+    })
+  })
 })
+

@@ -36,15 +36,23 @@ function jsonResponse(body, callback) {
     .setMimeType(callback ? ContentService.MimeType.JAVASCRIPT : ContentService.MimeType.JSON);
 }
 
+function getSheetTimeZone_() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (ss && ss.getSpreadsheetTimeZone) return ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone();
+  } catch (ignored) {}
+  return Session.getScriptTimeZone();
+}
+
 function normalizeMonthLabel_(value) {
   if (value === null || value === undefined || value === '') return '';
   if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
-    return Utilities.formatDate(value, Session.getScriptTimeZone(), 'MMMM yyyy');
+    return Utilities.formatDate(value, getSheetTimeZone_(), 'MMMM yyyy');
   }
   const text = String(value).trim();
   if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
     const d = new Date(text);
-    if (!isNaN(d.getTime())) return Utilities.formatDate(d, Session.getScriptTimeZone(), 'MMMM yyyy');
+    if (!isNaN(d.getTime())) return Utilities.formatDate(d, getSheetTimeZone_(), 'MMMM yyyy');
   }
   return text;
 }
@@ -52,7 +60,7 @@ function normalizeMonthLabel_(value) {
 function normalizeIsoDate_(value) {
   if (value === null || value === undefined || value === '') return '';
   if (Object.prototype.toString.call(value) === '[object Date]' && !isNaN(value.getTime())) {
-    return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    return Utilities.formatDate(value, getSheetTimeZone_(), 'yyyy-MM-dd');
   }
   const text = String(value).trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
@@ -672,7 +680,7 @@ function previousMonthLabel_(month) {
   const date = new Date(clean + ' 1');
   if (isNaN(date.getTime())) return '';
   date.setMonth(date.getMonth() - 1);
-  return Utilities.formatDate(date, Session.getScriptTimeZone(), 'MMMM yyyy');
+  return Utilities.formatDate(date, getSheetTimeZone_(), 'MMMM yyyy');
 }
 
 function nextMonthLabel_(month) {
@@ -680,7 +688,7 @@ function nextMonthLabel_(month) {
   const date = new Date(clean + ' 1');
   if (isNaN(date.getTime())) return '';
   date.setMonth(date.getMonth() + 1);
-  return Utilities.formatDate(date, Session.getScriptTimeZone(), 'MMMM yyyy');
+  return Utilities.formatDate(date, getSheetTimeZone_(), 'MMMM yyyy');
 }
 
 function previousBalance(studentId, month) {
@@ -1629,6 +1637,7 @@ function importData(data, identity) {
       settingsSynced = true;
     }
   }
+  SpreadsheetApp.flush();
   logActivity(
     identity,
     'Imported Excel workbook',
@@ -1883,7 +1892,7 @@ function normalizePayment(row) {
 function mapRecord(sheetName, record) {
   const mapping = {
     Students: { Student_ID: record.Student_ID || record.regNo || record.id, Name: record.Name || record.name, Sex: record.Sex || record.sex, Family_ID: record.Family_ID || record.familyId, Class: record.Class || record.className, Roll_No: record.Roll_No || record.rollNo, Admission_Date: record.Admission_Date || record.admissionDate, Exemption_Status: record.Exemption_Status || record.exemptionStatus, Discount_Percent: record.Discount_Percent ?? record.discountPercent ?? 0, Photo_Link: record.Photo_Link || record.photoLink, Status: record.Status || record.status || 'Active', Status_Date: record.Status_Date || record.statusDate, Leaving_Reason: record.Leaving_Reason || record.leavingReason },
-    Monthly_Billing: { Ledger_ID: record.Ledger_ID || record.id, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Tuition: record.Tuition ?? record.tuition ?? 0, Sibling_Discount: record.Sibling_Discount ?? record.siblingDiscount ?? 0, Paper_Fund: record.Paper_Fund ?? record.paperFund ?? 0, Exam_Fee: record.Exam_Fee ?? record.examFee ?? 0, Other: record.Other ?? record.other ?? 0, Arrears: record.Arrears ?? record.arrears ?? 0, Total_Payable: record.Total_Payable ?? record.totalPayable ?? 0, Received: record.Received ?? record.received ?? 0, Remaining: record.Remaining ?? record.remaining ?? 0, Payment_Status: record.Payment_Status || record.paymentStatus || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
+    Monthly_Billing: { Ledger_ID: record.Ledger_ID || record.id, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Tuition: record.Tuition ?? record.tuition ?? 0, Sibling_Discount: record.Sibling_Discount ?? record.siblingDiscount ?? 0, Paper_Fund: record.Paper_Fund ?? record.paperFund ?? 0, Exam_Fee: record.Exam_Fee ?? record.examFee ?? 0, Other: record.Other ?? record.other ?? 0, Arrears: record.Arrears ?? record.arrears ?? record.previousRemaining ?? 0, Total_Payable: record.Total_Payable ?? record.totalPayable ?? 0, Received: record.Received ?? record.received ?? 0, Remaining: record.Remaining ?? record.remaining ?? 0, Payment_Status: record.Payment_Status || record.paymentStatus || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Marks: { Marks_ID: record.Marks_ID || record.id, Student_ID: record.Student_ID || record.studentId, Class: record.Class || record.className, Session: record.Session || record.session || String(new Date().getFullYear()), Term_Type: record.Term_Type || record.term, Subject: record.Subject || record.subject, Written: record.Written ?? record.written ?? 0, Oral: record.Oral ?? record.oral ?? 0, Total: record.Total ?? record.total ?? 0, Position: record.Position ?? record.position ?? 0, Absent: record.Absent ?? record.absent ?? false, Whole_Term_Absent: record.Whole_Term_Absent ?? record.wholeTermAbsent ?? false },
     Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Families: { Family_ID: record.Family_ID || record.familyId || record.id, Father_Name: record.Father_Name || record.fatherName, Contact_No: record.Contact_No || record.contactNo, Address: record.Address || record.address, Created_On: record.Created_On || record.createdOn || new Date().toISOString() },
