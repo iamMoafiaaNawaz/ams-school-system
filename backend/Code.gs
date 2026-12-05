@@ -415,27 +415,39 @@ function writeAction(action, data, identity) {
 }
 
 function changePassword(data, identity) {
-  const targetRole = String(data.targetRole || identity.role);
+  const targetRole = String(data.targetRole || identity.role).trim();
+  const targetUserId = String(data.targetUserId || '').trim();
   const password = String(data.newPassword || '');
   if (password.length < 6) throw new Error('Passwords must be at least 6 characters long.');
   if (targetRole !== identity.role && identity.role !== 'Owner') throw new Error('Admins can change only their own password.');
   if (!['Owner', 'Admin'].includes(targetRole)) throw new Error('Choose Owner or Admin.');
   const sheet = sheetFor('Users');
   const entries = records(sheet);
-  const target = targetRole === identity.role
-    ? entries.find(function (user) { return String(user.User_ID) === String(identity.id); })
-    : entries.find(function (user) { return user.Role === targetRole; });
-  if (!target) throw new Error('The requested account could not be found.');
+  let target = null;
+  if (targetUserId) {
+    target = entries.find(function (user) { return String(user.User_ID) === targetUserId && String(user.Role || '').trim() === targetRole; });
+  }
+  if (!target && targetRole === identity.role) {
+    target = entries.find(function (user) { return String(user.User_ID) === String(identity.id); })
+      || entries.find(function (user) {
+        return String(user.Name || '').trim().toLowerCase() === String(identity.name || '').trim().toLowerCase()
+          && String(user.Role || '').trim() === targetRole;
+      });
+  }
+  if (!target && identity.role === 'Owner') {
+    target = entries.find(function (user) { return String(user.Role || '').trim() === targetRole && String(user.Active).toLowerCase() !== 'false'; })
+      || entries.find(function (user) { return String(user.Role || '').trim() === targetRole; });
+  }
+  if (!target) throw new Error('The requested ' + targetRole + ' account could not be found in the Users sheet.');
   if (targetRole === identity.role && !verifyPassword(String(target.Password_Hash || ''), String(data.currentPassword || ''))) {
     throw new Error('The current password is not correct.');
   }
   const found = findByKey(sheet, 1, target.User_ID);
-  const old = String(found.record.Password_Hash || '');
   const salt = Utilities.getUuid();
   const next = salt + '$' + hashPassword(salt, password);
   sheet.getRange(found.row, 4).setValue(next);
-  logActivity(identity, 'Changed password', 'Users/' + targetRole, '[stored securely]', '[updated securely]');
-  return { changed: true };
+  logActivity(identity, 'Changed password', 'Users/' + targetRole + '/' + target.Name, '[stored securely]', '[updated securely]');
+  return { changed: true, name: String(target.Name || ''), role: targetRole };
 }
 
 function saveRecord(data, identity) {
@@ -933,7 +945,7 @@ function saveUser(data, identity) {
   const role = String(data.role || 'Admin').trim();
   const password = String(data.password || '');
   if (!name || password.length < 6) throw new Error('Provide a user name and password (at least 6 characters).');
-  if (all.some(function (u) { return String(u.Name || '').toLowerCase() === name.toLowerCase(); })) {
+  if (all.some(function (u) { return String(u.Name || '').trim().toLowerCase() === name.toLowerCase(); })) {
     throw new Error('A user with this name already exists.');
   }
   const newId = Utilities.getUuid();
@@ -1681,8 +1693,9 @@ function restoreBackup(backup, identity) {
     return [entry.id || Utilities.getUuid(), entry.time || new Date().toISOString(), entry.user || 'Owner', entry.action || '', entry.record || '', JSON.stringify(entry.oldValue ?? ''), JSON.stringify(entry.newValue ?? '')];
   });
   replaceBackupRows('Activity_History', historyRows);
+  SpreadsheetApp.flush();
   logActivity(identity, 'Restored backup', 'School data', '', String(backup.students.length) + ' students');
-  return { restored: true, students: backup.students.length };
+  return { restored: true, students: backup.students.length, families: families.length, bills: (backup.bills || []).length };
 }
 
 function replaceBackupRows(sheetName, rows) {

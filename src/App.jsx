@@ -195,6 +195,10 @@ function AppContent() {
     try { return sessionStorage.getItem('ams-name-banner-dismissed') === 'true' } catch { return false }
   })
   const [migrationCount, setMigrationCount] = useState(0)
+  const [syncingOfficialData, setSyncingOfficialData] = useState(false)
+  const [officialSyncError, setOfficialSyncError] = useState('')
+  const [appConfirm, setAppConfirm] = useState(null)
+  const [appConfirmBusy, setAppConfirmBusy] = useState(false)
 
   const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
@@ -797,31 +801,48 @@ function AppContent() {
     }
   }
 
-  const syncOfficialNovDec2026Data = async () => {
-    if (!window.confirm('Load the official Nov–Dec 2026 fee dataset (268 students, Nov & Dec 2026 arrears & fees) and delete all uploaded exam marks?')) {
-      return
-    }
-    try {
-      const next = await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
-      setState(next)
-      setMonth('December 2026')
-      flash('Official Nov–Dec 2026 fee data synced (268 students, 0 marks).')
-    } catch (error) {
-      flash(`Could not sync official Nov–Dec 2026 data: ${error.message}`, 'error')
-    }
+  const syncOfficialNovDec2026Data = () => {
+    setOfficialSyncError('')
+    setAppConfirm({
+      title: 'Upload All 268 Students & Fee History to Google Sheet',
+      message: 'This will save all 268 students, 158 families, and verified November & December 2026 fee & arrears bills directly into your connected School Google Sheet and remove any incorrect exam marks.',
+      confirmLabel: 'Upload 268 Students & Fee Data',
+      variant: 'primary',
+      onConfirm: async () => {
+        setSyncingOfficialData(true)
+        setOfficialSyncError('')
+        try {
+          const next = await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
+          setState(next)
+          setMonth('December 2026')
+          flash('Official Nov–Dec 2026 fee data synced (268 students saved to Google Sheet).')
+        } catch (error) {
+          const msg = error?.message || 'Could not sync official Nov–Dec 2026 data.'
+          setOfficialSyncError(msg)
+          flash(`Could not sync official Nov–Dec 2026 data: ${msg}`, 'error')
+        } finally {
+          setSyncingOfficialData(false)
+        }
+      },
+    })
   }
 
-  const deleteAllWrongMarks = async () => {
-    if (!window.confirm('Delete ALL uploaded exam marks across every class and term? All student and fee records will remain intact.')) {
-      return
-    }
-    try {
-      const next = await dataAdapter.clearAllMarks(username || role || 'Owner', role)
-      setState(next)
-      flash('All uploaded exam marks have been deleted.')
-    } catch (error) {
-      flash(`Could not delete exam marks: ${error.message}`, 'error')
-    }
+  const deleteAllWrongMarks = () => {
+    setAppConfirm({
+      title: 'Delete All Uploaded Exam Marks',
+      message: 'Delete ALL uploaded exam marks across every class and term? All student and fee records will remain intact.',
+      confirmLabel: 'Delete All Exam Marks',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          const next = await dataAdapter.clearAllMarks(username || role || 'Owner', role)
+          setState(next)
+          flash('All uploaded exam marks have been deleted.')
+        } catch (error) {
+          flash(`Could not delete exam marks: ${error.message}`, 'error')
+        }
+      },
+    })
   }
 
   const reparseImport = ({ sheetName, mapping } = {}) => {
@@ -1187,7 +1208,7 @@ function AppContent() {
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
-            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} role={role} marksCount={(state.marks || []).length} isOfficialSynced={Boolean(state._officialSeedVersion === 'nov-dec-2026-v1' || state.settings?.officialSeedVersion === 'nov-dec-2026-v1')} onSyncOfficialData={syncOfficialNovDec2026Data} />}
+            {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} role={role} marksCount={(state.marks || []).length} isOfficialSynced={Boolean(state._officialSeedVersion === 'nov-dec-2026-v1' || state.settings?.officialSeedVersion === 'nov-dec-2026-v1')} onSyncOfficialData={syncOfficialNovDec2026Data} syncingOfficialData={syncingOfficialData} officialSyncError={officialSyncError} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} username={username} />}
@@ -1196,7 +1217,7 @@ function AppContent() {
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
             {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
-            {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
+            {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} username={username} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
         </main>
@@ -1284,6 +1305,39 @@ function AppContent() {
       {editingStudent && <AdmissionModal key={editingStudent.id} students={activeStudents} classOrder={state.settings.classOrder} settings={state.settings} initialStudent={editingStudent} title="Edit student" submitLabel="Save changes" onClose={() => setEditingStudent(null)} onSubmit={editStudent} role={role} />}
       {readmittingStudent && <ReadmissionModal student={readmittingStudent} students={activeStudents} classOrder={state.settings.classOrder} role={role} username={username} onClose={() => setReadmittingStudent(null)} onSubmit={handleReadmitStudent} />}
       {preview && <PrintPreview preview={preview} students={activeStudents} state={state} month={month} onClose={() => setPreview(null)} />}
+      {appConfirm && (
+        <div className="modal-overlay" style={{ zIndex: 75 }} onMouseDown={(e) => !appConfirmBusy && e.target === e.currentTarget && setAppConfirm(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-start gap-3">
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${appConfirm.variant === 'danger' ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}`}>
+                <AlertTriangle size={20} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-slate-900">{appConfirm.title}</h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{appConfirm.message}</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" disabled={appConfirmBusy} onClick={() => setAppConfirm(null)}>Cancel</Button>
+              <Button
+                variant={appConfirm.variant === 'danger' ? 'danger' : 'primary'}
+                loading={appConfirmBusy}
+                onClick={async () => {
+                  setAppConfirmBusy(true)
+                  try {
+                    await appConfirm.onConfirm?.()
+                  } finally {
+                    setAppConfirmBusy(false)
+                    setAppConfirm(null)
+                  }
+                }}
+              >
+                {appConfirm.confirmLabel || 'Confirm'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       <nav className="mobile-tabs">{[['Dashboard', Home], ['Students', Users], ['Fee Register', CircleDollarSign], ['Bills & Print', Printer]].map(([label, Icon]) => <button key={label} className={tab === label ? 'selected' : ''} onClick={() => { if (navigate(label)) setTab(label) }}><Icon size={19} /><span>{label === 'Fee Register' ? 'Fees' : label.split(' ')[0]}</span></button>)}</nav>
     </div>
   )
@@ -2030,7 +2084,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   )
 }
 
-export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile, role = '', marksCount = 0, isOfficialSynced = true, onSyncOfficialData = null }) {
+export function Dashboard({ students, bills, payments = [], month = '', advanceCredits = [], expected, received, waived, settings, onNavigate, onAdd, onSearch, onProfile, role = '', marksCount = 0, isOfficialSynced = true, onSyncOfficialData = null, syncingOfficialData = false, officialSyncError = '' }) {
   const accounts = students.map((student) => resolveStudentMonthAccount({
     student,
     bills,
@@ -2057,17 +2111,28 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
   return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /><span className="art-spark spark-one">✳</span><span className="art-spark spark-two">✳</span><span className="art-spark spark-three">✦</span></div><div className="welcome-index">01 <span>/ 04</span></div></section>
-    {role === 'Owner' && onSyncOfficialData && !isOfficialSynced && (
-      <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-extrabold text-blue-950">Official Nov–Dec 2026 Fee Data Ready (268 Students)</p>
-          <p className="text-xs text-blue-800">
-            Sync the verified 268 student records, Nov–Dec 2026 fees &amp; arrears, and remove all incorrect marks ({marksCount} marks currently stored).
-          </p>
+    {role === 'Owner' && onSyncOfficialData && (!isOfficialSynced || students.length === 0) && (
+      <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-2xl space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-extrabold text-blue-950">
+              {students.length === 0
+                ? 'School Google Sheet Currently Has 0 Students — Upload Official Nov–Dec 2026 Fee Data'
+                : 'Official Nov–Dec 2026 Fee Data Ready (268 Students)'}
+            </p>
+            <p className="text-xs text-blue-800">
+              Upload all 268 student records, 158 families, and verified Nov–Dec 2026 fees &amp; arrears directly to your Google Sheet ({marksCount} marks currently stored).
+            </p>
+          </div>
+          <Button variant="primary" size="sm" icon={Database} loading={syncingOfficialData} onClick={onSyncOfficialData}>
+            Sync Official Nov–Dec 2026 Fee Data
+          </Button>
         </div>
-        <Button variant="primary" size="sm" icon={Database} onClick={onSyncOfficialData}>
-          Sync Official Nov–Dec 2026 Fee Data
-        </Button>
+        {officialSyncError && (
+          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+            {officialSyncError}
+          </div>
+        )}
       </div>
     )}
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
@@ -8644,7 +8709,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
   )
 }
 
-export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initialSection }) {
+export function SettingsPage({ state, refresh, flash, role, username = '', onDirtyChange, initialSection }) {
   const { registerDirty, unregisterDirty, confirmNavigation } = useUnsavedChanges()
   const fromState = () => ({ ...structuredClone(DEFAULT_SETTINGS), ...state.settings })
   const [saved, setSaved] = useState(fromState)
@@ -8670,7 +8735,15 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const [sameFeeType, setSameFeeType] = useState('feeRates')
   const [restoreFile, setRestoreFile] = useState(null)
   const [passwordDraft, setPasswordDraft] = useState({})
+  const [passwordBusy, setPasswordBusy] = useState({})
+  const [passwordFeedback, setPasswordFeedback] = useState({})
+  const [selectedAdminUserId, setSelectedAdminUserId] = useState('')
   const [saving, setSaving] = useState(false)
+  const [syncingOfficial, setSyncingOfficial] = useState(false)
+  const [resettingDemo, setResettingDemo] = useState(false)
+  const [backupFeedback, setBackupFeedback] = useState(null)
+  const [confirmDialog, setConfirmDialog] = useState(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
   const isOwner = role === 'Owner'
   const classOrder = draft.classOrder || DEFAULT_SETTINGS.classOrder
 
@@ -8703,6 +8776,8 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   }
 
   const [usersList, setUsersList] = useState([])
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [usersError, setUsersError] = useState('')
   const [showAddUserModal, setShowAddUserModal] = useState(false)
   const [newUserForm, setNewUserForm] = useState({ name: '', role: 'Admin', password: '', confirmPassword: '' })
   const [editingUser, setEditingUser] = useState(null)
@@ -8710,13 +8785,26 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
   const [editingRole, setEditingRole] = useState('Admin')
   const [resetPasswordUser, setResetPasswordUser] = useState(null)
   const [newResetPassword, setNewResetPassword] = useState('')
+  const [resetShowPassword, setResetShowPassword] = useState(false)
+  const [userModalBusy, setUserModalBusy] = useState(false)
+  const [userModalError, setUserModalError] = useState('')
 
   const refreshUsers = async () => {
+    setUsersLoading(true)
+    setUsersError('')
     try {
       const list = await dataAdapter.listUsers()
-      setUsersList(list)
+      const safeList = Array.isArray(list) ? list : []
+      setUsersList(safeList)
+      const admins = safeList.filter((u) => u.role === 'Admin')
+      if (admins.length && !admins.some((a) => String(a.id) === String(selectedAdminUserId))) {
+        const firstActive = admins.find((a) => a.active !== false) || admins[0]
+        setSelectedAdminUserId(String(firstActive.id || ''))
+      }
     } catch (e) {
-      console.error('Failed to load users:', e)
+      setUsersError(e?.message || 'Could not load user accounts from server.')
+    } finally {
+      setUsersLoading(false)
     }
   }
 
@@ -8728,18 +8816,20 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
   const handleAddUser = async (e) => {
     e.preventDefault()
+    setUserModalError('')
     if (!newUserForm.name.trim()) {
-      flash('User name is required.', 'error')
+      setUserModalError('User name is required.')
       return
     }
     if (!newUserForm.password || newUserForm.password.length < 6) {
-      flash('Password must be at least 6 characters long.', 'error')
+      setUserModalError('Password must be at least 6 characters long.')
       return
     }
     if (newUserForm.password !== newUserForm.confirmPassword) {
-      flash('Passwords do not match.', 'error')
+      setUserModalError('Passwords do not match.')
       return
     }
+    setUserModalBusy(true)
     try {
       await dataAdapter.saveUser({
         name: newUserForm.name.trim(),
@@ -8753,67 +8843,94 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       await refreshUsers()
       await refresh()
     } catch (err) {
-      flash(`Failed to add user: ${err.message}`, 'error')
+      const msg = err?.message || 'Failed to add user.'
+      setUserModalError(msg)
+      flash(`Failed to add user: ${msg}`, 'error')
+    } finally {
+      setUserModalBusy(false)
     }
   }
 
-  const handleToggleUserActive = async (targetUser) => {
+  const handleToggleUserActive = (targetUser) => {
+    setUsersError('')
     if (targetUser.role === 'Owner' && targetUser.active) {
       const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(targetUser.id))
       if (activeOwners.length === 0) {
-        flash('At least one active Owner account is required.', 'error')
+        setUsersError('At least one active Owner account is required.')
         return
       }
     }
     const action = targetUser.active ? 'deactivate' : 'activate'
-    if (action === 'deactivate' && !window.confirm(`Are you sure you want to deactivate "${targetUser.name}"? They will not be able to sign in.`)) {
-      return
-    }
-    try {
-      if (action === 'deactivate') {
-        await dataAdapter.deactivateUser(targetUser.id, role)
-      } else {
-        await dataAdapter.saveUser({ id: targetUser.id, active: true }, role)
+    const executeToggle = async () => {
+      try {
+        if (action === 'deactivate') {
+          await dataAdapter.deactivateUser(targetUser.id, role)
+        } else {
+          await dataAdapter.saveUser({ id: targetUser.id, active: true }, role)
+        }
+        flash(`User "${targetUser.name}" ${action}d.`)
+        await refreshUsers()
+        await refresh()
+      } catch (err) {
+        setUsersError(`Failed to ${action} user: ${err.message}`)
       }
-      flash(`User "${targetUser.name}" ${action}d.`)
-      await refreshUsers()
-      await refresh()
-    } catch (err) {
-      flash(`Failed to ${action} user: ${err.message}`, 'error')
+    }
+    if (action === 'deactivate') {
+      setConfirmDialog({
+        title: `Deactivate ${targetUser.name}?`,
+        message: `Are you sure you want to deactivate "${targetUser.name}"? They will not be able to sign in until reactivated.`,
+        confirmLabel: 'Deactivate User',
+        variant: 'danger',
+        onConfirm: executeToggle,
+      })
+    } else {
+      executeToggle()
     }
   }
 
-  const handleRemoveUser = async (targetUser) => {
+  const handleRemoveUser = (targetUser) => {
+    setUsersError('')
     if (targetUser.role === 'Owner') {
       const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(targetUser.id))
       if (activeOwners.length === 0) {
-        flash('At least one active Owner account is required.', 'error')
+        setUsersError('At least one active Owner account is required.')
         return
       }
     }
-    if (!window.confirm(`Are you sure you want to permanently remove user "${targetUser.name}"?`)) {
-      return
-    }
-    try {
-      await dataAdapter.removeUser(targetUser.id, role)
-      flash(`User "${targetUser.name}" removed successfully.`)
-      await refreshUsers()
-      await refresh()
-    } catch (err) {
-      flash(`Failed to remove user: ${err.message}`, 'error')
-    }
+    setConfirmDialog({
+      title: `Remove ${targetUser.name}?`,
+      message: `Are you sure you want to permanently remove "${targetUser.name}" (${targetUser.role})?`,
+      confirmLabel: 'Remove User',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await dataAdapter.removeUser(targetUser.id, role)
+          flash(`User "${targetUser.name}" removed successfully.`)
+          await refreshUsers()
+          await refresh()
+        } catch (err) {
+          setUsersError(`Failed to remove user: ${err.message}`)
+        }
+      },
+    })
   }
 
   const handleSaveUserName = async (e) => {
     e.preventDefault()
-    if (!editingUser || !editingName.trim()) return
+    if (!editingUser) return
+    setUserModalError('')
+    if (!editingName.trim()) {
+      setUserModalError('Display name is required.')
+      return
+    }
     if (editingUser.role === 'Owner' && editingRole !== 'Owner') {
       const activeOwners = usersList.filter((u) => u.role === 'Owner' && u.active !== false && String(u.id) !== String(editingUser.id))
       if (activeOwners.length === 0) {
-        flash('At least one active Owner account is required.', 'error')
+        setUserModalError('At least one active Owner account is required.')
         return
       }
     }
+    setUserModalBusy(true)
     try {
       await dataAdapter.saveUser({ id: editingUser.id, name: editingName.trim(), role: editingRole }, role)
       flash(`User "${editingName.trim()}" updated successfully.`)
@@ -8821,24 +8938,32 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       await refreshUsers()
       await refresh()
     } catch (err) {
-      flash(`Failed to update user: ${err.message}`, 'error')
+      setUserModalError(err?.message || 'Failed to update user.')
+    } finally {
+      setUserModalBusy(false)
     }
   }
 
   const handleResetPassword = async (e) => {
     e.preventDefault()
     if (!resetPasswordUser) return
+    setUserModalError('')
     if (!newResetPassword || newResetPassword.length < 6) {
-      flash('Password must be at least 6 characters long.', 'error')
+      setUserModalError('Password must be at least 6 characters long.')
       return
     }
+    setUserModalBusy(true)
     try {
       await dataAdapter.saveUser({ id: resetPasswordUser.id, password: newResetPassword }, role)
       flash(`Password for "${resetPasswordUser.name}" has been reset.`)
       setResetPasswordUser(null)
       setNewResetPassword('')
+      setResetShowPassword(false)
+      await refreshUsers()
     } catch (err) {
-      flash(`Failed to reset password: ${err.message}`, 'error')
+      setUserModalError(err?.message || 'Failed to reset password.')
+    } finally {
+      setUserModalBusy(false)
     }
   }
 
@@ -8869,7 +8994,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     update('classOrder', next)
   }
 
-  const save = async () => {
+  const executeSave = async (skipFeesPrompt = false) => {
     try {
       setSaving(true)
       const subjectsByClass = draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass
@@ -8912,10 +9037,6 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
       if (section === 'Backup') {
         if (restoreFile) {
-          if (!window.confirm('Restoring replaces current students, bills, marks, payments, settings and history. Continue?')) {
-            setSaving(false)
-            return
-          }
           let restored
           if (restoreFile.name.toLowerCase().endsWith('.json')) restored = JSON.parse(await restoreFile.text())
           else {
@@ -8926,8 +9047,10 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
             restored = JSON.parse(chunks.join(''))
           }
           if (!restored || !Array.isArray(restored.students) || !restored.settings) throw new Error('This is not a complete AMS backup.')
-          await dataAdapter.restoreBackup(restored, role, role)
+          await dataAdapter.restoreBackup(restored, username || role, role)
           await refresh()
+          setRestoreFile(null)
+          setBackupFeedback({ type: 'success', text: `Restored ${restored.students.length} students cleanly to database.` })
           flash('Backup restored successfully.')
         } else {
           const backup = XLSXBook(state)
@@ -8943,15 +9066,20 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
         return
       }
 
-      if (section === 'Fees') {
+      if (section === 'Fees' && !skipFeesPrompt) {
         const feeChanged = ['feeRates', 'paperFundRates', 'examFeeRates'].some(
           (k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k])
         )
         if (feeChanged) {
-          if (!window.confirm(`Rate changes will apply to bills generated from ${effectiveFromMonth} onward. Existing bills will never be changed. Continue?`)) {
-            setSaving(false)
-            return
-          }
+          setSaving(false)
+          setConfirmDialog({
+            title: 'Confirm Fee Rate Update',
+            message: `Rate changes will apply to bills generated from ${effectiveFromMonth} onward. Existing bills will not be changed.`,
+            confirmLabel: 'Save Fee Rates',
+            variant: 'primary',
+            onConfirm: () => executeSave(true),
+          })
+          return
         }
       }
 
@@ -8965,10 +9093,25 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
       setDraft(next)
       flash('Settings saved successfully.')
     } catch (error) {
+      setBackupFeedback(section === 'Backup' ? { type: 'error', text: error.message } : null)
       flash(`Could not save settings: ${error.message}`, 'error')
     } finally {
       setSaving(false)
     }
+  }
+
+  const save = () => {
+    if (section === 'Backup' && restoreFile) {
+      setConfirmDialog({
+        title: `Restore Backup (${restoreFile.name})?`,
+        message: 'Restoring replaces current students, bills, marks, payments, settings and history with the selected archive.',
+        confirmLabel: 'Restore Archive',
+        variant: 'danger',
+        onConfirm: () => executeSave(true),
+      })
+      return
+    }
+    return executeSave(false)
   }
 
   const toggleMonth = (key, month) => update(key, (draft[key] || []).includes(month)
@@ -8976,11 +9119,24 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
     : [...(draft[key] || []), month])
 
   const reset = () => {
-    if (!window.confirm(`Reset ${section} to defaults? Unsaved changes will be discarded.`)) return
-    if (section === 'Backup') { setRestoreFile(null); return }
-    const defaults = structuredClone(DEFAULT_SETTINGS)
-    setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, defaults[key]])) }))
-    if (section === 'Fees') setEffectiveFromMonth(new Date().toISOString().slice(0, 7))
+    setConfirmDialog({
+      title: `Reset ${section} to defaults?`,
+      message: `Reset all "${section}" fields back to factory defaults? Click Save Settings afterward to commit the change.`,
+      confirmLabel: 'Reset to Defaults',
+      variant: 'danger',
+      onConfirm: () => {
+        if (section === 'Backup') {
+          setRestoreFile(null)
+          setBackupFeedback(null)
+          flash('Selected restore file cleared.')
+          return
+        }
+        const defaults = structuredClone(DEFAULT_SETTINGS)
+        setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, defaults[key]])) }))
+        if (section === 'Fees') setEffectiveFromMonth(new Date().toISOString().slice(0, 7))
+        flash(`${section} reset to defaults. Click Save Settings to apply.`)
+      },
+    })
   }
 
   const saveRef = useRef(save)
@@ -9052,20 +9208,36 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
   const savePassword = async (targetRole) => {
     const value = passwordDraft[targetRole] || {}
+    setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
     if (!value.newPassword || value.newPassword.length < 6) {
-      flash('New password must be at least 6 characters long.', 'error')
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'New password must be at least 6 characters long.' } }))
       return
     }
     if (value.newPassword !== value.confirmPassword) {
-      flash('The new passwords do not match.', 'error')
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'The new passwords do not match.' } }))
       return
     }
+    if (targetRole === role && !value.currentPassword) {
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'Enter your current password first.' } }))
+      return
+    }
+    setPasswordBusy((curr) => ({ ...curr, [targetRole]: true }))
     try {
-      await dataAdapter.changePassword({ targetRole, currentPassword: value.currentPassword, newPassword: value.newPassword })
+      await dataAdapter.changePassword({
+        actorRole: role,
+        targetRole,
+        targetUserId: targetRole === 'Admin' && isOwner ? selectedAdminUserId : undefined,
+        currentPassword: value.currentPassword,
+        newPassword: value.newPassword,
+      })
       setPasswordDraft((current) => ({ ...current, [targetRole]: {} }))
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'success', text: `${targetRole} password updated successfully.` } }))
       flash(`${targetRole} password changed successfully.`)
+      if (isOwner) await refreshUsers()
     } catch (error) {
-      flash(`Could not change password: ${error.message}`, 'error')
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: error?.message || 'Could not change password.' } }))
+    } finally {
+      setPasswordBusy((curr) => ({ ...curr, [targetRole]: false }))
     }
   }
 
@@ -9723,20 +9895,39 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           <h4 className="text-base font-extrabold text-slate-900">User Accounts & Access</h4>
                           <p className="text-xs text-slate-500">Manage administrator and owner accounts authorized to access the system.</p>
                         </div>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          icon={Plus}
-                          onClick={() => {
-                            setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
-                            setShowAddUserModal(true)
-                          }}
-                        >
-                          Add User
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={RefreshCw}
+                            loading={usersLoading}
+                            onClick={refreshUsers}
+                          >
+                            Refresh
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            icon={Plus}
+                            onClick={() => {
+                              setUserModalError('')
+                              setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
+                              setShowAddUserModal(true)
+                            }}
+                          >
+                            Add User
+                          </Button>
+                        </div>
                       </div>
 
-                      {!usersList.some((u) => u.role === 'Admin' && u.active !== false) && (
+                      {usersError && (
+                        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 font-semibold">
+                          <span>{usersError}</span>
+                          <Button variant="secondary" size="sm" onClick={refreshUsers}>Retry</Button>
+                        </div>
+                      )}
+
+                      {!usersLoading && !usersError && !usersList.some((u) => u.role === 'Admin' && u.active !== false) && (
                         <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="text-xs text-amber-900">
                             <strong>No Admin account exists yet.</strong> Create an Admin account here for daily school tasks (fee collection, admissions, and marks).
@@ -9746,6 +9937,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             size="sm"
                             icon={Plus}
                             onClick={() => {
+                              setUserModalError('')
                               setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
                               setShowAddUserModal(true)
                             }}
@@ -9807,6 +9999,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                       variant="ghost"
                                       size="sm"
                                       onClick={() => {
+                                        setUserModalError('')
                                         setEditingUser(u)
                                         setEditingName(u.name || '')
                                         setEditingRole(u.role || 'Admin')
@@ -9818,14 +10011,16 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                       variant="ghost"
                                       size="sm"
                                       onClick={() => {
+                                        setUserModalError('')
                                         setResetPasswordUser(u)
                                         setNewResetPassword('')
+                                        setResetShowPassword(false)
                                       }}
                                     >
                                       Reset Password
                                     </Button>
                                     <Button
-                                      variant={u.active ? 'secondary' : 'secondary'}
+                                      variant="secondary"
                                       size="sm"
                                       onClick={() => handleToggleUserActive(u)}
                                     >
@@ -9850,17 +10045,17 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                   {/* Add User Modal */}
                   {showAddUserModal && (
-                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setShowAddUserModal(false)}>
+                    <div className="modal-overlay" onMouseDown={(e) => !userModalBusy && e.target === e.currentTarget && setShowAddUserModal(false)}>
                       <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
                         <div className="flex items-center justify-between">
                           <h3 className="text-lg font-bold text-slate-900">Add User Account</h3>
-                          <button className="icon-button" onClick={() => setShowAddUserModal(false)}><X size={18} /></button>
+                          <button type="button" className="icon-button" disabled={userModalBusy} onClick={() => setShowAddUserModal(false)}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleAddUser} className="space-y-3">
                           <Input
                             label="Person Full Name"
                             value={newUserForm.name}
-                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, name: e.target.value }))}
+                            onChange={(e) => { setUserModalError(''); setNewUserForm((curr) => ({ ...curr, name: e.target.value })) }}
                             placeholder="e.g. Farhan Ali"
                             required
                           />
@@ -9877,7 +10072,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             type="password"
                             label="Initial Password"
                             value={newUserForm.password}
-                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, password: e.target.value }))}
+                            onChange={(e) => { setUserModalError(''); setNewUserForm((curr) => ({ ...curr, password: e.target.value })) }}
                             placeholder="Min 6 characters"
                             required
                           />
@@ -9885,12 +10080,17 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             type="password"
                             label="Confirm Password"
                             value={newUserForm.confirmPassword}
-                            onChange={(e) => setNewUserForm((curr) => ({ ...curr, confirmPassword: e.target.value }))}
+                            onChange={(e) => { setUserModalError(''); setNewUserForm((curr) => ({ ...curr, confirmPassword: e.target.value })) }}
                             required
                           />
+                          {userModalError && (
+                            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800" role="alert">
+                              {userModalError}
+                            </div>
+                          )}
                           <div className="flex justify-end gap-2 pt-2">
-                            <Button variant="secondary" onClick={() => setShowAddUserModal(false)}>Cancel</Button>
-                            <Button variant="primary" type="submit">Create User</Button>
+                            <Button variant="secondary" disabled={userModalBusy} onClick={() => setShowAddUserModal(false)}>Cancel</Button>
+                            <Button variant="primary" type="submit" loading={userModalBusy}>Create User</Button>
                           </div>
                         </form>
                       </div>
@@ -9899,31 +10099,36 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                   {/* Edit Name and Role Modal */}
                   {editingUser && (
-                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditingUser(null)}>
+                    <div className="modal-overlay" onMouseDown={(e) => !userModalBusy && e.target === e.currentTarget && setEditingUser(null)}>
                       <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
                         <div className="flex items-center justify-between">
                           <h3 className="text-base font-bold text-slate-900">Edit User</h3>
-                          <button className="icon-button" onClick={() => setEditingUser(null)}><X size={18} /></button>
+                          <button type="button" className="icon-button" disabled={userModalBusy} onClick={() => setEditingUser(null)}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleSaveUserName} className="space-y-3">
                           <Input
                             label="Display Name"
                             value={editingName}
-                            onChange={(e) => setEditingName(e.target.value)}
+                            onChange={(e) => { setUserModalError(''); setEditingName(e.target.value) }}
                             required
                           />
                           <Select
                             label="Role"
                             value={editingRole}
-                            onChange={(e) => setEditingRole(e.target.value)}
+                            onChange={(e) => { setUserModalError(''); setEditingRole(e.target.value) }}
                             options={[
                               { value: 'Admin', label: 'Admin' },
                               { value: 'Owner', label: 'Owner' },
                             ]}
                           />
+                          {userModalError && (
+                            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800" role="alert">
+                              {userModalError}
+                            </div>
+                          )}
                           <div className="flex justify-end gap-2 pt-2">
-                            <Button variant="secondary" onClick={() => setEditingUser(null)}>Cancel</Button>
-                            <Button variant="primary" type="submit">Save Changes</Button>
+                            <Button variant="secondary" disabled={userModalBusy} onClick={() => setEditingUser(null)}>Cancel</Button>
+                            <Button variant="primary" type="submit" loading={userModalBusy}>Save Changes</Button>
                           </div>
                         </form>
                       </div>
@@ -9932,25 +10137,44 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                   {/* Reset Password Modal */}
                   {resetPasswordUser && (
-                    <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setResetPasswordUser(null)}>
+                    <div className="modal-overlay" onMouseDown={(e) => !userModalBusy && e.target === e.currentTarget && setResetPasswordUser(null)}>
                       <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
                         <div className="flex items-center justify-between">
                           <h3 className="text-base font-bold text-slate-900">Reset Password for {resetPasswordUser.name}</h3>
-                          <button className="icon-button" onClick={() => setResetPasswordUser(null)}><X size={18} /></button>
+                          <button type="button" className="icon-button" disabled={userModalBusy} onClick={() => setResetPasswordUser(null)}><X size={18} /></button>
                         </div>
                         <form onSubmit={handleResetPassword} className="space-y-3">
-                          <Input
-                            type="password"
-                            label="New Password"
-                            value={newResetPassword}
-                            onChange={(e) => setNewResetPassword(e.target.value)}
-                            placeholder="Min 6 characters"
-                            required
-                          />
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <label htmlFor="reset-user-password-input" className="text-xs font-bold text-slate-700">New Password</label>
+                              <button
+                                type="button"
+                                className="text-[11px] font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                                onClick={() => setResetShowPassword((v) => !v)}
+                              >
+                                {resetShowPassword ? <EyeOff size={12} /> : <Eye size={12} />}
+                                {resetShowPassword ? 'Hide' : 'Show'}
+                              </button>
+                            </div>
+                            <input
+                              id="reset-user-password-input"
+                              type={resetShowPassword ? 'text' : 'password'}
+                              value={newResetPassword}
+                              onChange={(e) => { setUserModalError(''); setNewResetPassword(e.target.value) }}
+                              placeholder="Min 6 characters"
+                              className="w-full h-11 px-3.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              required
+                            />
+                          </div>
                           <p className="text-xs text-slate-500">As School Owner, you can directly set a new password without needing the current password.</p>
+                          {userModalError && (
+                            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800" role="alert">
+                              {userModalError}
+                            </div>
+                          )}
                           <div className="flex justify-end gap-2 pt-2">
-                            <Button variant="secondary" onClick={() => setResetPasswordUser(null)}>Cancel</Button>
-                            <Button variant="primary" type="submit">Update Password</Button>
+                            <Button variant="secondary" disabled={userModalBusy} onClick={() => setResetPasswordUser(null)}>Cancel</Button>
+                            <Button variant="primary" type="submit" loading={userModalBusy}>Update Password</Button>
                           </div>
                         </form>
                       </div>
@@ -9959,7 +10183,9 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => {
-                      const adminMissing = targetRole === 'Admin' && isOwner && !usersList.some((u) => u.role === 'Admin')
+                      const adminAccounts = usersList.filter((u) => u.role === 'Admin')
+                      const adminMissing = targetRole === 'Admin' && isOwner && !usersLoading && !usersError && adminAccounts.length === 0
+                      const cardFb = passwordFeedback[targetRole]
                       return (
                         <div key={targetRole} className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
                           <div className="flex items-center gap-2">
@@ -9973,6 +10199,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                 variant="primary"
                                 icon={Plus}
                                 onClick={() => {
+                                  setUserModalError('')
                                   setNewUserForm({ name: '', role: 'Admin', password: '', confirmPassword: '' })
                                   setShowAddUserModal(true)
                                 }}
@@ -9982,18 +10209,27 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                             </div>
                           ) : (
                             <div className="space-y-3">
+                              {targetRole === 'Admin' && isOwner && adminAccounts.length > 1 && (
+                                <Select
+                                  label="Select Admin account"
+                                  value={selectedAdminUserId}
+                                  onChange={(e) => setSelectedAdminUserId(e.target.value)}
+                                  options={adminAccounts.map((a) => ({ value: String(a.id), label: `${a.name}${a.active ? '' : ' (Deactivated)'}` }))}
+                                />
+                              )}
                               {targetRole === role && (
                                 <Input
                                   type="password"
                                   label="Current password"
                                   autoComplete="current-password"
                                   value={passwordDraft[targetRole]?.currentPassword || ''}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
+                                    setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
                                     setPasswordDraft((curr) => ({
                                       ...curr,
                                       [targetRole]: { ...curr[targetRole], currentPassword: e.target.value },
                                     }))
-                                  }
+                                  }}
                                 />
                               )}
                               <Input
@@ -10001,27 +10237,38 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                                 label="New password"
                                 autoComplete="new-password"
                                 value={passwordDraft[targetRole]?.newPassword || ''}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
                                   setPasswordDraft((curr) => ({
                                     ...curr,
                                     [targetRole]: { ...curr[targetRole], newPassword: e.target.value },
                                   }))
-                                }
+                                }}
                               />
                               <Input
                                 type="password"
                                 label="Confirm new password"
                                 autoComplete="new-password"
                                 value={passwordDraft[targetRole]?.confirmPassword || ''}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
                                   setPasswordDraft((curr) => ({
                                     ...curr,
                                     [targetRole]: { ...curr[targetRole], confirmPassword: e.target.value },
                                   }))
-                                }
+                                }}
                               />
+                              {cardFb && (
+                                <div
+                                  className={`p-2.5 rounded-xl border text-xs font-semibold ${cardFb.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}
+                                  role={cardFb.type === 'error' ? 'alert' : 'status'}
+                                >
+                                  {cardFb.text}
+                                </div>
+                              )}
                               <Button
                                 variant="secondary"
+                                loading={Boolean(passwordBusy[targetRole])}
                                 onClick={() => savePassword(targetRole)}
                               >
                                 Update {targetRole} Password
@@ -10086,6 +10333,14 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       </p>
                     </div>
                   </div>
+                  {backupFeedback && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs font-semibold ${backupFeedback.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}
+                      role={backupFeedback.type === 'error' ? 'alert' : 'status'}
+                    >
+                      {backupFeedback.text}
+                    </div>
+                  )}
                   {import.meta.env.VITE_DATA_MODE === 'sheets' && isOwner && (
                     <div className="p-5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
                       <h4 className="text-sm font-extrabold text-emerald-950">School Google Drive Backup</h4>
@@ -10096,12 +10351,15 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                         variant="primary"
                         icon={Database}
                         onClick={async () => {
+                          setBackupFeedback(null)
                           try {
                             const res = await dataAdapter.backupNow()
                             await refresh()
-                            flash(`Backup saved in School Google Drive (${res?.folderName || 'AMS School Backups'}).`)
+                            const msg = `Backup saved in School Google Drive (${res?.folderName || 'AMS School Backups'}).`
+                            setBackupFeedback({ type: 'success', text: msg })
+                            flash(msg)
                           } catch (err) {
-                            flash(err.message || 'Google Drive backup failed.', 'error')
+                            setBackupFeedback({ type: 'error', text: err.message || 'Google Drive backup failed.' })
                           }
                         }}
                       >
@@ -10144,6 +10402,7 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                           <Button
                             variant="danger"
                             icon={RefreshCw}
+                            loading={saving}
                             onClick={save}
                           >
                             Restore Archive ({restoreFile.name})
@@ -10165,12 +10424,29 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       <Button
                         variant="primary"
                         icon={RefreshCw}
-                        onClick={async () => {
-                          if (window.confirm('Sync the official Nov–Dec 2026 fee dataset (268 students, Nov & Dec arrears) and clear all uploaded exam marks?')) {
-                            await dataAdapter.loadOfficialNovDec2026Data(role || 'Owner', role)
-                            await refresh()
-                            flash('Official Nov–Dec 2026 fee data synced (268 students, all wrong marks removed).')
-                          }
+                        loading={syncingOfficial}
+                        onClick={() => {
+                          setBackupFeedback(null)
+                          setConfirmDialog({
+                            title: 'Upload All 268 Students & Fee Data?',
+                            message: 'Sync the official Nov–Dec 2026 fee dataset (268 students, 158 families, Nov & Dec bills & arrears) into your database and clear uploaded exam marks?',
+                            confirmLabel: 'Sync Official Data Now',
+                            variant: 'primary',
+                            onConfirm: async () => {
+                              setSyncingOfficial(true)
+                              try {
+                                await dataAdapter.loadOfficialNovDec2026Data(username || role || 'Owner', role)
+                                await refresh()
+                                const msg = 'Official Nov–Dec 2026 fee data synced (268 students, 158 families saved).'
+                                setBackupFeedback({ type: 'success', text: msg })
+                                flash(msg)
+                              } catch (err) {
+                                setBackupFeedback({ type: 'error', text: err?.message || 'Could not sync official fee data.' })
+                              } finally {
+                                setSyncingOfficial(false)
+                              }
+                            },
+                          })
                         }}
                       >
                         Sync Official Nov–Dec 2026 Fee Data
@@ -10189,12 +10465,29 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
                       <Button
                         variant="danger"
                         icon={RotateCcw}
-                        onClick={async () => {
-                          if (window.confirm('This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.')) {
-                            await dataAdapter.resetToDemoData(username || role || 'Owner', role)
-                            await refresh()
-                            flash('All school data has been reset to the original demo dataset.')
-                          }
+                        loading={resettingDemo}
+                        onClick={() => {
+                          setBackupFeedback(null)
+                          setConfirmDialog({
+                            title: 'Reset School Data to Demo Dataset?',
+                            message: 'This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.',
+                            confirmLabel: 'Reset to Demo Data',
+                            variant: 'danger',
+                            onConfirm: async () => {
+                              setResettingDemo(true)
+                              try {
+                                await dataAdapter.resetToDemoData(username || role || 'Owner', role)
+                                await refresh()
+                                const msg = 'All school data has been reset to the original demo dataset.'
+                                setBackupFeedback({ type: 'success', text: msg })
+                                flash(msg)
+                              } catch (err) {
+                                setBackupFeedback({ type: 'error', text: err?.message || 'Could not reset database.' })
+                              } finally {
+                                setResettingDemo(false)
+                              }
+                            },
+                          })
                         }}
                       >
                         Reset to demo data
@@ -10237,6 +10530,40 @@ export function SettingsPage({ state, refresh, flash, role, onDirtyChange, initi
           </Card>
         </div>
       </div>
+
+      {confirmDialog && (
+        <div className="modal-overlay" style={{ zIndex: 75 }} onMouseDown={(e) => !confirmBusy && e.target === e.currentTarget && setConfirmDialog(null)}>
+          <div className="modal-card max-w-md p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-start gap-3">
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${confirmDialog.variant === 'danger' ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}`}>
+                <AlertTriangle size={20} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-slate-900">{confirmDialog.title}</h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{confirmDialog.message}</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" disabled={confirmBusy} onClick={() => setConfirmDialog(null)}>Cancel</Button>
+              <Button
+                variant={confirmDialog.variant === 'danger' ? 'danger' : 'primary'}
+                loading={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true)
+                  try {
+                    await confirmDialog.onConfirm?.()
+                  } finally {
+                    setConfirmBusy(false)
+                    setConfirmDialog(null)
+                  }
+                }}
+              >
+                {confirmDialog.confirmLabel || 'Confirm'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
