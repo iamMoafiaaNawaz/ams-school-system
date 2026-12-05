@@ -102,7 +102,12 @@ export function generateClassResultWorkbook({
       }),
     })),
     settings.grades,
-    settings.absentRule
+    settings.absentRule,
+    {
+      overallPassPercentage: settings.passPercentage,
+      failedStudentsGetPosition: settings.failedStudentsGetPosition,
+      defaultSubjectPassPercent: settings.subjectPassPercentage ?? 33,
+    }
   )
 
   // Build the Array of Arrays (aoa)

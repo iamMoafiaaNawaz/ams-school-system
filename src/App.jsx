@@ -197,12 +197,50 @@ function AppContent() {
   const [migrationCount, setMigrationCount] = useState(0)
   const [appConfirm, setAppConfirm] = useState(null)
   const [appConfirmBusy, setAppConfirmBusy] = useState(false)
+  const [autoSeedStatus, setAutoSeedStatus] = useState(null)
+  const autoSeedingRef = useRef(false)
 
   const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
     setToasts((current) => [...current, { id, message, type }])
   }, [])
   const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
+
+  const maybeAutoUploadOfficialSeed = useCallback(async (loadedState, activeRole, activeName) => {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return loadedState
+    if (activeRole !== 'Owner') return loadedState
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return loadedState
+    if (typeof dataAdapter.loadOfficialNovDec2026Data !== 'function') return loadedState
+    if (!loadedState || autoSeedingRef.current) return loadedState
+    const isSheetEmpty =
+      (loadedState.students || []).length === 0
+      && (loadedState.bills || []).length === 0
+      && (loadedState.families || []).length === 0
+      && !loadedState._officialSeedVersion
+      && !loadedState.settings?.officialSeedVersion
+    if (!isSheetEmpty) return loadedState
+
+    autoSeedingRef.current = true
+    setAutoSeedStatus({
+      status: 'uploading',
+      message: 'Uploading 268 students & Nov–Dec 2026 fee records to your School Google Sheet (one-time setup)…',
+    })
+    try {
+      const seeded = await dataAdapter.loadOfficialNovDec2026Data(activeName || 'Owner', 'Owner')
+      setState(seeded)
+      setAutoSeedStatus(null)
+      flash('268 students and Nov–Dec 2026 fee records saved to Google Sheet.')
+      return seeded
+    } catch (err) {
+      setAutoSeedStatus({
+        status: 'error',
+        message: err?.message || 'Could not upload initial 268 students to Google Sheet automatically.',
+      })
+      return loadedState
+    } finally {
+      autoSeedingRef.current = false
+    }
+  }, [flash])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-text-size', textSize)
@@ -233,7 +271,8 @@ function AppContent() {
     let timeoutId = null
 
     const runInit = async () => {
-      const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(getActiveSession()?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
+      const activeSess = getActiveSession()
+      const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(activeSess?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
       const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
 
       const timeoutMs = hasSheetsSession ? 25000 : 10000
@@ -247,6 +286,9 @@ function AppContent() {
         if (!cancelled) {
           setState(next)
           setLoadError('')
+          if (hasSheetsSession && activeSess?.role === 'Owner') {
+            maybeAutoUploadOfficialSeed(next, activeSess.role, activeSess.username)
+          }
         }
       } catch (error) {
         window.clearTimeout(timeoutId)
@@ -1028,7 +1070,8 @@ function AppContent() {
             setUsername(effectiveName)
             setActiveSession({ role: effectiveRole, username: effectiveName })
             if (import.meta.env.VITE_DATA_MODE === 'sheets') {
-              await refresh()
+              const next = await refresh()
+              await maybeAutoUploadOfficialSeed(next, effectiveRole, effectiveName)
             }
           } catch (error) {
             throw new Error(error.message)
@@ -1181,6 +1224,42 @@ function AppContent() {
 
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
+        {autoSeedStatus && (
+          <div
+            role={autoSeedStatus.status === 'error' ? 'alert' : 'status'}
+            className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold z-30 border-b ${
+              autoSeedStatus.status === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-blue-50 border-blue-200 text-blue-950'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {autoSeedStatus.status === 'error'
+                ? <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+                : <RefreshCw size={16} className="text-blue-700 animate-spin shrink-0" />}
+              <span>{autoSeedStatus.message}</span>
+            </div>
+            {autoSeedStatus.status === 'error' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => maybeAutoUploadOfficialSeed(state, role, username)}
+                  className="px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+                >
+                  Retry Upload
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoSeedStatus(null)}
+                  className="p-1 rounded-lg hover:bg-rose-100 text-rose-700"
+                  aria-label="Dismiss"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
@@ -1752,6 +1831,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     checking: isSheetsMode && Boolean(import.meta.env.VITE_APPS_SCRIPT_URL),
     connected: null,
     accessError: false,
+    isLegacyScript: false,
     message: '',
     hasOwner: null,
     hasAdmin: null,
@@ -1764,6 +1844,7 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
       checking: false,
       connected: Boolean(res?.connected),
       accessError: Boolean(res?.accessError),
+      isLegacyScript: Boolean(res?.isLegacyScript),
       message: res?.message || '',
       hasOwner: res?.hasOwner ?? null,
       hasAdmin: res?.hasAdmin ?? null,
@@ -1884,6 +1965,11 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
                     {sheetsStatus.hasOwner === true && sheetsStatus.hasAdmin === false && (
                       <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
                         Owner is ready, but <strong>no Admin account exists yet</strong>. Sign in as Owner → <strong>Settings → Users &amp; security → Create Admin Account</strong>, or use Google Sheet menu <strong>AMS School Office → 3. Create Admin Account</strong>.
+                      </div>
+                    )}
+                    {sheetsStatus.isLegacyScript && (
+                      <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900">
+                        Update recommended: Open your Google Sheet → <strong>Extensions → Apps Script</strong>, paste the latest <code>backend/Code.gs</code>, and click <strong>Deploy → New version</strong> for full Admin &amp; live sync features.
                       </div>
                     )}
                   </div>
@@ -2830,7 +2916,7 @@ export function ProfilePage({
     })), state.settings.grades || DEFAULT_SETTINGS.grades, state.settings.absentRule, {
       overallPassPercentage: state.settings.passPercentage,
       failedStudentsGetPosition: state.settings.failedStudentsGetPosition,
-      defaultSubjectPassPercent: state.settings.subjectPassPercentage || 33,
+      defaultSubjectPassPercent: state.settings.subjectPassPercentage ?? 33,
     })
       .filter((result) => String(result.id) === String(student.id))
       .map((result) => ({ ...result, session: period.session, term: period.term }))
@@ -6569,7 +6655,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule, {
     overallPassPercentage: settings.passPercentage,
     failedStudentsGetPosition: settings.failedStudentsGetPosition,
-    defaultSubjectPassPercent: settings.subjectPassPercentage || 33,
+    defaultSubjectPassPercent: settings.subjectPassPercentage ?? 33,
   })
 
   const classStats = calculateClassStats(classResults)
@@ -7333,7 +7419,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule, {
                       overallPassPercentage: settings.passPercentage,
                       failedStudentsGetPosition: settings.failedStudentsGetPosition,
-                      defaultSubjectPassPercent: settings.subjectPassPercentage || 33,
+                      defaultSubjectPassPercent: settings.subjectPassPercentage ?? 33,
                     })
                     const stats = calculateClassStats(clsResults)
                     const topStudent = stats.top3?.[0]
@@ -8522,9 +8608,10 @@ export function HistoryPage({ history }) {
   )
 }
 
-function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = Object.keys(DEFAULT_FEE_RATES) }) {
+function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = Object.keys(DEFAULT_FEE_RATES), defaultSubjectPassPercent = 33 }) {
   const [className, setClassName] = useState(classNames[0] || 'Nursery')
   const subjects = subjectsByClass[className] || []
+  const passRatio = Math.max(0, Math.min(100, Number(defaultSubjectPassPercent ?? 33))) / 100
 
   const update = (index, changes) => onChange({
     ...subjectsByClass,
@@ -8533,7 +8620,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
 
   const add = () => onChange({
     ...subjectsByClass,
-    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, passMarks: 49, order: subjects.length + 1 }],
+    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, passMarks: Math.floor(150 * passRatio), order: subjects.length + 1 }],
   })
 
   const remove = (index) => {
@@ -8557,7 +8644,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
       [className]: subjects.map((s) => {
         const nextOral = enabled ? (Number(s.maxOral || 0) > 0 ? Number(s.maxOral) : 50) : 0
         const nextTotal = Number(s.maxWritten || 0) + nextOral
-        const adjustedPass = s.passMarks !== undefined ? Math.min(Number(s.passMarks), nextTotal) : Math.floor(nextTotal * 0.33)
+        const adjustedPass = s.passMarks !== undefined ? Math.min(Number(s.passMarks), nextTotal) : Math.floor(nextTotal * passRatio)
         return { ...s, maxOral: nextOral, passMarks: adjustedPass }
       }),
     })
@@ -8635,7 +8722,7 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
                   <TableCell>
                     <NumberField
                       aria-label={`${subject.subject || 'Subject'} pass marks`}
-                      value={subject.passMarks !== undefined ? subject.passMarks : Math.floor((Number(subject.maxWritten || 0) + Number(subject.maxOral || 0)) * 0.33)}
+                      value={subject.passMarks !== undefined ? subject.passMarks : Math.floor((Number(subject.maxWritten || 0) + Number(subject.maxOral || 0)) * passRatio)}
                       onChange={(e) => update(index, { passMarks: Number(e.target.value || 0) })}
                     />
                   </TableCell>
@@ -8695,6 +8782,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const [backupFeedback, setBackupFeedback] = useState(null)
   const [confirmDialog, setConfirmDialog] = useState(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
+  const [showAddClassModal, setShowAddClassModal] = useState(false)
+  const [newClassName, setNewClassName] = useState('')
+  const [addClassError, setAddClassError] = useState('')
   const isOwner = role === 'Owner'
   const classOrder = draft.classOrder || DEFAULT_SETTINGS.classOrder
 
@@ -8721,7 +8811,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     'Discounts and No Fee': ['siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses'],
     Results: ['subjectsByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule'],
     Numbering: ['regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter'],
-    Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'],
+    Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote'],
     'Users and security': ['sessionTimeoutMinutes', 'rememberMe'],
     Backup: [],
   }
@@ -8962,6 +9052,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         if (Number.isNaN(subjPassPct) || subjPassPct < 0 || subjPassPct > 100) {
           throw new Error('Default subject pass marks must be between 0 and 100.')
         }
+        if (!Array.isArray(draft.termNames) || draft.termNames.length === 0) {
+          throw new Error('Enter at least one examination term name.')
+        }
         for (const [className, subjects] of Object.entries(subjectsByClass)) {
           const names = subjects.map((subject) => subject.subject.trim().toLowerCase())
           if (names.some((name) => !name) || new Set(names).size !== names.length) {
@@ -8970,6 +9063,19 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
           if (subjects.some((subject) => !Number.isFinite(Number(subject.maxWritten)) || Number(subject.maxWritten) < 0 || !Number.isFinite(Number(subject.maxOral)) || Number(subject.maxOral) < 0)) {
             throw new Error(`${className} subject maximums must be zero or greater.`)
           }
+        }
+      }
+
+      if (section === 'Numbering') {
+        if (!/#+/.test(String(draft.familyIdFormat || ''))) {
+          throw new Error('Family ID format must include at least one # placeholder (for example F####).')
+        }
+        const rc = Number(draft.receiptCounter)
+        if (!Number.isInteger(rc) || rc < 1) {
+          throw new Error('Receipt No. starting counter must be a whole number of 1 or more.')
+        }
+        if (draft.regNoFormat === 'prefix-year2-serial3' && !String(draft.numberingPrefix || '').trim()) {
+          throw new Error('Enter a Reg. No. prefix letter (for example A) for Alphanumeric format.')
         }
       }
 
@@ -9036,7 +9142,15 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
 
       const keys = keysBySection[section].filter((key) => key !== 'effectiveFromMonth' && key !== 'feeRateHistory')
       const payload = Object.fromEntries(keys.map((key) => [key, draft[key]]))
-      if (section === 'Fees') payload.effectiveFromMonth = effectiveFromMonth
+      if (section === 'Fees') {
+        payload.effectiveFromMonth = effectiveFromMonth
+        payload.feeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.feeRates?.[cls] ?? DEFAULT_FEE_RATES[cls] ?? 1200)]))
+        payload.paperFundRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.paperFundRates?.[cls] ?? draft.paperFundRate ?? 500)]))
+        payload.examFeeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.examFeeRates?.[cls] ?? draft.examFeeRate ?? 0)]))
+      }
+      if (section === 'Users and security') {
+        setRememberMeEnabled(Boolean(draft.rememberMe))
+      }
       await dataAdapter.updateSettings(payload, role)
       await refresh()
       const next = { ...saved, ...payload, ...(section === 'Fees' ? { feeRateHistory: (await dataAdapter.getState()).settings.feeRateHistory } : {}) }
@@ -9343,8 +9457,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     variant="secondary"
                     icon={Plus}
                     onClick={() => {
-                      const newName = window.prompt('Enter new class name:')
-                      if (newName?.trim()) update('classOrder', [...classOrder, newName.trim()])
+                      setAddClassError('')
+                      setNewClassName('')
+                      setShowAddClassModal(true)
                     }}
                   >
                     Add Class
@@ -9545,6 +9660,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   <SubjectsConfigEditor
                     classNames={classOrder}
                     subjectsByClass={draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass}
+                    defaultSubjectPassPercent={Number(draft.subjectPassPercentage ?? 33)}
                     onChange={(val) => update('subjectsByClass', val)}
                     flash={flash}
                   />
@@ -10440,6 +10556,55 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
           </Card>
         </div>
       </div>
+
+      {showAddClassModal && (
+        <div className="modal-overlay" style={{ zIndex: 75 }} onMouseDown={(e) => e.target === e.currentTarget && setShowAddClassModal(false)}>
+          <div className="modal-card max-w-sm p-6 bg-white rounded-2xl shadow-2xl space-y-4" role="dialog" aria-modal="true">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">Add New Class</h3>
+              <button type="button" className="icon-button" onClick={() => setShowAddClassModal(false)}><X size={18} /></button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const trimmed = newClassName.trim()
+                if (!trimmed) {
+                  setAddClassError('Enter a class name.')
+                  return
+                }
+                if (classOrder.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+                  setAddClassError(`Class "${trimmed}" already exists.`)
+                  return
+                }
+                update('classOrder', [...classOrder, trimmed])
+                setShowAddClassModal(false)
+                setNewClassName('')
+                setAddClassError('')
+                flash(`Added "${trimmed}". Click Save Settings to apply.`)
+              }}
+              className="space-y-3"
+            >
+              <Input
+                label="Class name"
+                placeholder="e.g. Prep or Montessori"
+                value={newClassName}
+                onChange={(e) => { setAddClassError(''); setNewClassName(e.target.value) }}
+                autoFocus
+                required
+              />
+              {addClassError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800" role="alert">
+                  {addClassError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="secondary" onClick={() => setShowAddClassModal(false)}>Cancel</Button>
+                <Button variant="primary" type="submit">Add Class</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {confirmDialog && (
         <div className="modal-overlay" style={{ zIndex: 75 }} onMouseDown={(e) => !confirmBusy && e.target === e.currentTarget && setConfirmDialog(null)}>
@@ -11980,6 +12145,11 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
         <img src={settings.logo || '/ams_logo.png'} alt="" />
         <div>
           <strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong>
+          {(settings.schoolAddress || settings.schoolPhone) && (
+            <small style={{ display: 'block', fontSize: '9px', color: '#475569' }}>
+              {[settings.schoolAddress, settings.schoolPhone].filter(Boolean).join(' · ')}
+            </small>
+          )}
           <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'} · {month}</b>
         </div>
       </div>
@@ -12042,6 +12212,9 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
         <img src={settings.logo || '/ams_logo.png'} alt="" />
         <div>
           <h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1>
+          {(settings.schoolAddress || settings.schoolPhone) && (
+            <p style={{ fontSize: '10px', opacity: 0.8 }}>{[settings.schoolAddress, settings.schoolPhone].filter(Boolean).join(' · ')}</p>
+          )}
           <p>Student Result Card · {term} · Session {session || '—'}</p>
         </div>
       </div>
@@ -12180,6 +12353,9 @@ function ResultGazette({ results, term, session, settings }) {
         <img src={settings.logo || '/ams_logo.png'} alt="" />
         <div>
           <h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1>
+          {(settings.schoolAddress || settings.schoolPhone) && (
+            <p style={{ fontSize: '11px', opacity: 0.85 }}>{[settings.schoolAddress, settings.schoolPhone].filter(Boolean).join(' · ')}</p>
+          )}
           <h2>{term} Result Gazette · {session}</h2>
         </div>
       </header>

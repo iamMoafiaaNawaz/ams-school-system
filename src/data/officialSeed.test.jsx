@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import * as XLSX from 'xlsx'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   LocalAdapter,
   OFFICIAL_SEED_VERSION,
+  SheetsAdapter,
   getStorageKey,
   migrateAndValidateState,
 } from './adapter.js'
@@ -14,7 +16,8 @@ import {
   getStudentArrearsBreakdown,
   resolveStudentMonthAccount,
 } from '../lib/fees.js'
-import { FeeRegister } from '../App.jsx'
+import { generateClassResultWorkbook } from '../lib/resultExcel.js'
+import { FeeRegister, SettingsPage } from '../App.jsx'
 
 const loadOfficialJson = () =>
   JSON.parse(readFileSync(resolve(process.cwd(), 'public/AMS_Official_NovDec_2026.json'), 'utf-8'))
@@ -189,5 +192,147 @@ describe('Official Nov–Dec 2026 Fee Dataset & Arrears Integration', () => {
     expect(screen.getByText('Total Pending Arrears')).toBeDefined()
     expect(screen.getByText('Rs. 833,950')).toBeDefined()
     expect(screen.getByText('256')).toBeDefined()
+  })
+
+  it('handles legacy Apps Script ping without false missing-owner errors and preserves custom settings during official seed upload', async () => {
+    vi.stubGlobal('window', { addEventListener: vi.fn(), dispatchEvent: vi.fn() })
+    vi.stubGlobal('navigator', { onLine: true })
+
+    const official = loadOfficialJson()
+    const calls = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('action=ping')) {
+        return {
+          ok: true,
+          url: 'https://script.googleusercontent.com/macros/echo',
+          headers: { get: () => 'application/json' },
+          json: async () => ({ ok: true, version: '2.0.0' }),
+        }
+      }
+      if (url.includes('AMS_Official_NovDec_2026.json')) {
+        return { ok: true, json: async () => structuredClone(official) }
+      }
+      const body = JSON.parse(init.body)
+      calls.push(body)
+      if (body.action === 'getAllData') {
+        const restored = calls.find((c) => c.action === 'restoreBackup')?.data?.backup
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: restored || {
+              students: [],
+              bills: [],
+              families: [],
+              marks: [],
+              payments: [],
+              history: [],
+              settings: {
+                schoolName: 'Custom Campus School',
+                schoolPhone: '03009998877',
+                sessionTimeoutMinutes: 60,
+              },
+            },
+          }),
+        }
+      }
+      if (body.action === 'restoreBackup') {
+        return { ok: true, json: async () => ({ ok: true, data: { restored: true, students: body.data.backup.students.length } }) }
+      }
+      return { ok: true, json: async () => ({ ok: true, data: {} }) }
+    }))
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    const ping = await sheets.checkConnection()
+    expect(ping).toMatchObject({
+      connected: true,
+      isLegacyScript: true,
+      hasOwner: null,
+      hasAdmin: null,
+      sheetsReady: null,
+    })
+
+    const seeded = await sheets.loadOfficialNovDec2026Data('Rizwan', 'Owner')
+    const restoreCall = calls.find((c) => c.action === 'restoreBackup')
+    expect(restoreCall.data.backup.students).toHaveLength(268)
+    expect(restoreCall.data.backup.settings.officialSeedVersion).toBe(OFFICIAL_SEED_VERSION)
+    expect(restoreCall.data.backup.settings.schoolName).toBe('Custom Campus School')
+    expect(restoreCall.data.backup.settings.schoolPhone).toBe('03009998877')
+    expect(seeded.settings.schoolName).toBe('Custom Campus School')
+    expect(seeded.students).toHaveLength(268)
+  })
+
+  it('syncs pass percentage aliases in LocalAdapter.updateSettings and applies them cleanly in resultExcel export', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const updated = await adapter.updateSettings({
+      passPercentage: 45,
+      subjectPassPercentage: 40,
+      failedStudentsGetPosition: false,
+      subjectsByClass: {
+        One: [
+          { subject: 'English', maxWritten: 100, maxOral: 0 },
+          { subject: 'Mathematics', maxWritten: 100, maxOral: 0 },
+        ],
+      },
+    }, 'Owner')
+
+    expect(updated.passPercentage).toBe(45)
+    expect(updated.overallPassPercentage).toBe(45)
+    expect(updated.subjectPassPercentage).toBe(40)
+    expect(updated.defaultSubjectPassPercent).toBe(40)
+
+    const wb = generateClassResultWorkbook({
+      className: 'One',
+      term: 'Final',
+      session: '2026-27',
+      oralMarksEnabled: false,
+      state: {
+        settings: updated,
+        students: [{ id: '1', regNo: '1', rollNo: '1', name: 'Ali', fatherName: 'Tariq', className: 'One', status: 'Active' }],
+        marks: [
+          { studentId: '1', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 70, oral: 0 },
+          { studentId: '1', className: 'One', session: '2026-27', term: 'Final', subject: 'Mathematics', written: 38, oral: 0 },
+        ],
+      },
+    })
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets.One, { header: 1 })
+    const studentRow = rows[5]
+    // 54.0% overall passes passPercentage (45%), but Math 38 < subjectPassPercentage (40%) fails with Position '-'
+    expect(studentRow[studentRow.length - 3]).toBe('54.0%')
+    expect(studentRow[studentRow.length - 1]).toBe('-')
+  })
+
+  it('opens an in-app Add New Class modal in SettingsPage without window.prompt and validates duplicates', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => {
+      throw new Error('window.prompt must not be used')
+    })
+    const state = migrateAndValidateState(loadOfficialJson())
+    const flash = vi.fn()
+    render(
+      <SettingsPage
+        state={state}
+        refresh={vi.fn()}
+        flash={flash}
+        role="Owner"
+        onDirtyChange={vi.fn()}
+        initialSection="Classes"
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Add Class$/i }))
+    const input = screen.getByLabelText(/Class name/i)
+    fireEvent.change(input, { target: { value: 'Nursery' } })
+    const modalButtons = screen.getAllByRole('button', { name: /^Add Class$/i })
+    fireEvent.click(modalButtons[modalButtons.length - 1])
+    expect(screen.getByRole('alert').textContent).toContain('already exists')
+
+    fireEvent.change(input, { target: { value: 'Prep' } })
+    fireEvent.click(modalButtons[modalButtons.length - 1])
+    expect(flash).toHaveBeenCalledWith(expect.stringContaining('Added "Prep"'))
+    expect(screen.getByText(/\. Prep$/)).toBeDefined()
+    expect(promptSpy).not.toHaveBeenCalled()
+    promptSpy.mockRestore()
   })
 })

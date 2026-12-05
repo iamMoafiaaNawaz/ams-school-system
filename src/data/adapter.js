@@ -137,6 +137,10 @@ export function migrateAndValidateState(raw) {
   state.settings = {
     ...DEFAULT_SETTINGS,
     ...(state.settings || {}),
+    schoolAddress: state.settings?.schoolAddress || state.settings?.address || '',
+    schoolPhone: state.settings?.schoolPhone || state.settings?.phone || '',
+    dueDateDay: state.settings?.dueDateDay ?? (state.settings?.dueDay !== undefined && state.settings?.dueDay !== '' ? Number(state.settings.dueDay) : DEFAULT_SETTINGS.dueDateDay),
+    subjectPassPercentage: state.settings?.subjectPassPercentage ?? state.settings?.defaultSubjectPassPercent ?? DEFAULT_SETTINGS.defaultSubjectPassPercent ?? 33,
     subjectsByClass: state.settings?.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass || createDefaultSubjectsByClass(),
     classAcademicYears: state.settings?.classAcademicYears || DEFAULT_SETTINGS.classAcademicYears || {},
     grades: state.settings?.grades || DEFAULT_SETTINGS.grades,
@@ -4729,6 +4733,12 @@ export class LocalAdapter {
       })
       persistedSettings.feeRateHistory = feeRateHistory
     }
+    if (persistedSettings.subjectPassPercentage !== undefined && persistedSettings.subjectPassPercentage !== '') {
+      persistedSettings.defaultSubjectPassPercent = Number(persistedSettings.subjectPassPercentage)
+    }
+    if (persistedSettings.passPercentage !== undefined && persistedSettings.passPercentage !== '') {
+      persistedSettings.overallPassPercentage = Number(persistedSettings.passPercentage)
+    }
     this.memory.settings = {
       ...this.memory.settings,
       ...persistedSettings,
@@ -4791,13 +4801,15 @@ export class SheetsAdapter extends LocalAdapter {
       if (!payload?.ok) {
         return { connected: false, accessError: false, message: payload?.error || 'Apps Script ping failed.' }
       }
+      const isLegacyScript = payload.hasOwner === undefined
       return {
         connected: true,
         accessError: false,
         version: payload.version || '',
-        sheetsReady: Boolean(payload.sheetsReady),
-        hasOwner: Boolean(payload.hasOwner),
-        hasAdmin: Boolean(payload.hasAdmin),
+        isLegacyScript,
+        sheetsReady: payload.sheetsReady === undefined ? null : Boolean(payload.sheetsReady),
+        hasOwner: payload.hasOwner === undefined ? null : Boolean(payload.hasOwner),
+        hasAdmin: payload.hasAdmin === undefined ? null : Boolean(payload.hasAdmin),
       }
     } catch {
       return {
@@ -5562,6 +5574,20 @@ export class SheetsAdapter extends LocalAdapter {
     const official = await this.fetchOfficialSeed({ allowFallback: true })
     if (!official) throw new Error('Could not load the official Nov–Dec 2026 fee dataset.')
     official.marks = []
+    official._officialSeedVersion = OFFICIAL_SEED_VERSION
+    try {
+      const liveState = await this.getState()
+      const liveSettings = liveState?.settings || {}
+      const preservedKeys = ['schoolName', 'schoolHeaderText', 'schoolAddress', 'schoolPhone', 'logo', 'sessionTimeoutMinutes', 'rememberMe']
+      for (const k of preservedKeys) {
+        if (liveSettings[k] !== undefined && liveSettings[k] !== '' && liveSettings[k] !== DEFAULT_SETTINGS[k]) {
+          official.settings[k] = liveSettings[k]
+        }
+      }
+    } catch {
+      // Proceed with official settings if remote state read failed
+    }
+    official.settings.officialSeedVersion = OFFICIAL_SEED_VERSION
     await this.restoreBackup(official, user, role)
     this.memory = migrateAndValidateState(official)
     await this.persist()

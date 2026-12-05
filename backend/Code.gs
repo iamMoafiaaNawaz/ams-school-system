@@ -345,9 +345,7 @@ function readAction(action, params, identity) {
   });
   const settings = {};
   result.settings.forEach(function (item) {
-    let value = item.Value;
-    try { value = JSON.parse(value); } catch (ignored) { /* Keep scalar settings as text. */ }
-    settings[item.Key] = value;
+    settings[item.Key] = item.Value;
   });
   result.settings = normalizeSettings(settings);
   result._officialSeedVersion = result.settings.officialSeedVersion || '';
@@ -1160,22 +1158,33 @@ function saveSettings(data, identity) {
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(key) >= 0; })) {
     throw new Error('Only the Owner can change one or more of these settings.');
   }
-  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
+  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'overallPassPercentage', 'subjectPassPercentage', 'defaultSubjectPassPercent', 'failedStudentsGetPosition', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return adminAllowed.indexOf(key) < 0; })) {
     throw new Error('This setting is not available to Admin.');
   }
   const sheet = sheetFor('Settings');
   if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass }, identity);
+  if (settings.feeRates || settings.paperFundRates || settings.examFeeRates) {
+    const feeSheet = sheetFor('Fee_Structure');
+    const existingFeeRows = records(feeSheet);
+    const feeMap = {};
+    existingFeeRows.forEach(function (row) { feeMap[row.Class] = row; });
+    const classKeys = Object.keys(Object.assign({}, feeMap, settings.feeRates || {}, settings.paperFundRates || {}, settings.examFeeRates || {}));
+    classKeys.forEach(function (className) {
+      if (!className) return;
+      const cur = feeMap[className] || {};
+      const nextBase = settings.feeRates && settings.feeRates[className] !== undefined ? Number(settings.feeRates[className]) : Number(cur.Base_Tuition_Fee || 0);
+      const nextPaper = settings.paperFundRates && settings.paperFundRates[className] !== undefined ? Number(settings.paperFundRates[className]) : Number(cur.Paper_Fund_Rate ?? settings.paperFundRate ?? 500);
+      const nextExam = settings.examFeeRates && settings.examFeeRates[className] !== undefined ? Number(settings.examFeeRates[className]) : Number(cur.Exam_Fee_Rate ?? settings.examFeeRate ?? 0);
+      upsert(feeSheet, {
+        Class: className,
+        Base_Tuition_Fee: nextBase,
+        Paper_Fund_Rate: nextPaper,
+        Exam_Fee_Rate: nextExam,
+      }, identity, className);
+    });
+  }
   Object.keys(settings).forEach(function (key) {
-    if (key === 'feeRates') {
-      const rates = settings[key] || {};
-      Object.keys(rates).forEach(function (className) {
-        const feeSheet = sheetFor('Fee_Structure');
-        const feeRecord = records(feeSheet).find(function (row) { return row.Class === className; });
-        if (feeRecord) upsert(feeSheet, Object.assign({}, feeRecord, { Base_Tuition_Fee: Number(rates[className]) }), identity, className);
-        else upsert(feeSheet, mapRecord('Fee_Structure', { className: className, baseTuitionFee: Number(rates[className]), paperFundRate: Number(settings.paperFundRate || 500), examFeeRate: 0 }), identity, className);
-      });
-    }
     const value = typeof settings[key] === 'string' ? settings[key] : JSON.stringify(settings[key]);
     const existing = findByKey(sheet, 1, key);
     const old = existing ? String(existing.record.Value) : '';
@@ -1183,6 +1192,7 @@ function saveSettings(data, identity) {
     else sheet.appendRow([key, value]);
     logActivity(identity, 'Updated setting', 'Settings/' + key, old, value);
   });
+  SpreadsheetApp.flush();
   return settings;
 }
 
@@ -1773,15 +1783,32 @@ function disableDailyAutoBackup() {
 }
 
 function normalizeSettings(settings) {
+  const stringSettingKeys = [
+    'schoolName', 'schoolHeaderText', 'schoolAddress', 'schoolPhone',
+    'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat',
+    'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'urduSlipNote',
+    'absentRule', 'officialSeedVersion', 'address', 'phone', 'session',
+  ];
   const decoded = {};
   Object.keys(settings).forEach(function (key) {
     const value = settings[key];
+    if (stringSettingKeys.indexOf(key) >= 0) {
+      decoded[key] = value === null || value === undefined ? '' : String(value);
+      return;
+    }
     if (typeof value !== 'string') { decoded[key] = value; return; }
     try { decoded[key] = JSON.parse(value); }
     catch (error) { decoded[key] = value; }
   });
   const feeRates = {};
-  records(sheetFor('Fee_Structure')).forEach(function (row) { feeRates[row.Class] = Number(row.Base_Tuition_Fee || 0); });
+  const paperFundRates = {};
+  const examFeeRates = {};
+  records(sheetFor('Fee_Structure')).forEach(function (row) {
+    if (!row.Class) return;
+    feeRates[row.Class] = Number(row.Base_Tuition_Fee || 0);
+    paperFundRates[row.Class] = Number(row.Paper_Fund_Rate || 0);
+    examFeeRates[row.Class] = Number(row.Exam_Fee_Rate || 0);
+  });
   const subjectRows = records(sheetFor('Subjects_Config'));
   const subjectsByClass = {};
   SCHOOL_CLASSES.forEach(function (className) { subjectsByClass[className] = []; });
@@ -1795,7 +1822,7 @@ function normalizeSettings(settings) {
       order: Number(row.Order || index + 1),
     });
   });
-  if (!subjectRows.length && settings.Subjects_Config_Initialized !== 'true') {
+  if (!subjectRows.length && settings.Subjects_Config_Initialized !== 'true' && settings.Subjects_Config_Initialized !== true) {
     SCHOOL_CLASSES.forEach(function (className) {
       subjectsByClass[className] = DEFAULT_SUBJECTS.map(function (subject, index) {
         return Object.assign({}, subject, { order: index + 1 });
@@ -1815,6 +1842,8 @@ function normalizeSettings(settings) {
     slipsPerPage: Number(settings.Slips_Per_Page || 4),
     grades: Array.isArray(parsedGrades) && parsedGrades.length ? parsedGrades : defaultGrades,
     feeRates: feeRates,
+    paperFundRates: paperFundRates,
+    examFeeRates: examFeeRates,
     subjectsByClass: subjectsByClass,
     urduSlipNote: settings.Urdu_Slip_Note || '',
   }, decoded);
