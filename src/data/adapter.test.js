@@ -1415,8 +1415,42 @@ describe('auth preservation, settings sync, and registration numbering regressio
       amount: 500,
     })
   })
+
+  it('detects Google ServiceLogin access blocks and Owner/Admin readiness in SheetsAdapter.checkConnection', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://accounts.google.com/ServiceLogin?continue=...',
+      headers: { get: () => 'text/html' },
+      json: async () => ({}),
+    }))
+    const blocked = await new SheetsAdapter('https://script.google.com/macros/s/test/exec').checkConnection()
+    expect(blocked.connected).toBe(false)
+    expect(blocked.accessError).toBe(true)
+    expect(blocked.message).toMatch(/Only myself|Anyone/i)
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://script.googleusercontent.com/macros/echo',
+      headers: { get: () => 'application/json' },
+      json: async () => ({ ok: true, version: '2.0.0', sheetsReady: true, hasOwner: true, hasAdmin: false }),
+    }))
+    const ready = await new SheetsAdapter('https://script.google.com/macros/s/test/exec').checkConnection()
+    expect(ready).toMatchObject({
+      connected: true,
+      version: '2.0.0',
+      sheetsReady: true,
+      hasOwner: true,
+      hasAdmin: false,
+    })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://accounts.google.com/ServiceLogin',
+      headers: { get: () => 'text/html' },
+      json: async () => { throw new SyntaxError('Unexpected token <') },
+    }))
+    await expect(
+      new SheetsAdapter('https://script.google.com/macros/s/test/exec').login('Rizwan', 'secret12', 'Owner')
+    ).rejects.toThrow(/Anyone/i)
+  })
 })
-
-
-
-

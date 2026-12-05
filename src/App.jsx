@@ -1718,6 +1718,30 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
   const [submitting, setSubmitting] = useState(false)
   const [lockout, setLockout] = useState(getLockoutState)
   const [users, setUsers] = useState(() => (isSheetsMode ? [] : listLocalUsers()))
+  const [sheetsStatus, setSheetsStatus] = useState(() => ({
+    checking: isSheetsMode && Boolean(import.meta.env.VITE_APPS_SCRIPT_URL),
+    connected: null,
+    accessError: false,
+    message: '',
+    hasOwner: null,
+    hasAdmin: null,
+  }))
+  const verifySheetsConnection = useCallback(async () => {
+    if (!isSheetsMode || !import.meta.env.VITE_APPS_SCRIPT_URL || typeof dataAdapter.checkConnection !== 'function') return
+    setSheetsStatus((prev) => ({ ...prev, checking: true }))
+    const res = await dataAdapter.checkConnection()
+    setSheetsStatus({
+      checking: false,
+      connected: Boolean(res?.connected),
+      accessError: Boolean(res?.accessError),
+      message: res?.message || '',
+      hasOwner: res?.hasOwner ?? null,
+      hasAdmin: res?.hasAdmin ?? null,
+    })
+  }, [isSheetsMode])
+  useEffect(() => {
+    verifySheetsConnection()
+  }, [verifySheetsConnection])
   useEffect(() => {
     if (!isSheetsMode) {
       setUsers(listLocalUsers())
@@ -1808,13 +1832,44 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <h2>Welcome back</h2>
               <p>Choose your account and enter your password.</p>
               {isSheetsMode && (
-                import.meta.env.VITE_APPS_SCRIPT_URL ? (
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                    <CheckCircle2 size={12} /> Connected to School Google Sheet
-                  </div>
-                ) : (
+                !import.meta.env.VITE_APPS_SCRIPT_URL ? (
                   <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
                     <AlertTriangle size={12} /> Set VITE_APPS_SCRIPT_URL to connect School Google Sheet
+                  </div>
+                ) : sheetsStatus.checking ? (
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700">
+                    Checking School Google Sheet connection...
+                  </div>
+                ) : sheetsStatus.connected ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                      <CheckCircle2 size={12} /> Connected to School Google Sheet
+                      {sheetsStatus.hasOwner && sheetsStatus.hasAdmin ? ' · Owner & Admin ready' : ''}
+                    </div>
+                    {sheetsStatus.hasOwner === false && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                        Owner account not found in Google Sheet yet. Reload your Google Sheet and run <strong>AMS School Office → 2. Create Owner Account</strong>.
+                      </div>
+                    )}
+                    {sheetsStatus.hasOwner === true && sheetsStatus.hasAdmin === false && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                        Owner is ready, but <strong>no Admin account exists yet</strong>. Sign in as Owner → <strong>Settings → Users &amp; security → Create Admin Account</strong>, or use Google Sheet menu <strong>AMS School Office → 3. Create Admin Account</strong>.
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <AlertTriangle size={14} className="shrink-0" /> Google Sheet Connection Blocked
+                    </div>
+                    <p className="leading-relaxed">{sheetsStatus.message}</p>
+                    <button
+                      type="button"
+                      onClick={verifySheetsConnection}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+                    >
+                      <RefreshCw size={12} /> Test Connection Again
+                    </button>
                   </div>
                 )
               )}

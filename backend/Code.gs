@@ -118,7 +118,20 @@ function updatePaymentDate(data, identity) {
 function doGet(event) {
   const action = String(event.parameter.action || '');
   const callback = String(event.parameter.callback || '');
-  if (action === 'ping') return jsonResponse({ ok: true, version: VERSION }, callback);
+  if (action === 'ping') {
+    const status = { ok: true, version: VERSION, sheetsReady: false, hasOwner: false, hasAdmin: false };
+    try {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const userSheet = ss && ss.getSheetByName('Users');
+      if (userSheet) {
+        status.sheetsReady = true;
+        const users = records(userSheet);
+        status.hasOwner = users.some(function (u) { return String(u.Role || '').trim() === 'Owner' && String(u.Active).toLowerCase() !== 'false'; });
+        status.hasAdmin = users.some(function (u) { return String(u.Role || '').trim() === 'Admin' && String(u.Active).toLowerCase() !== 'false'; });
+      }
+    } catch (ignored) {}
+    return jsonResponse(status, callback);
+  }
   if (!callback) return jsonResponse({ ok: false, error: 'Use the school app or include a JSONP callback.' });
   try {
     const identity = authenticate(event.parameter.token || '');
@@ -280,7 +293,11 @@ function login(data) {
   if (!['Owner', 'Admin'].includes(role) || !data.password) throw new Error('Enter a valid Owner or Admin account and password.');
   const userSheet = sheetFor('Users');
   const users = records(userSheet);
-  const user = users.find(function (entry) { return String(entry.Name || '').toLowerCase() === name && entry.Role === role; });
+  const roleUsers = users.filter(function (entry) { return String(entry.Role || '').trim() === role; });
+  if (!roleUsers.length) {
+    throw new Error('No ' + role + ' account exists yet in the Users sheet. Create one from Google Sheet menu "AMS School Office" or Owner Settings -> Users & security.');
+  }
+  const user = roleUsers.find(function (entry) { return String(entry.Name || '').trim().toLowerCase() === name; });
   if (!user || !verifyPassword(String(user.Password_Hash || ''), String(data.password))) throw new Error('The name, role or password is not correct.');
   if (user.Active === false || String(user.Active).toLowerCase() === 'false') {
     throw new Error('This account has been deactivated. Contact the school Owner.');

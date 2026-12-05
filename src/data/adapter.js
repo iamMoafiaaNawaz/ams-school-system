@@ -4758,17 +4758,77 @@ export class SheetsAdapter extends LocalAdapter {
     window.addEventListener('online', () => this.syncQueue())
   }
 
+  async checkConnection() {
+    if (!this.url) {
+      return { connected: false, accessError: false, message: 'VITE_APPS_SCRIPT_URL is not configured.' }
+    }
+    try {
+      const separator = this.url.includes('?') ? '&' : '?'
+      const response = await fetch(`${this.url}${separator}action=ping`, {
+        method: 'GET',
+        credentials: 'omit',
+        redirect: 'follow',
+      })
+      const contentType = response.headers?.get?.('content-type') || ''
+      if (response.url && /accounts\.google\.com/i.test(response.url)) {
+        return {
+          connected: false,
+          accessError: true,
+          message: 'Apps Script access is set to "Only myself". Open Deploy -> Manage deployments -> Edit -> set "Who has access" to "Anyone" -> Deploy.',
+        }
+      }
+      if (!response.ok || (contentType && /text\/html/i.test(contentType))) {
+        return {
+          connected: false,
+          accessError: true,
+          message: 'Google Apps Script returned a login/HTML page instead of JSON. In Apps Script Deploy -> Manage deployments -> Edit, set "Who has access" to "Anyone".',
+        }
+      }
+      const payload = await response.json()
+      if (!payload?.ok) {
+        return { connected: false, accessError: false, message: payload?.error || 'Apps Script ping failed.' }
+      }
+      return {
+        connected: true,
+        accessError: false,
+        version: payload.version || '',
+        sheetsReady: Boolean(payload.sheetsReady),
+        hasOwner: Boolean(payload.hasOwner),
+        hasAdmin: Boolean(payload.hasAdmin),
+      }
+    } catch {
+      return {
+        connected: false,
+        accessError: true,
+        message: 'Could not reach School Google Sheet. Make sure Apps Script Deploy -> "Who has access" is set to "Anyone" (Execute as: Me) and internet is online.',
+      }
+    }
+  }
+
   async request(action, data = {}, token = '') {
     if (!this.url) throw new Error('Set VITE_APPS_SCRIPT_URL to your deployed Google Apps Script URL before using Sheets mode.')
-    const response = await fetch(this.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, data, token }),
-      credentials: 'omit',
-      redirect: 'follow',
-    })
-    if (!response.ok) throw new Error(`Google Sheets request failed (${response.status}). Check your Apps Script deployment URL.`)
-    const result = await response.json()
+    let response
+    try {
+      response = await fetch(this.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, data, token }),
+        credentials: 'omit',
+        redirect: 'follow',
+      })
+    } catch {
+      throw new Error('Cannot reach Google Apps Script. Check your internet connection and verify Deploy -> Manage deployments has "Who has access" set to "Anyone".')
+    }
+    if (response.url && /accounts\.google\.com/i.test(response.url)) {
+      throw new Error('Google Apps Script is blocking access (redirected to Google Sign-In). Set Deploy -> Manage deployments -> "Who has access" to "Anyone".')
+    }
+    if (!response.ok) throw new Error(`Google Sheets request failed (${response.status}). Check your Apps Script deployment URL and ensure "Who has access" is "Anyone".`)
+    let result
+    try {
+      result = await response.json()
+    } catch {
+      throw new Error('Google Apps Script returned an HTML page instead of JSON. In Deploy -> Manage deployments -> Edit, set "Who has access" to "Anyone" and redeploy.')
+    }
     if (!result.ok) throw new Error(result.error || 'The Google Sheets request was not successful.')
     return result.data
   }
