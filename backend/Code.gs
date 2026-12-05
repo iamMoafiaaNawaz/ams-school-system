@@ -342,6 +342,7 @@ function readAction(action, params, identity) {
     settings[item.Key] = value;
   });
   result.settings = normalizeSettings(settings);
+  result._officialSeedVersion = result.settings.officialSeedVersion || '';
   result.advanceCredits = Array.isArray(result.settings.advanceCredits) ? result.settings.advanceCredits : [];
   result.families = familyRows.map(function (fam) {
     return {
@@ -353,7 +354,7 @@ function readAction(action, params, identity) {
       createdOn: normalizeTimestamp_(fam.Created_On),
     };
   });
-  result.students = result.students.map(function (row) { return normalizeStudent(row, familiesById); });
+  result.students = result.students.map(function (row) { return normalizeStudent(row, familiesById, result.settings); });
   result.bills = result.bills.map(normalizeBill);
   result.marks = result.marks.map(normalizeMark);
   result.payments = result.payments.map(normalizePayment);
@@ -1200,7 +1201,6 @@ function promoteClass(data, identity) {
   const target = String(data.toClass || '');
   const held = (data.holdStudentIds || []).map(String);
   if (!source || !target || source === target) throw new Error('Choose different from and to classes.');
-  backupNow(identity);
   const sheet = sheetFor('Students');
   const students = records(sheet).filter(function (student) { return student.Class === source && student.Status === 'Active' && held.indexOf(String(student.Student_ID)) < 0; });
   const result = students.map(function (student) {
@@ -1636,6 +1636,19 @@ function importData(data, identity) {
 function restoreBackup(backup, identity) {
   if (!backup || !Array.isArray(backup.students) || !backup.settings) throw new Error('Choose a complete AMS backup file.');
   const settings = Object.assign({}, backup.settings);
+  if (backup._officialSeedVersion && !settings.officialSeedVersion) {
+    settings.officialSeedVersion = backup._officialSeedVersion;
+  }
+  const lockedSet = new Set(Array.isArray(settings.discountLockedIds) ? settings.discountLockedIds.map(String) : []);
+  const waivedSet = new Set(Array.isArray(settings.tuitionWaivedIds) ? settings.tuitionWaivedIds.map(String) : []);
+  backup.students.forEach(function (st) {
+    const sid = String(st.regNo || st.Student_ID || st.id || '').trim();
+    if (!sid) return;
+    if (st.discountLocked) lockedSet.add(sid);
+    if (st.tuitionWaived) waivedSet.add(sid);
+  });
+  settings.discountLockedIds = Array.from(lockedSet);
+  settings.tuitionWaivedIds = Array.from(waivedSet);
   if (Array.isArray(backup.advanceCredits)) {
     settings.advanceCredits = backup.advanceCredits;
   }
@@ -1785,14 +1798,17 @@ function normalizeSettings(settings) {
   }, decoded);
 }
 
-function normalizeStudent(row, familiesById) {
+function normalizeStudent(row, familiesById, settingsObj) {
+  const sid = String(row.Student_ID);
   const familyId = String(row.Family_ID || '');
   const fatherName = familiesById && familiesById[familyId] !== undefined
     ? familiesById[familyId]
     : fatherForFamily(familyId);
+  const lockedIds = settingsObj && Array.isArray(settingsObj.discountLockedIds) ? settingsObj.discountLockedIds.map(String) : [];
+  const waivedIds = settingsObj && Array.isArray(settingsObj.tuitionWaivedIds) ? settingsObj.tuitionWaivedIds.map(String) : [];
   return {
-    id: String(row.Student_ID),
-    regNo: String(row.Student_ID),
+    id: sid,
+    regNo: sid,
     name: row.Name,
     sex: row.Sex,
     fatherName: fatherName,
@@ -1802,6 +1818,8 @@ function normalizeStudent(row, familiesById) {
     admissionDate: normalizeIsoDate_(row.Admission_Date),
     exemptionStatus: row.Exemption_Status || '',
     discountPercent: Number(row.Discount_Percent || 0),
+    discountLocked: lockedIds.indexOf(sid) >= 0,
+    tuitionWaived: waivedIds.indexOf(sid) >= 0,
     photoLink: row.Photo_Link || '',
     status: row.Status || 'Active',
     leavingReason: row.Leaving_Reason || '',
