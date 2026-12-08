@@ -1,4 +1,4 @@
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const BACKUP_FOLDER_NAME = 'AMS School Backups';
 const MAX_DRIVE_BACKUPS = 60;
 const TOKEN_TTL_SECONDS = 21600;
@@ -107,6 +107,10 @@ function onOpen() {
       .addItem('2. Create Owner Account', 'setupOwner')
       .addItem('3. Create Admin Account', 'createAdmin')
       .addSeparator()
+      .addItem('Lock Sheet (App-Only Mode)', 'lockSheetAppOnly')
+      .addItem('Check Sheet', 'checkSheet')
+      .addItem('Repair bills from payments', 'repairBillsFromPayments')
+      .addSeparator()
       .addItem('4. Save Google Drive Backup Now', 'menuBackupNow')
       .addItem('5. Enable Daily Auto-Backup (11 PM)', 'enableDailyAutoBackup')
       .addToUi();
@@ -135,6 +139,12 @@ function createSessionError_(message) {
   return err;
 }
 
+function createConflictError_(message) {
+  const err = new Error(message || 'This record was just updated in another tab. Refresh and try again.');
+  err.code = 'CONFLICT';
+  return err;
+}
+
 function doGet(event) {
   const params = (event && event.parameter) || {};
   const action = String(params.action || '');
@@ -146,7 +156,7 @@ function doGet(event) {
   try {
     const identity = authenticate(params.token || '');
     if (action === 'getVersion') {
-      return jsonResponse({ ok: true, data: { dataVersion: getDataVersion_() } }, callback);
+      return jsonResponse({ ok: true, data: { dataVersion: getDataVersion_(), serverTime: new Date().toISOString() } }, callback);
     }
     if (action === 'getHistory') requireRole(identity, ['Owner']);
     if (action === 'getStudents' || action === 'getAllData' || action === 'getHistory' || action === 'getFeeRegister' || action === 'getResults') {
@@ -171,7 +181,7 @@ function doPost(event) {
     if (action === 'login') return jsonResponse({ ok: true, data: login(request.data || {}) });
     const identity = authenticate(request.token || '');
     if (action === 'getVersion') {
-      return jsonResponse({ ok: true, data: { dataVersion: getDataVersion_() } });
+      return jsonResponse({ ok: true, data: { dataVersion: getDataVersion_(), serverTime: new Date().toISOString() } });
     }
     if (action === 'getAllData' || action === 'getStudents' || action === 'getHistory' || action === 'getFeeRegister' || action === 'getResults') {
       if (action === 'getHistory') requireRole(identity, ['Owner']);
@@ -376,7 +386,7 @@ function getDataVersion_(settingsObj) {
       return Number.isFinite(v) ? v : 0;
     }
     const settingsSheet = sheetFor('Settings');
-    const found = findByKey(settingsSheet, 'Key', 'dataVersion');
+    const found = findLastByKey_(settingsSheet, 'Key', 'dataVersion');
     const parsed = found ? parseInt(found.record.Value, 10) : 0;
     return Number.isFinite(parsed) ? parsed : 0;
   } catch (ignored) {
@@ -387,17 +397,171 @@ function getDataVersion_(settingsObj) {
 function bumpDataVersion_() {
   try {
     const settingsSheet = sheetFor('Settings');
-    const found = findByKey(settingsSheet, 'Key', 'dataVersion');
-    const current = found ? (parseInt(found.record.Value, 10) || 0) : 0;
+    const current = getDataVersion_();
     const next = current + 1;
-    if (found) {
-      setCellByHeader_(settingsSheet, found.row, 'Value', String(next));
-    } else {
-      appendMapped(settingsSheet, { Key: 'dataVersion', Value: String(next) });
-    }
+    upsertSetting_(settingsSheet, 'dataVersion', String(next));
     return next;
   } catch (ignored) {
     return 0;
+  }
+}
+
+function getConflictTargets_(action, data, tz) {
+  const checkKeys = [];
+  const writeKeys = [];
+  let isBulkWrite = false;
+  const cleanMonth = data && data.month ? normalizeMonthLabel_(data.month, tz) : '';
+  const sid = String((data && (data.studentId || data.id || (data.student && (data.student.regNo || data.student.Student_ID || data.student.id)) || (data.record && (data.record.studentId || data.record.regNo || data.record.id)))) || '').trim();
+
+  switch (action) {
+    case 'recordPayment': {
+      const billKey = sid && cleanMonth ? ('Monthly_Billing/' + sid + '-' + cleanMonth.replace(/\s+/g, '-')) : '';
+      if (billKey) {
+        checkKeys.push(billKey);
+        writeKeys.push(billKey);
+      }
+      if (sid) {
+        checkKeys.push('Students/' + sid);
+        writeKeys.push('Students/' + sid);
+      }
+      if (cleanMonth) checkKeys.push('Monthly_Billing/' + cleanMonth);
+      break;
+    }
+    case 'updatePaymentDate': {
+      const billKey = sid && cleanMonth ? ('Monthly_Billing/' + sid + '-' + cleanMonth.replace(/\s+/g, '-')) : '';
+      if (billKey) {
+        checkKeys.push(billKey);
+        writeKeys.push(billKey);
+      }
+      break;
+    }
+    case 'receiveFamilyPayment': {
+      const fid = String((data && data.familyId) || '').trim();
+      if (fid) {
+        const famKey = cleanMonth ? ('Families/' + fid + '/' + cleanMonth) : ('Families/' + fid);
+        checkKeys.push(famKey);
+        checkKeys.push('Families/' + fid);
+        writeKeys.push(famKey);
+        writeKeys.push('Families/' + fid);
+      }
+      if (cleanMonth) checkKeys.push('Monthly_Billing/' + cleanMonth);
+      break;
+    }
+    case 'saveStudent':
+    case 'setStatus':
+    case 'readmitStudent':
+    case 'deleteStudent': {
+      if (sid) {
+        checkKeys.push('Students/' + sid);
+        writeKeys.push('Students/' + sid);
+      }
+      break;
+    }
+    case 'saveSettings':
+    case 'saveSubjectsConfig': {
+      checkKeys.push('Settings');
+      writeKeys.push('Settings');
+      break;
+    }
+    case 'generateBills':
+    case 'recalculateBills': {
+      const mKey = 'Monthly_Billing/' + (cleanMonth || 'all');
+      checkKeys.push(mKey);
+      writeKeys.push(mKey);
+      if (action === 'recalculateBills') isBulkWrite = true;
+      break;
+    }
+    case 'editPayment':
+    case 'deletePayment': {
+      const pid = String((data && (data.paymentId || data.id)) || '').trim();
+      if (pid) {
+        checkKeys.push('Payments/' + pid);
+        writeKeys.push('Payments/' + pid);
+      }
+      break;
+    }
+    case 'saveMarks':
+    case 'importResults':
+    case 'clearResultsTerm': {
+      const term = String((data && data.term) || 'all').trim();
+      const marksKey = 'Marks/' + term;
+      checkKeys.push(marksKey);
+      writeKeys.push(marksKey);
+      if (action === 'clearResultsTerm') isBulkWrite = true;
+      break;
+    }
+    case 'promoteClass':
+    case 'importData':
+    case 'restoreBackup':
+    case 'carryOverpaymentForward': {
+      isBulkWrite = true;
+      break;
+    }
+    default:
+      break;
+  }
+  return { checkKeys: checkKeys, writeKeys: writeKeys, isBulkWrite: isBulkWrite };
+}
+
+function checkRecordConflict_(action, data, targets) {
+  if (!data || data.expectedDataVersion === undefined || data.expectedDataVersion === null || data.expectedDataVersion === '') return;
+  const expected = Number(data.expectedDataVersion);
+  if (!Number.isFinite(expected) || expected <= 0) return;
+
+  const conflictExceptions = ['listUsers', 'backupNow', 'exportXlsx', 'enableDailyAutoBackup', 'changePassword'];
+  if (conflictExceptions.indexOf(action) >= 0) return;
+
+  const settingsSheet = sheetFor('Settings');
+  const bulkFound = findLastByKey_(settingsSheet, 'Key', 'lastBulkWriteVersion');
+  const bulkVer = bulkFound ? (parseInt(bulkFound.record.Value, 10) || 0) : 0;
+  if (bulkVer > expected) {
+    throw createConflictError_('This record was just updated in another tab. Refresh and try again.');
+  }
+
+  const rvFound = findLastByKey_(settingsSheet, 'Key', 'recordVersions');
+  const rv = rvFound ? parseJsonSetting(rvFound.record.Value, {}) : {};
+  if (rv && typeof rv === 'object') {
+    for (let i = 0; i < targets.checkKeys.length; i += 1) {
+      const key = targets.checkKeys[i];
+      if (rv[key] !== undefined && Number(rv[key]) > expected) {
+        throw createConflictError_('This record was just updated in another tab. Refresh and try again.');
+      }
+    }
+  }
+}
+
+function recordWriteVersions_(targets, nextVersion) {
+  if (!targets || !nextVersion) return;
+  const settingsSheet = sheetFor('Settings');
+  if (targets.isBulkWrite) {
+    upsertSetting_(settingsSheet, 'lastBulkWriteVersion', String(nextVersion));
+  }
+  if (targets.writeKeys && targets.writeKeys.length) {
+    const rvFound = findLastByKey_(settingsSheet, 'Key', 'recordVersions');
+    const rv = rvFound ? parseJsonSetting(rvFound.record.Value, {}) : {};
+    const safeRv = rv && typeof rv === 'object' ? rv : {};
+    targets.writeKeys.forEach(function (key) {
+      if (key) safeRv[key] = nextVersion;
+    });
+    const keys = Object.keys(safeRv);
+    if (keys.length > 1500) {
+      keys.sort(function (a, b) { return Number(safeRv[a] || 0) - Number(safeRv[b] || 0); });
+      for (let i = 0; i < keys.length - 1200; i += 1) {
+        delete safeRv[keys[i]];
+      }
+    }
+    upsertSetting_(settingsSheet, 'recordVersions', JSON.stringify(safeRv));
+  }
+}
+
+function isDailyAutoBackupEnabled_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    return Array.isArray(triggers) && triggers.some(function (t) {
+      return t && typeof t.getHandlerFunction === 'function' && t.getHandlerFunction() === 'runScheduledDailyBackup';
+    });
+  } catch (ignored) {
+    return false;
   }
 }
 
@@ -435,6 +599,8 @@ function readAction(action, params, identity) {
   });
   const dataVersion = getDataVersion_(rawSettings);
   result.settings = normalizeSettings(rawSettings);
+  result.settings.dailyAutoBackupEnabled = isDailyAutoBackupEnabled_();
+  result.settings.backupFolderName = BACKUP_FOLDER_NAME;
   result.dataVersion = dataVersion;
   result.advanceCredits = Array.isArray(result.settings.advanceCredits) ? result.settings.advanceCredits : [];
   result.families = familyRows.map(function (fam) {
@@ -467,6 +633,9 @@ function writeAction(action, data, identity) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new Error('Another school user is saving a change. Wait a few seconds and try again.');
   try {
+    const tz = getSheetTimeZone_();
+    const conflictTargets = getConflictTargets_(action, data || {}, tz);
+    checkRecordConflict_(action, data || {}, conflictTargets);
     let result;
     switch (action) {
       case 'saveStudent': result = saveStudent(data.student || data, identity, data.mode || 'update'); break;
@@ -497,15 +666,19 @@ function writeAction(action, data, identity) {
       case 'readmitStudent': result = readmitStudent(data, identity); break;
       case 'deleteStudent': requireRole(identity, ['Owner']); result = deleteStudent(data, identity); break;
       case 'importData': result = importData(data, identity); break;
-      case 'backupNow': requireRole(identity, ['Owner']); result = backupNow(identity); break;
+      case 'backupNow': requireRole(identity, ['Owner', 'Admin']); result = backupNow(identity); break;
+      case 'exportXlsx': requireRole(identity, ['Owner', 'Admin']); result = exportXlsx(identity); break;
+      case 'enableDailyAutoBackup': requireRole(identity, ['Owner']); result = enableDailyAutoBackup(identity); break;
       case 'restoreBackup': requireRole(identity, ['Owner']); result = restoreBackup(data.backup || {}, identity); break;
       default: throw new Error('Unknown write action: ' + action);
     }
     if (action !== 'listUsers') {
       const nextVer = bumpDataVersion_();
+      recordWriteVersions_(conflictTargets, nextVer);
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         result.dataVersion = nextVer;
       }
+      SpreadsheetApp.flush();
     }
     return result;
   } finally {
@@ -1561,11 +1734,9 @@ function saveSettings(data, identity) {
     });
   }
   Object.keys(settings).forEach(function (key) {
+    if (key === 'dailyAutoBackupEnabled' || key === 'backupFolderName') return;
     const value = typeof settings[key] === 'string' ? settings[key] : JSON.stringify(settings[key]);
-    const existing = findByKey(sheet, 'Key', key);
-    const old = existing ? String(existing.record.Value) : '';
-    if (existing) setCellByHeader_(sheet, existing.row, 'Value', value);
-    else appendMapped(sheet, { Key: key, Value: value });
+    const old = upsertSetting_(sheet, key, value);
     logActivity(identity, 'Updated setting', 'Settings/' + key, old, value);
   });
   SpreadsheetApp.flush();
@@ -2130,7 +2301,10 @@ function getOrCreateBackupFolder_() {
 }
 
 function backupNow(identity) {
-  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HH-mm');
+  const tz = getSheetTimeZone_();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const stamp = Utilities.formatDate(now, tz, 'yyyy-MM-dd_HH-mm');
   const copy = SpreadsheetApp.getActiveSpreadsheet().copy('AMS-Backup-' + stamp);
   let folderUrl = copy.getUrl();
   try {
@@ -2153,22 +2327,300 @@ function backupNow(identity) {
   } catch (err) {
     // Fallback if DriveApp folder move was skipped
   }
+  const settingsSheet = sheetFor('Settings');
+  upsertSetting_(settingsSheet, 'lastAutoBackupAt', nowIso);
+  upsertSetting_(settingsSheet, 'lastBackupUrl', copy.getUrl());
+  upsertSetting_(settingsSheet, 'backupFolderUrl', folderUrl);
   logActivity(identity || { name: 'System', role: 'Owner' }, 'Created Google Drive backup', BACKUP_FOLDER_NAME + '/' + copy.getId(), '', copy.getUrl());
-  return { id: copy.getId(), url: copy.getUrl(), folderUrl: folderUrl, folderName: BACKUP_FOLDER_NAME };
+  SpreadsheetApp.flush();
+  return {
+    id: copy.getId(),
+    url: copy.getUrl(),
+    folderUrl: folderUrl,
+    folderName: BACKUP_FOLDER_NAME,
+    lastAutoBackupAt: nowIso,
+  };
+}
+
+function exportXlsx(identity) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('The school spreadsheet is not available.');
+  const tz = getSheetTimeZone_();
+  const dateStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const exportUrl = 'https://docs.google.com/spreadsheets/d/' + ss.getId() + '/export?format=xlsx';
+  const resp = UrlFetchApp.fetch(exportUrl, {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+  });
+  const status = typeof resp.getResponseCode === 'function' ? resp.getResponseCode() : 200;
+  if (status !== 200) {
+    throw new Error('Could not export Excel workbook (HTTP ' + status + '). Check Google Drive permissions for this script.');
+  }
+  const contentText = typeof resp.getContentText === 'function' ? resp.getContentText().slice(0, 200) : '';
+  if (/^\s*<!doctype|^\s*<html/i.test(contentText)) {
+    throw new Error('Google Drive returned an HTML page instead of an Excel workbook. Re-authorize Apps Script Drive access.');
+  }
+  const bytes = resp.getContent();
+  if (!bytes || !bytes.length) {
+    throw new Error('Exported Excel workbook was empty.');
+  }
+  if (bytes.length > 20 * 1024 * 1024) {
+    throw new Error('Excel workbook exceeds the 20 MB download limit. Download directly from Google Sheets File -> Download -> Microsoft Excel (.xlsx).');
+  }
+  const filename = 'AMS-School-Backup-' + dateStr + '.xlsx';
+  logActivity(identity || { name: 'System', role: 'Admin' }, 'Exported Excel (.xlsx) backup', filename, '', String(bytes.length) + ' bytes');
+  SpreadsheetApp.flush();
+  return {
+    filename: filename,
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    base64: Utilities.base64Encode(bytes),
+    sizeBytes: bytes.length,
+  };
+}
+
+function lockSheetAppOnly() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Open the school Google Sheet before locking.');
+  const dataTabs = Object.keys(HEADERS);
+  let lockedCount = 0;
+  dataTabs.forEach(function (name) {
+    const sheet = sheetFor(name);
+    try { sheet.setFrozenRows(1); } catch (ignored) {}
+    formatTextColumns_(sheet);
+    if (typeof sheet.protect === 'function') {
+      const protection = sheet.protect();
+      if (protection.setDescription) protection.setDescription('App-Only Mode: Edit through the AMS Web App only');
+      if (protection.setWarningOnly) protection.setWarningOnly(false);
+      try {
+        const me = Session.getEffectiveUser ? Session.getEffectiveUser() : null;
+        const meEmail = me && me.getEmail ? String(me.getEmail()).toLowerCase() : '';
+        if (protection.getEditors && protection.removeEditors) {
+          const editors = protection.getEditors() || [];
+          const toRemove = editors.filter(function (ed) {
+            const email = ed && ed.getEmail ? String(ed.getEmail()).toLowerCase() : '';
+            return email && email !== meEmail;
+          });
+          if (toRemove.length) protection.removeEditors(toRemove);
+        }
+        if (protection.canDomainEdit && protection.canDomainEdit() && protection.setDomainEdit) {
+          protection.setDomainEdit(false);
+        }
+      } catch (ignored) {}
+      lockedCount += 1;
+    }
+  });
+  const settingsSheet = sheetFor('Settings');
+  const nowIso = new Date().toISOString();
+  upsertSetting_(settingsSheet, 'sheetLocked', 'true');
+  upsertSetting_(settingsSheet, 'sheetLockedAt', nowIso);
+  bumpDataVersion_();
+  logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Locked Google Sheet (App-Only Mode)', 'All Data Tabs', '', lockedCount + ' tabs protected');
+  SpreadsheetApp.flush();
+  try {
+    SpreadsheetApp.getUi().alert('Sheet Locked (App-Only Mode)', lockedCount + ' data tabs are now protected against manual edits. Use the AMS Web App for all daily edits.', SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (ignored) {}
+  return { lockedTabs: lockedCount, sheetLocked: true, lockedAt: nowIso };
+}
+
+function checkSheet() {
+  const tz = getSheetTimeZone_();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('The school spreadsheet is not available.');
+  const students = records(sheetFor('Students'));
+  const families = records(sheetFor('Families'));
+  const feeRows = records(sheetFor('Fee_Structure'));
+  const bills = records(sheetFor('Monthly_Billing'));
+  const payments = records(sheetFor('Payments'));
+  const settings = settingsMap();
+  const customClasses = parseJsonSetting(settings.classOrder, []);
+  const knownClasses = new Set(SCHOOL_CLASSES.concat(Array.isArray(customClasses) ? customClasses : []));
+  feeRows.forEach(function (r) { if (r.Class) knownClasses.add(String(r.Class)); });
+  const familyIds = new Set(families.map(function (f) { return String(f.Family_ID || '').trim(); }).filter(Boolean));
+  const seenStudentIds = new Map();
+  const issues = [];
+  const checkedAt = new Date().toISOString();
+
+  students.forEach(function (s) {
+    const sid = String(s.Student_ID || '').trim();
+    const fid = String(s.Family_ID || '').trim();
+    const cls = String(s.Class || '').trim();
+    const status = String(s.Status || 'Active').trim();
+    if (!sid) {
+      issues.push({ Issue_Type: 'Missing Student_ID', Sheet: 'Students', Record: s.Name || '(blank)', Details: 'Student row has no Student_ID.', Checked_At: checkedAt });
+      return;
+    }
+    if (seenStudentIds.has(sid)) {
+      issues.push({ Issue_Type: 'Duplicate Student_ID', Sheet: 'Students', Record: sid, Details: 'Student_ID "' + sid + '" appears multiple times in Students.', Checked_At: checkedAt });
+    } else {
+      seenStudentIds.set(sid, true);
+    }
+    if (status === 'Active' && !fid) {
+      issues.push({ Issue_Type: 'Missing Family_ID', Sheet: 'Students', Record: sid, Details: 'Active student "' + (s.Name || sid) + '" is missing a Family_ID.', Checked_At: checkedAt });
+    } else if (status === 'Active' && fid && !familyIds.has(fid)) {
+      issues.push({ Issue_Type: 'Missing Family Link', Sheet: 'Students', Record: sid, Details: 'Family_ID "' + fid + '" does not exist in Families tab.', Checked_At: checkedAt });
+    }
+    if (cls && !knownClasses.has(cls)) {
+      issues.push({ Issue_Type: 'Unknown Class', Sheet: 'Students', Record: sid, Details: 'Class "' + cls + '" is not in SCHOOL_CLASSES or Fee_Structure.', Checked_At: checkedAt });
+    }
+  });
+
+  const paymentSums = new Map();
+  payments.forEach(function (p) {
+    const sid = String(p.Student_ID || '').trim();
+    const m = normalizeMonthLabel_(p.Month_Year || '', tz);
+    if (!sid || !m) return;
+    const key = sid + '|' + m;
+    paymentSums.set(key, (paymentSums.get(key) || 0) + (Number(p.Amount || 0) || 0));
+  });
+
+  bills.forEach(function (b) {
+    const lid = String(b.Ledger_ID || '').trim();
+    const sid = String(b.Student_ID || '').trim();
+    const m = normalizeMonthLabel_(b.Month_Year || '', tz);
+    const totalPayable = Number(b.Total_Payable || 0) || 0;
+    const billReceived = Number(b.Received || 0) || 0;
+    const billRemaining = Number(b.Remaining || 0) || 0;
+    const billStatus = String(b.Payment_Status || '').trim();
+    const actualSum = paymentSums.get(sid + '|' + m) || 0;
+
+    if (Math.abs(billReceived - actualSum) > 0.01) {
+      issues.push({
+        Issue_Type: 'Bill vs Payment Mismatch',
+        Sheet: 'Monthly_Billing',
+        Record: lid || (sid + '|' + m),
+        Details: 'Monthly_Billing Received is Rs. ' + billReceived + ' but Payments total is Rs. ' + actualSum + '.',
+        Checked_At: checkedAt,
+      });
+    }
+    if (billStatus === 'No Fee') {
+      if (Math.abs(billRemaining) > 0.01) {
+        issues.push({
+          Issue_Type: 'No Fee Remaining Mismatch',
+          Sheet: 'Monthly_Billing',
+          Record: lid || (sid + '|' + m),
+          Details: 'No Fee bill has Remaining = Rs. ' + billRemaining + ' instead of 0.',
+          Checked_At: checkedAt,
+        });
+      }
+      return;
+    }
+    const expectedRem = totalPayable < 0 ? (totalPayable - billReceived) : Math.max(0, totalPayable - billReceived);
+    const expectedStatus = expectedRem <= 0 ? 'Paid' : (billReceived > 0 ? 'Partial' : 'Unpaid');
+    if (Math.abs(billRemaining - expectedRem) > 0.01 || billStatus !== expectedStatus) {
+      issues.push({
+        Issue_Type: 'Remaining / Status Mismatch',
+        Sheet: 'Monthly_Billing',
+        Record: lid || (sid + '|' + m),
+        Details: 'Expected Remaining Rs. ' + expectedRem + ' (' + expectedStatus + '), found Rs. ' + billRemaining + ' (' + (billStatus || 'blank') + ').',
+        Checked_At: checkedAt,
+      });
+    }
+  });
+
+  const checkHeaders = ['Issue_Type', 'Sheet', 'Record', 'Details', 'Checked_At'];
+  let checkSheetObj = ss.getSheetByName('Sheet_Check');
+  if (!checkSheetObj) checkSheetObj = ss.insertSheet('Sheet_Check');
+  ensureHeader(checkSheetObj, checkHeaders);
+  try { checkSheetObj.setFrozenRows(1); } catch (ignored) {}
+  if (checkSheetObj.getLastRow() > 1) {
+    checkSheetObj.getRange(2, 1, checkSheetObj.getLastRow() - 1, checkHeaders.length).clearContent();
+  }
+  if (issues.length) {
+    const outRows = issues.map(function (item) { return rowFromRecord_(checkHeaders, item); });
+    checkSheetObj.getRange(2, 1, outRows.length, checkHeaders.length).setValues(outRows);
+  }
+  logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Checked Sheet integrity', 'Sheet_Check', '', issues.length + ' issues found');
+  SpreadsheetApp.flush();
+  try {
+    const ui = SpreadsheetApp.getUi();
+    ui.alert('Sheet Integrity Check Complete', issues.length ? (issues.length + ' issue(s) written to the Sheet_Check tab.') : 'All checks passed! Zero issues found.', ui.ButtonSet.OK);
+  } catch (ignored) {}
+  return { issueCount: issues.length, issues: issues, checkedAt: checkedAt };
+}
+
+function repairBillsFromPayments(monthArg) {
+  const tz = getSheetTimeZone_();
+  let targetMonth = monthArg ? normalizeMonthLabel_(monthArg, tz) : '';
+  if (!targetMonth) {
+    const ui = getUiSafely_('Repair bills from payments');
+    const resp = ui.prompt('Repair bills from payments', 'Enter the Month and Year to repair (e.g. December 2026):', ui.ButtonSet.OK_CANCEL);
+    if (resp.getSelectedButton() !== ui.Button.OK) return null;
+    targetMonth = normalizeMonthLabel_(resp.getResponseText().trim(), tz);
+  }
+  if (!targetMonth) throw new Error('Enter a valid Month and Year (for example December 2026).');
+
+  const backupRes = backupNow({ name: 'Auto-Backup before Repair', role: 'Owner' });
+  const payments = records(sheetFor('Payments'));
+  const paymentSumByStudent = new Map();
+  payments.forEach(function (p) {
+    const m = normalizeMonthLabel_(p.Month_Year || '', tz);
+    if (m !== targetMonth) return;
+    const sid = String(p.Student_ID || '').trim();
+    if (!sid) return;
+    paymentSumByStudent.set(sid, (paymentSumByStudent.get(sid) || 0) + (Number(p.Amount || 0) || 0));
+  });
+
+  const ctx = buildBillingContext_(tz);
+  const headers = ctx.billHeaders;
+  const rows = ctx.existingBillRows;
+  let repairedCount = 0;
+  const repairedStudentIds = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const obj = rowToObject_(headers, rows[i]);
+    if (normalizeMonthLabel_(obj.Month_Year || '', tz) !== targetMonth) continue;
+    const sid = String(obj.Student_ID || '').trim();
+    const actualReceived = paymentSumByStudent.get(sid) || 0;
+    const isNoFee = String(obj.Payment_Status || '').trim() === 'No Fee';
+    const totalPayable = Number(obj.Total_Payable || 0) || 0;
+    const remaining = isNoFee ? 0 : (totalPayable < 0 ? (totalPayable - actualReceived) : Math.max(0, totalPayable - actualReceived));
+    const status = isNoFee ? 'No Fee' : (remaining <= 0 ? 'Paid' : (actualReceived > 0 ? 'Partial' : 'Unpaid'));
+    const nextRecord = Object.assign({}, obj, {
+      Month_Year: targetMonth,
+      Received: actualReceived,
+      Remaining: remaining,
+      Payment_Status: status,
+    });
+    rows[i] = rowFromRecord_(headers, nextRecord, rows[i]);
+    ctx.billsByLedgerId.set(String(nextRecord.Ledger_ID || ''), { rowIndex: i, record: nextRecord });
+    ctx.billsByStudentMonth.set(sid + '|' + targetMonth, { rowIndex: i, record: nextRecord });
+    repairedStudentIds.push(sid);
+    repairedCount += 1;
+  }
+
+  if (repairedCount > 0 && rows.length) {
+    ctx.billingSheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+    repairedStudentIds.forEach(function (sid) {
+      syncNextMonthArrears_(sid, targetMonth, ctx);
+    });
+  }
+  const nextVer = bumpDataVersion_();
+  recordWriteVersions_({ writeKeys: ['Monthly_Billing/' + targetMonth], isBulkWrite: true }, nextVer);
+  logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Repaired bills from payments', 'Monthly_Billing/' + targetMonth, '', repairedCount + ' bills repaired');
+  SpreadsheetApp.flush();
+  try {
+    const ui = SpreadsheetApp.getUi();
+    ui.alert('Bills Repaired', 'Auto-backup created first.\nRepaired ' + repairedCount + ' bill(s) for ' + targetMonth + ' using the Payments ledger.', ui.ButtonSet.OK);
+  } catch (ignored) {}
+  return { month: targetMonth, repairedCount: repairedCount, backupId: backupRes.id, backupUrl: backupRes.url, dataVersion: nextVer };
 }
 
 function runScheduledDailyBackup() {
   return backupNow({ name: 'Auto-Backup (Daily)', role: 'Owner' });
 }
 
-function enableDailyAutoBackup() {
+function enableDailyAutoBackup(identity) {
   const existing = ScriptApp.getProjectTriggers();
   existing.forEach(function (t) {
     if (t.getHandlerFunction() === 'runScheduledDailyBackup') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('runScheduledDailyBackup').timeBased().everyDays(1).atHour(23).create();
-  getOrCreateBackupFolder_();
-  return { enabled: true, folder: BACKUP_FOLDER_NAME, schedule: 'Daily at 11 PM' };
+  const folder = getOrCreateBackupFolder_();
+  const settingsSheet = sheetFor('Settings');
+  upsertSetting_(settingsSheet, 'backupFolderUrl', folder && folder.getUrl ? folder.getUrl() : '');
+  logActivity(identity || { name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Enabled Daily Auto-Backup (11 PM)', BACKUP_FOLDER_NAME, '', 'Active');
+  SpreadsheetApp.flush();
+  return { enabled: true, folder: BACKUP_FOLDER_NAME, folderUrl: folder && folder.getUrl ? folder.getUrl() : '', schedule: 'Daily at 11 PM' };
 }
 
 function disableDailyAutoBackup() {
@@ -2184,6 +2636,7 @@ function normalizeSettings(settings) {
     'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat',
     'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'urduSlipNote',
     'absentRule', 'address', 'phone', 'session',
+    'lastAutoBackupAt', 'lastBackupUrl', 'backupFolderUrl', 'sheetLockedAt', 'backupFolderName',
   ];
   const decoded = {};
   Object.keys(settings).forEach(function (key) {
@@ -2467,6 +2920,71 @@ function settingsMap() {
   const result = {};
   records(sheetFor('Settings')).forEach(function (row) { result[row.Key] = row.Value; });
   return result;
+}
+
+function findLastByKey_(sheet, keyColOrHeader, value) {
+  const values = sheet.getDataRange().getValues();
+  if (!values.length) return null;
+  const headers = values[0].map(function (h) { return String(h || '').trim(); });
+  let colIdx = 0;
+  if (typeof keyColOrHeader === 'number') {
+    colIdx = Math.max(0, keyColOrHeader - 1);
+  } else {
+    const foundIdx = headers.indexOf(String(keyColOrHeader || '').trim());
+    if (foundIdx < 0) return null;
+    colIdx = foundIdx;
+  }
+  for (let index = values.length - 1; index >= 1; index--) {
+    if (String(values[index][colIdx]) === String(value)) {
+      return {
+        row: index + 1,
+        rawRow: values[index],
+        record: rowToObject_(headers, values[index]),
+      };
+    }
+  }
+  return null;
+}
+
+function upsertSetting_(sheet, key, value) {
+  const values = sheet.getDataRange().getValues();
+  const headers = values.length ? values[0].map(function (h) { return String(h || '').trim(); }) : ['Key', 'Value'];
+  const keyCol = Math.max(0, headers.indexOf('Key'));
+  const valCol = Math.max(1, headers.indexOf('Value'));
+  const matchingRows = [];
+  for (let i = 1; i < values.length; i += 1) {
+    if (String(values[i][keyCol]) === String(key)) {
+      matchingRows.push(i + 1);
+    }
+  }
+  const oldVal = matchingRows.length ? String(values[matchingRows[matchingRows.length - 1] - 1][valCol] ?? '') : '';
+  if (matchingRows.length) {
+    const targetRow = matchingRows[0];
+    sheet.getRange(targetRow, valCol + 1).setValue(value);
+    for (let d = matchingRows.length - 1; d >= 1; d -= 1) {
+      sheet.deleteRow(matchingRows[d]);
+    }
+  } else {
+    appendMapped(sheet, { Key: key, Value: value });
+  }
+  return oldVal;
+}
+
+function formatTextColumns_(sheet) {
+  try {
+    const textCols = ['Student_ID', 'Family_ID', 'Roll_No', 'Month_Year', 'Ledger_ID', 'Payment_ID', 'Marks_ID', 'Receipt_No'];
+    const headers = sheetHeaders_(sheet);
+    const maxRows = typeof sheet.getMaxRows === 'function' ? sheet.getMaxRows() : Math.max(sheet.getLastRow(), 2);
+    if (maxRows < 2) return;
+    headers.forEach(function (h, idx) {
+      if (textCols.indexOf(h) >= 0) {
+        const range = sheet.getRange(2, idx + 1, maxRows - 1, 1);
+        if (range && typeof range.setNumberFormat === 'function') {
+          range.setNumberFormat('@');
+        }
+      }
+    });
+  } catch (ignored) {}
 }
 
 function findByKey(sheet, keyColOrHeader, value) {

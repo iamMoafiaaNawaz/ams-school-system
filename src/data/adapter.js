@@ -2030,6 +2030,18 @@ export class LocalAdapter {
     return structuredClone(this.memory.settings)
   }
 
+  async backupNow() {
+    throw new Error('Connect to Google Sheets (VITE_DATA_MODE=sheets) to save a Google Drive backup.')
+  }
+
+  async exportXlsx() {
+    throw new Error('Connect to Google Sheets (VITE_DATA_MODE=sheets) to download an Excel (.xlsx) backup of your School Sheet.')
+  }
+
+  async enableDailyAutoBackup() {
+    throw new Error('Connect to Google Sheets (VITE_DATA_MODE=sheets) to enable daily automatic Google Drive backups.')
+  }
+
   async checkConnection() {
     return {
       connected: false,
@@ -2119,32 +2131,45 @@ export class SheetsAdapter extends LocalAdapter {
     }
   }
 
-  async request(action, data = {}, token = '') {
-    const result = await postAction(this.url, action, data, token)
+  async request(action, data = {}, token = '', options = {}) {
+    const result = await postAction(this.url, action, data, token, options)
     return result.data
   }
 
-  async executeWrite(action, data, { retryable = true, fallbackLocal = null } = {}) {
+  async executeWrite(action, data, { retryable = true, fallbackLocal = null, timeoutMs } = {}) {
     const token = this.getToken()
+    const payloadData = (
+      data
+      && typeof data === 'object'
+      && !Array.isArray(data)
+      && this.dataVersion > 0
+      && data.expectedDataVersion === undefined
+    )
+      ? { ...data, expectedDataVersion: this.dataVersion }
+      : data
+
     if (!this.isOnline()) {
       if (!retryable) {
         throw new Error('Connect to the internet before completing this action.')
       }
       const localResult = fallbackLocal ? await fallbackLocal() : null
-      this.enqueue(action, data, 'Offline: queued for sync')
+      this.enqueue(action, payloadData, 'Offline: queued for sync')
       return localResult
     }
 
     try {
-      const result = await this.request(action, data, token)
+      const result = await this.request(action, payloadData, token, timeoutMs ? { timeoutMs } : {})
       this.lastSyncedAt = new Date().toISOString()
       if (result && typeof result === 'object' && result.dataVersion !== undefined) {
         this.dataVersion = Number(result.dataVersion)
       }
       return result
     } catch (err) {
+      if (err?.code === 'CONFLICT') {
+        throw err
+      }
       if (retryable && ['NETWORK_ERROR', 'TIMEOUT', 'HTTP_ERROR'].includes(err?.code)) {
-        this.enqueue(action, data, err.message)
+        this.enqueue(action, payloadData, err.message)
       }
       throw err
     }
@@ -2564,7 +2589,36 @@ export class SheetsAdapter extends LocalAdapter {
 
   async backupNow() {
     if (!this.isOnline()) throw new Error('Connect to the internet to save a Google Drive backup.')
-    return this.request('backupNow', {}, this.getToken())
+    const res = await this.executeWrite('backupNow', {}, { retryable: false, timeoutMs: 60000 })
+    if (this.memory?.settings && res && typeof res === 'object') {
+      this.memory.settings = {
+        ...this.memory.settings,
+        ...(res.lastAutoBackupAt ? { lastAutoBackupAt: res.lastAutoBackupAt } : {}),
+        ...(res.folderUrl ? { backupFolderUrl: res.folderUrl } : {}),
+        ...(res.url ? { lastBackupUrl: res.url } : {}),
+      }
+      await this.persist()
+    }
+    return res
+  }
+
+  async exportXlsx() {
+    if (!this.isOnline()) throw new Error('Connect to the internet to download an Excel backup.')
+    return this.executeWrite('exportXlsx', {}, { retryable: false, timeoutMs: 60000 })
+  }
+
+  async enableDailyAutoBackup() {
+    if (!this.isOnline()) throw new Error('Connect to the internet to enable daily automatic Google Drive backups.')
+    const res = await this.executeWrite('enableDailyAutoBackup', {}, { retryable: false, timeoutMs: 30000 })
+    if (this.memory?.settings) {
+      this.memory.settings = {
+        ...this.memory.settings,
+        dailyAutoBackupEnabled: true,
+        ...(res?.folderUrl ? { backupFolderUrl: res.folderUrl } : {}),
+      }
+      await this.persist()
+    }
+    return res
   }
 
   async clearAllMarks(user = 'Owner', role = 'Owner') {

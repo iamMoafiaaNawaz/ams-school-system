@@ -40,6 +40,6 @@ This architecture keeps your **source code & hosting** on your personal GitHub/V
 
 1. Open your Vercel URL in Chrome/Edge (PC or mobile) and click **Install App** in the browser bar to install it like a native app.
 2. Sign in with your **Owner** account (`Name` + `Password` you created in `setupOwner`).
-3. Open **Excel Import** once to import your existing student list — all data is now saved permanently on the School Google Account.
-4. From **Results**, teachers can either enter marks directly in the app or export/import class Excel marks sheets.
-5. In **Settings → Backup & restore**, the Owner can trigger **Save Backup to School Google Drive** or **Excel Backup Now** anytime (in addition to automatic nightly Drive backups).
+3. Inside the Google Sheet menu, click **AMS School Office → Lock Sheet (App-Only Mode)** so data tabs are protected against accidental manual edits—all daily entry happens strictly inside the web app.
+4. From **Results**, teachers can enter marks directly in the app or export/import class marks workbooks.
+5. In **Settings → Backup**, both Admin and Owner can click **Back up now** (Google Drive) or **Download Excel (.xlsx) backup** anytime, in addition to automatic nightly Drive backups.

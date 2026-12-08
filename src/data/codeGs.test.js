@@ -62,6 +62,15 @@ function createAppsScriptHarness() {
       _rows: [],
       getName: () => name,
       setFrozenRows: () => {},
+      getMaxRows: () => Math.max(obj._rows.length, 1),
+      protect: () => ({
+        setDescription: () => {},
+        setWarningOnly: () => {},
+        getEditors: () => [],
+        removeEditors: () => {},
+        canDomainEdit: () => true,
+        setDomainEdit: () => {},
+      }),
       getLastRow: () => obj._rows.length,
       getLastColumn: () => obj._rows.reduce((max, r) => Math.max(max, r.length), 0),
       appendRow(rowArr) {
@@ -83,6 +92,8 @@ function createAppsScriptHarness() {
   }
 
   const spreadsheet = {
+    getId: () => 'mock-spreadsheet-id',
+    copy: () => ({ getId: () => 'mock-copy-id', getUrl: () => 'https://drive.google.com/copy' }),
     getSpreadsheetTimeZone: () => 'Asia/Karachi',
     getSheetByName: (name) => sheets.get(name) || null,
     insertSheet(name) {
@@ -118,6 +129,7 @@ function createAppsScriptHarness() {
     },
     Session: {
       getScriptTimeZone: () => 'Asia/Karachi',
+      getEffectiveUser: () => ({ getEmail: () => 'owner@school.com' }),
     },
     LockService: {
       getScriptLock: () => ({
@@ -150,6 +162,7 @@ function createAppsScriptHarness() {
       DigestAlgorithm: { SHA_256: 'SHA-256' },
       getUuid: () => crypto.randomUUID(),
       computeDigest: (_alg, input) => crypto.createHash('sha256').update(String(input)).digest(),
+      base64Encode: (buf) => Buffer.from(buf).toString('base64'),
       base64EncodeWebSafe: (buf) =>
         Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
       formatDate: (date, tz, pattern) => {
@@ -169,6 +182,14 @@ function createAppsScriptHarness() {
     },
     ScriptApp: {
       getProjectTriggers: () => [],
+      getOAuthToken: () => 'mock-oauth-token',
+    },
+    UrlFetchApp: {
+      fetch: () => ({
+        getResponseCode: () => 200,
+        getContent: () => Buffer.from('mock-xlsx-workbook-bytes'),
+        getContentText: () => '',
+      }),
     },
   }
 
@@ -198,22 +219,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.1.0 simulation', () => {
+describe('backend/Code.gs v2.2.0 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.1.0', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.2.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -411,6 +432,45 @@ describe('backend/Code.gs v2.1.0 simulation', () => {
       remaining: -3500,
       paymentStatus: 'Paid',
     })
+  })
+
+  it('supports lockSheetAppOnly, checkSheet, repairBillsFromPayments, exportXlsx, and expectedDataVersion conflicts', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Owner User', 'secret123', 'Admin User', 'secret456')
+    const { data: { token } } = gas.callPost('login', { name: 'Owner User', password: 'secret123', role: 'Owner' })
+    const ownerIdentity = { name: 'Owner User', role: 'Owner' }
+
+    // Insert sample students, bills, and payments
+    gas.callPost('saveStudent', {
+      mode: 'create',
+      student: { id: '26401', regNo: '26401', name: 'Check Pupil', fatherName: 'Parent C', className: 'One', sex: 'Male' },
+    }, token)
+
+    // Export Excel test
+    const exportRes = gas.api.exportXlsx(ownerIdentity)
+    expect(exportRes.filename).toMatch(/^AMS-School-Backup-.*\.xlsx$/)
+    expect(exportRes.base64).toBeTruthy()
+
+    // Lock Sheet App-Only mode test
+    const lockRes = gas.api.lockSheetAppOnly()
+    expect(lockRes.sheetLocked).toBe(true)
+    expect(lockRes.lockedTabs).toBeGreaterThan(0)
+
+    // Check Sheet test
+    const checkRes = gas.api.checkSheet()
+    expect(checkRes).toHaveProperty('issueCount')
+
+    // Repair bills from payments test
+    const repairRes = gas.api.repairBillsFromPayments('December 2026')
+    expect(repairRes.month).toBe('December 2026')
+
+    // Conflict test: saving with stale expectedDataVersion returns CONFLICT code
+    const v1 = gas.callGet({ action: 'getVersion', token, callback: 'cbVer' }).data.dataVersion
+    gas.callPost('saveSettings', { settings: { schoolName: 'Tab A Save' } }, token)
+    const conflictRes = gas.callPost('saveSettings', { settings: { schoolName: 'Tab B Stale Save' }, expectedDataVersion: v1 }, token)
+    expect(conflictRes.ok).toBe(false)
+    expect(conflictRes.code).toBe('CONFLICT')
+    expect(conflictRes.error).toMatch(/updated in another tab/i)
   })
 })
 

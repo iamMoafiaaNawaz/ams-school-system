@@ -169,6 +169,7 @@ function AppContent() {
   const [syncStatus, setSyncStatus] = useState('idle')
   const [lastSyncedAt, setLastSyncedAt] = useState(() => (typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : null))
   const [syncError, setSyncError] = useState('')
+  const [hasRemoteUpdates, setHasRemoteUpdates] = useState(false)
   const [sessionBanner, setSessionBanner] = useState('')
   const [retryingQueue, setRetryingQueue] = useState(false)
 
@@ -348,6 +349,7 @@ function AppContent() {
     try {
       const next = await dataAdapter.getState()
       setState(next)
+      setHasRemoteUpdates(false)
       if (isSheets) {
         setSyncStatus('synced')
         setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
@@ -366,14 +368,17 @@ function AppContent() {
   useEffect(() => {
     if (import.meta.env.VITE_DATA_MODE !== 'sheets') return undefined
     if (!role || offline || typeof dataAdapter.getVersion !== 'function') return undefined
-    const timer = window.setInterval(async () => {
+
+    const checkVersion = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       try {
         const res = await dataAdapter.getVersion()
         const remoteVersion = Number(res?.dataVersion ?? 0)
         const localVersion = Number(typeof dataAdapter.getDataVersion === 'function' ? dataAdapter.getDataVersion() : 0)
-        if (Number.isFinite(remoteVersion) && remoteVersion !== localVersion) {
-          await refresh()
+        if (Number.isFinite(remoteVersion) && remoteVersion > 0 && remoteVersion !== localVersion) {
+          setHasRemoteUpdates(true)
         } else {
+          setHasRemoteUpdates(false)
           setSyncStatus((prev) => (prev === 'error' ? 'synced' : prev))
           setSyncError('')
         }
@@ -381,9 +386,20 @@ function AppContent() {
         setSyncStatus('error')
         setSyncError(err?.message || 'Could not check Google Sheet version.')
       }
-    }, 60000)
-    return () => window.clearInterval(timer)
-  }, [role, offline, refresh])
+    }
+
+    const timer = window.setInterval(checkVersion, 30000)
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checkVersion()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [role, offline])
   const allStudents = useMemo(() => state?.students || [], [state?.students])
   const activeStudents = useMemo(() => allStudents.filter((student) => (student.status || 'Active') === 'Active'), [allStudents])
   const classes = useMemo(() => {
@@ -728,19 +744,6 @@ function AppContent() {
     })
   }
 
-  const downloadBackup = () => {
-    const json = JSON.stringify(state, null, 2)
-    const blob = new Blob([json], { type: 'application/json' })
-    const fileName = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.json`
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = fileName
-    link.click()
-    URL.revokeObjectURL(url)
-    flash('Your JSON backup has been downloaded.')
-  }
-
   const handleSignOut = () => {
     setActiveSession(null)
     try {
@@ -890,9 +893,9 @@ function AppContent() {
           <div className="top-search"><Search size={19} /><input aria-label="Search name, Reg. No. or family" placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
           <div className="top-actions">
             {import.meta.env.VITE_DATA_MODE === 'sheets' && (
-              <div className="hidden sm:flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border whitespace-nowrap ${
                     syncStatus === 'error'
                       ? 'bg-rose-50 border-rose-200 text-rose-800'
                       : syncStatus === 'syncing'
@@ -910,8 +913,8 @@ function AppContent() {
                 </span>
                 <button
                   type="button"
-                  className="backup-button whitespace-nowrap shrink-0"
-                  onClick={() => refresh().catch(() => {})}
+                  className={`backup-button whitespace-nowrap shrink-0 ${hasRemoteUpdates ? 'ring-2 ring-blue-500 border-blue-400 text-blue-800 bg-blue-50' : ''}`}
+                  onClick={() => confirmNavigation(() => refresh().catch(() => {}))}
                   disabled={syncStatus === 'syncing'}
                   title="Refresh data from Google Sheet"
                 >
@@ -920,7 +923,6 @@ function AppContent() {
                 </button>
               </div>
             )}
-            <button className="backup-button whitespace-nowrap shrink-0" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>JSON Backup</span></button>
             <span className="top-divider" />
             <div className="user-menu-wrap">
               <button className="user-menu-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-label="User menu" aria-expanded={userMenuOpen}>
@@ -1026,6 +1028,23 @@ function AppContent() {
             </button>
           </div>
         )}
+        {!offline && hasRemoteUpdates && (
+          <div
+            role="status"
+            className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 text-blue-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
+          >
+            <RefreshCw size={15} className="text-blue-700 shrink-0" />
+            <span>New changes saved from another session. Click Refresh.</span>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => confirmNavigation(() => refresh().catch(() => {}))}
+              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap"
+            >
+              {syncStatus === 'syncing' ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+        )}
         {!offline && syncStatus === 'error' && syncError && (
           <div
             role="alert"
@@ -1086,8 +1105,8 @@ function AppContent() {
               type="button"
               onClick={async () => {
                 try {
-                  await saveAll()
-                  flash('All changes saved successfully.')
+                  const ok = await saveAll()
+                  if (ok !== false) flash('All changes saved successfully.')
                 } catch (err) {
                   flash(`Could not save: ${err.message}`, 'error')
                 }
@@ -3730,13 +3749,18 @@ function FamilyPaymentModal({
     return { result, leftover: Math.max(0, numAmount - remainingFamilyDues), remainingAfter }
   }, [numAmount, remainingFamilyDues, studentBillsSnapshot])
 
+  const [applyError, setApplyError] = useState('')
+
   const handleApply = async () => {
     if (applying || !numAmount || isOverpaying || isFullyPaid) return
+    setApplyError('')
     try {
       setApplying(true)
       const idempotencyKey = `fam-${familyId}-${month || ''}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       await onApply(numAmount, toIsoDate(date), idempotencyKey)
       onClose()
+    } catch (err) {
+      setApplyError(err?.message || 'Could not save family payment.')
     } finally {
       setApplying(false)
     }
@@ -3819,6 +3843,15 @@ function FamilyPaymentModal({
             >
               <AlertTriangle size={15} className="text-rose-600 shrink-0" />
               <span>{amountErrorMessage}</span>
+            </div>
+          )}
+          {applyError && (
+            <div
+              role="alert"
+              className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-lg flex items-center gap-2"
+            >
+              <AlertTriangle size={15} className="text-rose-600 shrink-0" />
+              <span>{applyError}</span>
             </div>
           )}
 
@@ -4419,12 +4452,12 @@ export function FeeRegister({
     }))
   }
 
-  const savePayments = async () => {
-    if (hasErrors || saving) return
+  const savePayments = async (throwOnError = false) => {
+    if (hasErrors || saving) return false
+    const savedIds = new Set()
+    let count = 0
     try {
       setSaving(true)
-      let count = 0
-      const savedIds = new Set()
       const todayIso = new Date().toISOString().slice(0, 10)
       for (const student of allStudents) {
         const draft = drafts[student.id]
@@ -4449,8 +4482,19 @@ export function FeeRegister({
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 3000)
       if (flash) flash(`${count} payment record${count === 1 ? '' : 's'} saved successfully.`)
+      return true
     } catch (error) {
+      if (savedIds.size > 0) {
+        setDrafts((curr) => {
+          const remaining = { ...curr }
+          savedIds.forEach((id) => { delete remaining[id] })
+          return remaining
+        })
+        await refresh().catch(() => {})
+      }
       if (flash) flash(`Could not save payments: ${error.message}`, 'error')
+      if (throwOnError) throw error
+      return false
     } finally {
       setSaving(false)
     }
@@ -4475,8 +4519,7 @@ export function FeeRegister({
         isDirty: () => dirtyCount > 0,
         count: () => dirtyCount,
         save: async () => {
-          await savePaymentsRef.current()
-          return true
+          return await savePaymentsRef.current(true)
         },
         discard: () => {
           setDrafts({})
@@ -5801,6 +5844,7 @@ export function FeeRegister({
               if (flash) flash(`Family payment of Rs. ${formatMoney(amount)} successfully distributed and saved.`)
             } catch (err) {
               if (flash) flash(`Could not apply family payment: ${err.message}`, 'error')
+              throw err
             }
           }}
         />
@@ -8573,26 +8617,26 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const fromState = () => ({ ...structuredClone(DEFAULT_SETTINGS), ...state.settings })
   const [saved, setSaved] = useState(fromState)
   const [draft, setDraft] = useState(fromState)
+  const prevSavedRef = useRef(saved)
   useEffect(() => {
     const nextSaved = { ...structuredClone(DEFAULT_SETTINGS), ...state.settings }
-    setSaved((prevSaved) => {
-      setDraft((prevDraft) => {
-        const synced = { ...nextSaved }
-        for (const key of Object.keys(prevDraft)) {
-          if (JSON.stringify(prevDraft[key]) !== JSON.stringify(prevSaved[key])) {
-            synced[key] = prevDraft[key]
-          }
+    const prevSaved = prevSavedRef.current
+    prevSavedRef.current = nextSaved
+    setSaved(nextSaved)
+    setDraft((prevDraft) => {
+      const synced = { ...nextSaved }
+      for (const key of Object.keys(prevDraft)) {
+        if (JSON.stringify(prevDraft[key]) !== JSON.stringify(prevSaved[key])) {
+          synced[key] = prevDraft[key]
         }
-        return synced
-      })
-      return nextSaved
+      }
+      return synced
     })
   }, [state.settings])
   const [section, setSection] = useState(initialSection || (role === 'Owner' ? 'School info' : 'Fees'))
   const [effectiveFromMonth, setEffectiveFromMonth] = useState(new Date().toISOString().slice(0, 7))
   const [sameTuition, setSameTuition] = useState('')
   const [sameFeeType, setSameFeeType] = useState('feeRates')
-  const [restoreFile, setRestoreFile] = useState(null)
   const [passwordDraft, setPasswordDraft] = useState({})
   const [passwordBusy, setPasswordBusy] = useState({})
   const [passwordFeedback, setPasswordFeedback] = useState({})
@@ -8600,6 +8644,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const [saving, setSaving] = useState(false)
   const [settingsSavedFlag, setSettingsSavedFlag] = useState(false)
   const [backupFeedback, setBackupFeedback] = useState(null)
+  const [driveBackupBusy, setDriveBackupBusy] = useState(false)
+  const [xlsxBackupBusy, setXlsxBackupBusy] = useState(false)
+  const [enableAutoBackupBusy, setEnableAutoBackupBusy] = useState(false)
   const [connectionCheck, setConnectionCheck] = useState({ testing: false, result: null })
   const [confirmDialog, setConfirmDialog] = useState(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
@@ -8619,7 +8666,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     { id: 'Numbering', label: 'Numbering rules', icon: Hash, admin: false },
     { id: 'Printing', label: 'Printing options', icon: Printer, admin: true },
     { id: 'Users and security', label: 'Users & security', icon: Shield, admin: true },
-    { id: 'Backup', label: 'Backup & restore', icon: FileSpreadsheet, admin: false },
+    { id: 'Backup', label: 'Backup', icon: FileSpreadsheet, admin: true },
     { id: 'Connection', label: 'Connection', icon: Database, admin: false },
   ]
 
@@ -8858,7 +8905,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     update('classOrder', next)
   }
 
-  const executeSave = async (skipFeesPrompt = false) => {
+  const executeSave = async (skipFeesPrompt = false, throwOnError = false) => {
     try {
       setSaving(true)
       const subjectsByClass = draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass
@@ -8915,30 +8962,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         }
       }
 
-      if (section === 'Backup') {
-        if (restoreFile) {
-          const restored = JSON.parse(await restoreFile.text())
-          if (!restored || !Array.isArray(restored.students) || !restored.settings) throw new Error('This is not a complete AMS JSON backup.')
-          await dataAdapter.restoreBackup(restored, username || role, role)
-          await refresh()
-          setRestoreFile(null)
-          setBackupFeedback({ type: 'success', text: `Restored ${restored.students.length} students cleanly to database.` })
-          flash('Backup restored successfully.')
-        } else {
-          const json = JSON.stringify(state, null, 2)
-          const backup = new Blob([json], { type: 'application/json' })
-          const url = URL.createObjectURL(backup)
-          const link = document.createElement('a')
-          link.href = url
-          link.download = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.json`
-          link.click()
-          URL.revokeObjectURL(url)
-          flash('Your JSON backup has been downloaded.')
-        }
-        setSaving(false)
-        return
-      }
-
       if (section === 'Fees' && !skipFeesPrompt) {
         const feeChanged = ['feeRates', 'paperFundRates', 'examFeeRates'].some(
           (k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k])
@@ -8950,9 +8973,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
             message: `Rate changes will apply to bills generated from ${effectiveFromMonth} onward. Existing bills will not be changed.`,
             confirmLabel: 'Save Fee Rates',
             variant: 'primary',
-            onConfirm: () => executeSave(true),
+            onConfirm: () => executeSave(true, false),
           })
-          return
+          return false
         }
       }
 
@@ -8967,35 +8990,28 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       if (section === 'Users and security') {
         setRememberMeEnabled(Boolean(draft.rememberMe))
       }
-      await dataAdapter.updateSettings(payload, role)
-      await refresh()
-      const next = { ...saved, ...payload, ...(section === 'Fees' ? { feeRateHistory: (await dataAdapter.getState()).settings.feeRateHistory } : {}) }
-      setSaved(next)
-      setDraft(next)
+      const updatedSettings = await dataAdapter.updateSettings(payload, role)
+      const refreshedState = await refresh()
+      const freshSettings = refreshedState?.settings
+        ? { ...structuredClone(DEFAULT_SETTINGS), ...refreshedState.settings }
+        : { ...saved, ...(updatedSettings || payload) }
+      prevSavedRef.current = freshSettings
+      setSaved(freshSettings)
+      setDraft(freshSettings)
       setSettingsSavedFlag(true)
       setTimeout(() => setSettingsSavedFlag(false), 3000)
       flash('Settings saved successfully.')
+      return true
     } catch (error) {
-      setBackupFeedback(section === 'Backup' ? { type: 'error', text: error.message } : null)
       flash(`Could not save settings: ${error.message}`, 'error')
+      if (throwOnError) throw error
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const save = () => {
-    if (section === 'Backup' && restoreFile) {
-      setConfirmDialog({
-        title: `Restore Backup (${restoreFile.name})?`,
-        message: 'Restoring replaces current students, bills, marks, payments, settings and history with the selected archive.',
-        confirmLabel: 'Restore Archive',
-        variant: 'danger',
-        onConfirm: () => executeSave(true),
-      })
-      return
-    }
-    return executeSave(false)
-  }
+  const save = (throwOnError = false) => executeSave(false, throwOnError)
 
   const toggleMonth = (key, month) => update(key, (draft[key] || []).includes(month)
     ? draft[key].filter((item) => item !== month)
@@ -9008,12 +9024,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       confirmLabel: 'Reset to Defaults',
       variant: 'danger',
       onConfirm: () => {
-        if (section === 'Backup') {
-          setRestoreFile(null)
-          setBackupFeedback(null)
-          flash('Selected restore file cleared.')
-          return
-        }
         const defaults = structuredClone(DEFAULT_SETTINGS)
         setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, defaults[key]])) }))
         if (section === 'Fees') setEffectiveFromMonth(new Date().toISOString().slice(0, 7))
@@ -9024,6 +9034,8 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
 
   const saveRef = useRef(save)
   saveRef.current = save
+  const executeSaveRef = useRef(executeSave)
+  executeSaveRef.current = executeSave
   const savedRef = useRef(saved)
   savedRef.current = saved
 
@@ -9035,8 +9047,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         isDirty: () => sectionChanged(section),
         count: () => 1,
         save: async () => {
-          await saveRef.current()
-          return true
+          return await executeSaveRef.current(true, true)
         },
         discard: () => {
           setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, savedRef.current[key]])) }))
@@ -9186,7 +9197,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     {section === 'Numbering' && 'Registration and roll numbering formats.'}
                     {section === 'Printing' && 'Layout configurations for print stations and official slips.'}
                     {section === 'Users and security' && 'Security timeouts and role-based passwords.'}
-                    {section === 'Backup' && 'Export and restore complete JSON school archives.'}
+                    {section === 'Backup' && 'Save a Google Drive backup copy or download the whole school sheet as Excel (.xlsx).'}
                     {section === 'Connection' && 'Verify Apps Script deployment URL, JSONP GET read path, POST write path, and live latency.'}
                   </CardDescription>
                 </div>
@@ -10209,16 +10220,17 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     <div className="text-xs space-y-1">
                       <strong className="text-sm block">
                         {import.meta.env.VITE_DATA_MODE === 'sheets'
-                          ? 'Active Database: Single School Google Sheet (Live Sync)'
+                          ? 'One-Way Sync: App → Google Sheet'
                           : 'Active Database: Browser Local Storage'}
                       </strong>
                       <p className="opacity-85">
                         {import.meta.env.VITE_DATA_MODE === 'sheets'
-                          ? 'Every student edit, even a Rs. 10 partial fee payment, receipt entry, exam mark, and full Activity History audit log writes directly to your single connected School Google Sheet.'
-                          : 'Changes are currently stored on this device. Set VITE_DATA_MODE=sheets and VITE_APPS_SCRIPT_URL to save live across all devices in your School Google Sheet.'}
+                          ? 'Every save, payment, student update, mark, and history log is saved straight to your School Google Sheet. The Sheet is kept read-only so manual edits cannot break fee calculations.'
+                          : 'Changes are currently stored on this device. Connect VITE_DATA_MODE=sheets and VITE_APPS_SCRIPT_URL to save live across all devices in your School Google Sheet.'}
                       </p>
                     </div>
                   </div>
+
                   {backupFeedback && (
                     <div
                       className={`p-3 rounded-xl border text-xs font-semibold ${backupFeedback.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}
@@ -10227,74 +10239,161 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                       {backupFeedback.text}
                     </div>
                   )}
-                  {import.meta.env.VITE_DATA_MODE === 'sheets' && isOwner && (
-                    <div className="p-5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
-                      <h4 className="text-sm font-extrabold text-emerald-950">School Google Drive Backup</h4>
-                      <p className="text-xs text-emerald-800">
-                        Save a complete timestamped snapshot copy directly into the <strong>AMS School Backups</strong> folder in your School Google Account Drive.
-                      </p>
+
+                  <div className="p-5 bg-emerald-50/60 border border-emerald-200 rounded-2xl space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <h4 className="text-sm font-extrabold text-emerald-950">Google Drive Backup</h4>
+                        <p className="text-xs text-emerald-800">
+                          Saves a complete copy of the School Google Sheet inside your <strong>AMS School Backups</strong> folder in Google Drive.
+                        </p>
+                      </div>
+                      {import.meta.env.VITE_DATA_MODE === 'sheets' && (
+                        state.settings?.dailyAutoBackupEnabled ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-300">
+                            <CheckCircle2 size={14} /> Daily Auto-Backup Active (11 PM)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                            <AlertTriangle size={14} /> Auto-Backup Not Enabled
+                          </span>
+                        )
+                      )}
+                    </div>
+
+                    <div className="p-3 bg-white/90 rounded-xl border border-emerald-200/80 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-500">Last automatic backup: </span>
+                        <strong className="text-slate-900 tabular-nums">
+                          {state.settings?.lastAutoBackupAt
+                            ? new Date(state.settings.lastAutoBackupAt).toLocaleString()
+                            : 'Not yet run'}
+                        </strong>
+                      </div>
+                      {state.settings?.backupFolderUrl && (
+                        <a
+                          href={state.settings.backupFolderUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-bold text-blue-700 hover:text-blue-800 underline"
+                        >
+                          Open Google Drive backup folder
+                        </a>
+                      )}
+                    </div>
+
+                    {import.meta.env.VITE_DATA_MODE === 'sheets' && !state.settings?.dailyAutoBackupEnabled && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                        <span>Automatic nightly backups at 11 PM are currently turned off.</span>
+                        {isOwner && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={enableAutoBackupBusy}
+                            onClick={async () => {
+                              setBackupFeedback(null)
+                              setEnableAutoBackupBusy(true)
+                              try {
+                                await dataAdapter.enableDailyAutoBackup()
+                                await refresh()
+                                const msg = 'Daily 11 PM Google Drive Auto-Backup is now enabled.'
+                                setBackupFeedback({ type: 'success', text: msg })
+                                flash(msg)
+                              } catch (err) {
+                                setBackupFeedback({ type: 'error', text: err.message || 'Could not enable automatic backup.' })
+                              } finally {
+                                setEnableAutoBackupBusy(false)
+                              }
+                            }}
+                          >
+                            Enable Daily Auto-Backup
+                          </Button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
                       <Button
                         variant="primary"
                         icon={Database}
+                        loading={driveBackupBusy}
                         onClick={async () => {
                           setBackupFeedback(null)
+                          setDriveBackupBusy(true)
                           try {
                             const res = await dataAdapter.backupNow()
                             await refresh()
-                            const msg = `Backup saved in School Google Drive (${res?.folderName || 'AMS School Backups'}).`
+                            const msg = `Google Drive backup saved in ${res?.folderName || 'AMS School Backups'}.`
                             setBackupFeedback({ type: 'success', text: msg })
                             flash(msg)
                           } catch (err) {
                             setBackupFeedback({ type: 'error', text: err.message || 'Google Drive backup failed.' })
+                          } finally {
+                            setDriveBackupBusy(false)
                           }
                         }}
                       >
-                        Save Backup to School Google Drive
+                        Back up now
                       </Button>
                     </div>
-                  )}
+                  </div>
 
                   <div className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
-                    <h4 className="text-sm font-extrabold text-slate-900">Download Complete JSON Archive</h4>
-                    <p className="text-xs text-slate-500">
-                      Creates a JSON archive containing all student records, fee registers, historical bills, marks entries, system settings, and audit logs.
+                    <h4 className="text-sm font-extrabold text-slate-900">Download Excel (.xlsx) Backup</h4>
+                    <p className="text-xs text-slate-600">
+                      Downloads a full Microsoft Excel (<code>.xlsx</code>) copy of your School Google Sheet containing Students, Families, Monthly Billing, Payments, Marks, Settings, and Activity History.
                     </p>
                     <Button
                       variant="primary"
-                      icon={Download}
-                      onClick={save}
+                      icon={FileSpreadsheet}
+                      loading={xlsxBackupBusy}
+                      onClick={async () => {
+                        setBackupFeedback(null)
+                        setXlsxBackupBusy(true)
+                        try {
+                          const res = await dataAdapter.exportXlsx()
+                          const binary = atob(res.base64)
+                          const bytes = new Uint8Array(binary.length)
+                          for (let i = 0; i < binary.length; i += 1) {
+                            bytes[i] = binary.charCodeAt(i)
+                          }
+                          const blob = new Blob([bytes], {
+                            type: res.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                          })
+                          const url = URL.createObjectURL(blob)
+                          const link = document.createElement('a')
+                          link.href = url
+                          link.download = res.filename || `AMS-School-Backup-${new Date().toISOString().slice(0, 10)}.xlsx`
+                          link.click()
+                          URL.revokeObjectURL(url)
+                          const msg = `Excel backup downloaded (${link.download}).`
+                          setBackupFeedback({ type: 'success', text: msg })
+                          flash(msg)
+                        } catch (err) {
+                          setBackupFeedback({ type: 'error', text: err.message || 'Could not download Excel backup.' })
+                        } finally {
+                          setXlsxBackupBusy(false)
+                        }
+                      }}
                     >
-                      JSON Backup Now
+                      Download Excel (.xlsx) backup
                     </Button>
                   </div>
 
                   {isOwner && (
-                    <div className="p-5 bg-rose-50/50 border border-rose-200 rounded-2xl space-y-3">
-                      <h4 className="text-sm font-extrabold text-rose-900">Restore System Backup (Owner Only)</h4>
-                      <p className="text-xs text-rose-700">
-                        Restoring replaces all current students, bills, marks, payments, and settings with the selected JSON archive.
-                      </p>
-                      <label htmlFor="restore-file-input" className="sr-only">Restore backup file</label>
-                      <input
-                        id="restore-file-input"
-                        aria-label="Restore system backup file"
-                        type="file"
-                        accept=".json,application/json"
-                        className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-rose-100 file:text-rose-800 hover:file:bg-rose-200"
-                        onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
-                      />
-                      {restoreFile && (
-                        <div className="pt-2">
-                          <Button
-                            variant="danger"
-                            icon={RefreshCw}
-                            loading={saving}
-                            onClick={save}
-                          >
-                            Restore Archive ({restoreFile.name})
-                          </Button>
-                        </div>
-                      )}
+                    <div className="p-5 bg-blue-50/50 border border-blue-200 rounded-2xl space-y-2.5">
+                      <h4 className="text-sm font-extrabold text-blue-950">How to restore (Owner Only)</h4>
+                      <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside">
+                        <li>
+                          <strong>Quick undo in Google Sheets:</strong> Open your School Google Sheet, click <strong>File → Version history → See version history</strong>, select an earlier timestamp, and click <strong>Restore this version</strong>.
+                        </li>
+                        <li>
+                          <strong>Previous day snapshot:</strong> Open the <strong>AMS School Backups</strong> folder in Google Drive, open the dated <code>AMS-Backup-...</code> file, and copy tabs cleanly as Owner if needed.
+                        </li>
+                        <li>
+                          <strong>Verify after restore:</strong> In Google Sheets, open <strong>AMS School Office → Check Sheet</strong> and click <strong>Refresh</strong> in the web app header.
+                        </li>
+                      </ol>
                     </div>
                   )}
                 </div>

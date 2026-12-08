@@ -399,6 +399,8 @@ export function clearPendingWrites() {
   savePendingWrites([])
 }
 
+export const EXPORT_TIMEOUT_MS = 60000
+
 export async function retryFailedWrites(rawUrl, token) {
   const queue = getPendingWrites()
   if (!queue.length) return { flushed: 0, remaining: 0 }

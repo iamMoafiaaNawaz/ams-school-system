@@ -1,50 +1,63 @@
-# AMS Model School management system
+# AMS Model School Management System
 
-A React/Vite school office app for admissions, fee billing, fee registers and results. The interface is English and left-to-right, uses the supplied AMS logo and student avatars, and keeps its student grids compact and familiar.
+A React/Vite school office app for admissions, monthly fee billing, fee registers, results, receipts, and backups. All daily school operations happen in the app UI, and records are saved to your **School Google Sheet** as the central backend database.
 
-## Run it on this computer
+---
 
-1. Install [Node.js](https://nodejs.org/) (the current LTS release).
-2. Open this project folder in a terminal.
-3. Run `npm install`.
-4. Run `npm run dev` and open the local URL shown in the terminal.
-5. Sign in using **Admin** or **Owner** and any non-empty password. Local mode is a classroom/demo convenience, **not password-protected**.
+## How One-Way Sync Works (App → Google Sheet Only)
 
-The first local launch loads the included sample workbook into this browser. Records and edits are kept in this browser's `localStorage`; download the Excel backup regularly, and do not clear browser storage until you have an exported backup. Use the **Excel Import** screen to preview and import an `.xlsx` or `.xls` workbook. Existing workbook sheets are read without changing the source file.
+- **Single source of truth:** On login and page load, the app reads all records directly from the Google Sheet. Every save, payment, admission, or setting change inside the app writes immediately to the Google Sheet.
+- **Keep the Google Sheet locked:** The Google Sheet is backend storage and backup only—do not type or edit cells directly in the Google Sheet. Inside the Google Sheet menu, the Owner should click **AMS School Office → Lock Sheet (App-Only Mode)** to protect all data tabs (`Students`, `Families`, `Monthly_Billing`, `Payments`, `Settings`, `Subjects_Config`, `Marks`, `Users`, `Activity_History`, `Fee_Structure`) from accidental edits.
+- **Stay in sync across tabs:** Use the **Refresh** button in the top bar anytime to reload fresh records from the Google Sheet. While your browser tab is open, the app checks every 30 seconds for updates saved in another tab or browser and shows **"New changes saved from another session. Click Refresh."** without overwriting your unsaved typing.
+- **Multi-tab conflict safety:** If two people open the same student, bill, or settings screen at the same time and one person saves first, the second save is safely stopped with *"This record was just updated in another tab. Refresh and try again."*
 
-## Data storage
+---
 
-The selected data adapter is `src/data/adapter.js`. The default `VITE_DATA_MODE=local` runs without Google setup. To use the Google Apps Script backend instead:
+## Daily Tools for Admin & Owner
 
-1. Follow the non-technical guide in [backend/README.md](./backend/README.md).
-2. Copy [.env.example](./.env.example) to `.env.local`.
-3. Set `VITE_DATA_MODE=sheets` and `VITE_APPS_SCRIPT_URL` to the deployed web app URL ending in `/exec`.
-4. Restart `npm run dev`. For Vercel, set both values in **Project → Settings → Environment Variables** and redeploy.
+- **Admissions & Students:** Add, edit, readmit, or mark students `Left School` with automatic family ID linking.
+- **Fee Register & Monthly Billing:** Generate class/month bills, record partial or full payments (even Rs. 10), apply 3rd-sibling discount, paper fund, exam fee, and No Fee waivers, and print fee vouchers/receipts and defaulter reports.
+- **Results:** Enter written/oral marks, calculate class positions and grades, export/import marks sheets, and print result cards.
+- **Backups (`Settings → Backup`, available to Admin & Owner):**
+  - **Back up now:** Saves a full snapshot spreadsheet inside the **`AMS School Backups`** folder in Google Drive (and shows the last backup time and Drive folder link).
+  - **Enable Daily Auto-Backup (Owner only):** Schedules an automatic snapshot to Google Drive every night at 11 PM (keeping the last 60 snapshots).
+  - **Download Excel (.xlsx) backup:** Downloads the entire school workbook as a formatted `.xlsx` file to your computer.
+- **Owner-Only Sheet Maintenance (inside the Google Sheet menu `AMS School Office`):**
+  - **Lock Sheet (App-Only Mode):** Protects all data tabs and formats registration/ID columns as plain text.
+  - **Check Sheet:** Scans for duplicate Student IDs, missing Family links, unknown classes, or bill/payment math mismatches and writes any findings to the **`Sheet_Check`** tab.
+  - **Repair bills from payments:** Creates an automatic Google Drive backup first, then recalculates a selected month's `Received`, `Remaining`, and `Payment_Status` in `Monthly_Billing` directly from the `Payments` ledger and updates next-month arrears.
 
-Google Sheets mode requires an Owner account and at least one Admin account created with the backend setup instructions. Password login is enforced in that mode; do not put a spreadsheet key, password or other secret in the Vite environment variables.
+---
 
-Local storage works without internet. In Google Sheets mode, the app caches records on the device, queues offline edits, and attempts to sync them when the internet returns. Use one device at a time for offline data entry; simultaneous offline edits on separate devices require conflict review in Owner history.
+## How to Restore a Backup (Owner Only)
 
-## What is included
+1. Open the school Google Sheet and use **File → Version history → See version history** to restore an earlier version directly, **OR** open the **`AMS School Backups`** folder in Google Drive to open a saved daily snapshot.
+2. After restoring in Google Sheets, open the web app and click **Refresh** so every browser loads the restored data.
 
-- Dashboard, student register, family-ID reuse for admissions, student profile, and avatar placeholders.
-- Family-wise monthly fee register, payments, arrears carry-forward, class fees, third-sibling discount, configurable paper fund, and No Fee waivers.
-- Excel workbook import preview and validation, whole-school `.xlsx` backup/export, and an offline-capable PWA shell.
-- Marks entry, class rankings with ties, grade bands, result-card preview, voucher and defaulter-report print previews.
-- Owner-only Settings and Activity History in Google Sheets mode.
-- Fee/result calculation tests: `npm test`. Production build: `npm run build`.
+---
 
-## Vercel deployment
+## Setup & Deployment (Vercel + Google Apps Script)
 
-1. Push this project to a GitHub repository.
-2. Import the repository in Vercel.
-3. Leave the build command as `npm run build` and the output directory as `dist`.
-4. For local-only mode, no environment variable is needed. To use Sheets, add `VITE_DATA_MODE=sheets` and your deployed `VITE_APPS_SCRIPT_URL` in the Vercel project settings.
-5. Deploy over HTTPS. The manifest and service worker provide installable app-shell caching.
+### 1. Google Apps Script Backend
+Follow [backend/README.md](./backend/README.md) to paste `backend/Code.gs`, initialize tabs (`setupSchoolSheets`, `seedFeeStructure`), create Owner/Admin accounts (`setupOwner`, `createAdmin`), enable nightly backups (`enableDailyAutoBackup`), and lock the sheet (`Lock Sheet (App-Only Mode)`).
 
-## Known limitations
+### 2. Local Development
+1. Install [Node.js](https://nodejs.org/) (LTS release).
+2. Run `npm install`.
+3. Copy `.env.example` to `.env.local` and set:
+   - `VITE_DATA_MODE=sheets`
+   - `VITE_APPS_SCRIPT_URL=https://script.google.com/macros/s/<YOUR_ID>/exec`
+   *(Or omit `.env.local` to run in offline classroom/demo mode using browser `localStorage`.)*
+4. Run `npm run dev`.
 
-- The browser-local demo sign-in accepts any non-empty password. Use the password-protected Google Sheets deployment for a real school installation.
-- The Apps Script service relies on the published Google web-app URL and has not been tested against your live Sheet/account. A deployment URL and real Google accounts must be supplied by the school owner.
-- Family payment allocation/one-payment receipts, photo uploads, undo-promotion, leaving certificates, full result gazette layouts, and scheduled Drive backups are not implemented.
-- The local adapter uses browser localStorage rather than IndexedDB. Keep backup exports in a safe place.
+### 3. Deploy on Vercel
+1. Push this repository to GitHub (`main` / `design-overhaul`).
+2. Import the repository into Vercel with build command `npm run build` and output directory `dist`.
+3. In **Project → Settings → Environment Variables**, add:
+   - `VITE_DATA_MODE` = `sheets`
+   - `VITE_APPS_SCRIPT_URL` = *(your deployed Apps Script `/exec` URL; never use a `google.com/url?...` redirect or `/dev` link)*
+4. Redeploy. Do not place any passwords, Google tokens, or student data in Vite environment variables or the Git repository.
+
+### 4. Tests & Build
+- Run automated tests: `npm test`
+- Build production bundle: `npm run build`
