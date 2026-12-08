@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import * as XLSX from 'xlsx'
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
   Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, CircleDot,
@@ -8,19 +7,8 @@ import {
   Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
-import {
-  assignMissingFamilyIds,
-  dataAdapter,
-  detectFamilyConflicts,
-  IMPORT_SCOPE,
-  inspectWorkbook,
-  parseFullWorkbook,
-  parseResultWorkbook,
-  parseWorkbook,
-  removeExistingDuplicatesFromImport,
-  removeWorkbookDuplicates,
-  resolveFamilyIdConflicts,
-} from './data/adapter.js'
+import { dataAdapter } from './data/adapter.js'
+import { setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -42,7 +30,6 @@ import {
   calculateDueDate,
   validateGradeBands,
 } from './lib/fees.js'
-import { downloadClassResultExcel } from './lib/resultExcel.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
 import {
@@ -165,24 +152,6 @@ function AppContent() {
   const [expandedFamilies, setExpandedFamilies] = useState({})
   const [showAdmission, setShowAdmission] = useState(false)
   const [preview, setPreview] = useState(null)
-  const [importBuffer, setImportBuffer] = useState(null)
-  const [importInspection, setImportInspection] = useState(null)
-  const [importSheet, setImportSheet] = useState('')
-  const [importMapping, setImportMapping] = useState({})
-  const [importRows, setImportRows] = useState(null)
-  const [importErrors, setImportErrors] = useState([])
-  const [importType, setImportType] = useState('fee')
-  const [importTerm, setImportTerm] = useState('First Term')
-  const [importResultBuffer, setImportResultBuffer] = useState(null)
-  const [importResultInspection, setImportResultInspection] = useState(null)
-  const [importResultSheet, setImportResultSheet] = useState('')
-  const [importResultRows, setImportResultRows] = useState(null)
-  const [importingData, setImportingData] = useState(false)
-  const [importFeedback, setImportFeedback] = useState('')
-  const [importDuplicateMode, setImportDuplicateMode] = useState('overwrite')
-  const [importScopeMode, setImportScopeMode] = useState('auto')
-  const [importProgress, setImportProgress] = useState({ percent: 0, stageText: 'Idle', current: 0, total: 0, status: 'idle' })
-  const [importSheetConfig, setImportSheetConfig] = useState({})
   const [tab, setTab] = useState('Students')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [queuedWrites, setQueuedWrites] = useState(getQueuedWriteCount)
@@ -197,8 +166,11 @@ function AppContent() {
   const [migrationCount, setMigrationCount] = useState(0)
   const [appConfirm, setAppConfirm] = useState(null)
   const [appConfirmBusy, setAppConfirmBusy] = useState(false)
-  const [autoSeedStatus, setAutoSeedStatus] = useState(null)
-  const autoSeedingRef = useRef(false)
+  const [syncStatus, setSyncStatus] = useState('idle')
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => (typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : null))
+  const [syncError, setSyncError] = useState('')
+  const [sessionBanner, setSessionBanner] = useState('')
+  const [retryingQueue, setRetryingQueue] = useState(false)
 
   const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
@@ -206,41 +178,19 @@ function AppContent() {
   }, [])
   const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
 
-  const maybeAutoUploadOfficialSeed = useCallback(async (loadedState, activeRole, activeName) => {
-    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return loadedState
-    if (activeRole !== 'Owner') return loadedState
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return loadedState
-    if (typeof dataAdapter.loadOfficialNovDec2026Data !== 'function') return loadedState
-    if (!loadedState || autoSeedingRef.current) return loadedState
-    const isSheetEmpty =
-      (loadedState.students || []).length === 0
-      && (loadedState.bills || []).length === 0
-      && (loadedState.families || []).length === 0
-      && !loadedState._officialSeedVersion
-      && !loadedState.settings?.officialSeedVersion
-    if (!isSheetEmpty) return loadedState
-
-    autoSeedingRef.current = true
-    setAutoSeedStatus({
-      status: 'uploading',
-      message: 'Uploading 268 students & Nov–Dec 2026 fee records to your School Google Sheet (one-time setup)…',
+  useEffect(() => {
+    setSessionExpiredHandler((err) => {
+      setActiveSession(null)
+      try {
+        localStorage.removeItem('ams-sheets-token')
+        localStorage.removeItem('ams-sheets-user')
+      } catch {}
+      setRole('')
+      setUsername('')
+      setSessionBanner(err?.message || 'Your session expired. Please sign in again.')
     })
-    try {
-      const seeded = await dataAdapter.loadOfficialNovDec2026Data(activeName || 'Owner', 'Owner')
-      setState(seeded)
-      setAutoSeedStatus(null)
-      flash('268 students and Nov–Dec 2026 fee records saved to Google Sheet.')
-      return seeded
-    } catch (err) {
-      setAutoSeedStatus({
-        status: 'error',
-        message: err?.message || 'Could not upload initial 268 students to Google Sheet automatically.',
-      })
-      return loadedState
-    } finally {
-      autoSeedingRef.current = false
-    }
-  }, [flash])
+    return () => setSessionExpiredHandler(null)
+  }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-text-size', textSize)
@@ -273,6 +223,7 @@ function AppContent() {
     const runInit = async () => {
       const activeSess = getActiveSession()
       const hasSheetsSession = import.meta.env.VITE_DATA_MODE === 'sheets' && Boolean(activeSess?.role) && Boolean(localStorage.getItem('ams-sheets-token'))
+      if (hasSheetsSession) setSyncStatus('syncing')
       const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
 
       const timeoutMs = hasSheetsSession ? 25000 : 10000
@@ -286,13 +237,15 @@ function AppContent() {
         if (!cancelled) {
           setState(next)
           setLoadError('')
-          if (hasSheetsSession && activeSess?.role === 'Owner') {
-            maybeAutoUploadOfficialSeed(next, activeSess.role, activeSess.username)
+          if (hasSheetsSession) {
+            setSyncStatus('synced')
+            setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+            setSyncError('')
           }
         }
       } catch (error) {
         window.clearTimeout(timeoutId)
-        if (hasSheetsSession && /session expired|sign in/i.test(error?.message || '')) {
+        if (hasSheetsSession && (error?.code === 'SESSION_EXPIRED' || /session expired|sign in/i.test(error?.message || ''))) {
           setActiveSession(null)
           try {
             localStorage.removeItem('ams-sheets-token')
@@ -301,21 +254,34 @@ function AppContent() {
           if (!cancelled) {
             setRole('')
             setUsername('')
+            setSessionBanner(error?.message || 'Your session expired. Please sign in again.')
           }
-          dataAdapter.initialize().then((fallback) => {
-            if (!cancelled) setState(fallback)
-          }).catch(() => {})
+          if (!state) {
+            dataAdapter.initialize().then((fallback) => {
+              if (!cancelled) setState(fallback)
+            }).catch(() => {})
+          }
           return
         }
-        if (!cancelled) setLoadError(error.message || 'Could not open the school register.')
+        if (!cancelled) {
+          if (hasSheetsSession) {
+            setSyncStatus('error')
+            setSyncError(error?.message || 'Could not open the school register.')
+          }
+          setLoadError(error.message || 'Could not open the school register.')
+        }
       }
     }
 
     runInit()
     const queueChanged = (event) => setQueuedWrites(event.detail.count)
-    const syncError = (event) => flash(`Sync needs attention: ${event.detail}`, 'error')
+    const syncErrorHandler = (event) => {
+      setSyncStatus('error')
+      setSyncError(String(event.detail || 'Sync needs attention'))
+      flash(`Sync needs attention: ${event.detail}`, 'error')
+    }
     window.addEventListener('ams-queue-change', queueChanged)
-    window.addEventListener('ams-sync-error', syncError)
+    window.addEventListener('ams-sync-error', syncErrorHandler)
     const online = () => setOffline(false)
     const offlineHandler = () => setOffline(true)
     window.addEventListener('online', online)
@@ -325,7 +291,7 @@ function AppContent() {
       window.removeEventListener('online', online)
       window.removeEventListener('offline', offlineHandler)
       window.removeEventListener('ams-queue-change', queueChanged)
-      window.removeEventListener('ams-sync-error', syncError)
+      window.removeEventListener('ams-sync-error', syncErrorHandler)
     }
   }, [loadAttempt])
 
@@ -376,11 +342,48 @@ function AppContent() {
     } catch { /* silent */ }
   }, [role, state])
 
-  const refresh = async () => {
-    const next = await dataAdapter.getState()
-    setState(next)
-    return next
-  }
+  const refresh = useCallback(async () => {
+    const isSheets = import.meta.env.VITE_DATA_MODE === 'sheets'
+    if (isSheets) setSyncStatus('syncing')
+    try {
+      const next = await dataAdapter.getState()
+      setState(next)
+      if (isSheets) {
+        setSyncStatus('synced')
+        setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+        setSyncError('')
+      }
+      return next
+    } catch (err) {
+      if (isSheets) {
+        setSyncStatus('error')
+        setSyncError(err?.message || 'Could not refresh records from Google Sheet.')
+      }
+      throw err
+    }
+  }, [])
+
+  useEffect(() => {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return undefined
+    if (!role || offline || typeof dataAdapter.getVersion !== 'function') return undefined
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await dataAdapter.getVersion()
+        const remoteVersion = Number(res?.dataVersion ?? 0)
+        const localVersion = Number(typeof dataAdapter.getDataVersion === 'function' ? dataAdapter.getDataVersion() : 0)
+        if (Number.isFinite(remoteVersion) && remoteVersion !== localVersion) {
+          await refresh()
+        } else {
+          setSyncStatus((prev) => (prev === 'error' ? 'synced' : prev))
+          setSyncError('')
+        }
+      } catch (err) {
+        setSyncStatus('error')
+        setSyncError(err?.message || 'Could not check Google Sheet version.')
+      }
+    }, 60000)
+    return () => window.clearInterval(timer)
+  }, [role, offline, refresh])
   const allStudents = useMemo(() => state?.students || [], [state?.students])
   const activeStudents = useMemo(() => allStudents.filter((student) => (student.status || 'Active') === 'Active'), [allStudents])
   const classes = useMemo(() => {
@@ -425,7 +428,7 @@ function AppContent() {
               month: priorBill.month,
               advanceCredits,
             })
-          : { remaining: Math.max(0, Number(student.previousYearArrears ?? student.previousRemaining ?? 0)) }
+          : { remaining: Number(student.previousYearArrears ?? student.previousRemaining ?? 0) }
         return [sid, prevAccount.remaining]
       })
     )
@@ -533,14 +536,6 @@ function AppContent() {
       setSettingsDirty(false)
       setResultsDirty(false)
       setPage(nextPage)
-      setImportBuffer(null)
-      setImportInspection(null)
-      setImportSheet('')
-      setImportMapping({})
-      setImportRows(null)
-      setImportErrors([])
-      setImportFeedback('')
-      setImportDuplicateMode('overwrite')
     })
   }
 
@@ -705,136 +700,6 @@ function AppContent() {
     }
   }
 
-  const handleExcelFile = async (file) => {
-    if (!file) return
-    setImportFeedback('')
-    try {
-      const buffer = await file.arrayBuffer()
-      const explicitScope = importScopeMode === 'auto' ? undefined : importScopeMode
-      const inspection = inspectWorkbook(buffer, explicitScope ? { importScope: explicitScope } : {})
-      if (importType === 'result') {
-        const targetSheet = inspection.suggestedResultSheet || inspection.sheetNames[0]
-        const parsed = parseResultWorkbook(buffer, { sheetName: targetSheet, term: importTerm })
-        setImportResultBuffer(buffer)
-        setImportResultInspection(inspection)
-        setImportResultSheet(parsed.meta?.sheetName || targetSheet || '')
-        setImportResultRows(parsed)
-      } else if (inspection.hasMultiSheetData) {
-        const parsed = parseFullWorkbook(buffer, {
-          ...(explicitScope ? { importScope: explicitScope } : {}),
-          existingStudents: state?.students || [],
-          existingFamilies: state?.families || [],
-          defaultTerm: importTerm,
-          sessionLabel: state?.settings?.sessionLabel,
-        })
-        setImportBuffer(buffer)
-        setImportInspection(inspection)
-        setImportSheetConfig(parsed.meta?.sheetConfig || {})
-        const chosenSheet = parsed.meta?.studentSheets?.[0] || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
-        setImportSheet(chosenSheet)
-        setImportMapping(inspection.suggestedMappingBySheet?.[chosenSheet] || {})
-        setImportRows(parsed)
-        setImportErrors(parsed.errors || [])
-        setImportDuplicateMode('overwrite')
-      } else {
-        const parsed = parseWorkbook(buffer)
-        const { conflicts } = detectFamilyConflicts(parsed.students, state?.students || [], state?.families || [])
-        setImportBuffer(buffer)
-        setImportInspection(inspection)
-        setImportSheetConfig({})
-        const chosenSheet = parsed.meta?.sheetName || inspection.suggestedStudentSheet || inspection.sheetNames[0] || ''
-        setImportSheet(chosenSheet)
-        setImportMapping(parsed.meta?.mapping || inspection.suggestedMappingBySheet?.[chosenSheet] || {})
-        setImportRows({ ...parsed, familyConflicts: conflicts })
-        setImportErrors(parsed.errors || [])
-        setImportDuplicateMode('overwrite')
-      }
-    } catch (error) {
-      setImportFeedback(`Could not read this workbook: ${error.message}`)
-      flash(`Could not read this workbook: ${error.message}`, 'error')
-    }
-  }
-
-  const reparseFullImport = (nextConfig, extra = {}) => {
-    if (!importBuffer) return
-    setImportFeedback('')
-    try {
-      const nextScope = extra.importScope || (importScopeMode === 'auto' ? undefined : importScopeMode)
-      if (extra.importScope) setImportScopeMode(extra.importScope)
-      const freshInspection = extra.importScope
-        ? inspectWorkbook(importBuffer, { importScope: extra.importScope })
-        : importInspection
-      const targetConfig = extra.resetSheetRoles ? undefined : (nextConfig || importSheetConfig)
-      const nextMapping = extra.mapping || importMapping
-      const targetSheet = extra.mappingSheet || importSheet
-      const mappingBySheet = extra.mapping && targetSheet ? { [targetSheet]: extra.mapping } : undefined
-      const parsed = parseFullWorkbook(importBuffer, {
-        ...(nextScope ? { importScope: nextScope } : {}),
-        ...(targetConfig ? { sheetConfig: targetConfig } : {}),
-        ...(mappingBySheet ? { mappingBySheet } : {}),
-        existingStudents: state?.students || [],
-        existingFamilies: state?.families || [],
-        defaultTerm: importTerm,
-        sessionLabel: state?.settings?.sessionLabel,
-      })
-      if (freshInspection) setImportInspection(freshInspection)
-      setImportSheetConfig(parsed.meta?.sheetConfig || targetConfig || {})
-      if (extra.mapping) setImportMapping(nextMapping)
-      else if (parsed.meta?.mapping) setImportMapping(parsed.meta.mapping)
-      if (parsed.meta?.sheetName) setImportSheet(parsed.meta.sheetName)
-      setImportRows(parsed)
-      setImportErrors(parsed.errors || [])
-    } catch (error) {
-      setImportFeedback(`Could not re-parse multi-sheet workbook: ${error.message}`)
-      flash(`Could not re-parse multi-sheet workbook: ${error.message}`, 'error')
-    }
-  }
-
-  const reparseResultImport = ({ sheetName, term } = {}) => {
-    if (!importResultBuffer) return
-    setImportFeedback('')
-    try {
-      const targetSheet = sheetName || importResultSheet || importResultInspection?.sheetNames?.[0] || ''
-      const targetTerm = term || importTerm
-      const parsed = parseResultWorkbook(importResultBuffer, { sheetName: targetSheet, term: targetTerm })
-      setImportResultSheet(targetSheet)
-      setImportTerm(targetTerm)
-      setImportResultRows(parsed)
-    } catch (error) {
-      setImportFeedback(`Could not re-parse result sheet: ${error.message}`)
-      flash(`Could not re-parse result sheet: ${error.message}`, 'error')
-    }
-  }
-
-  const importResultsWorkbook = async () => {
-    if (!importResultRows || !importResultRows.marks.length || importingData) return
-    setImportingData(true)
-    setImportFeedback('')
-    const totalMarks = importResultRows.marks.length
-    try {
-      setImportProgress({ percent: 25, stageText: `Preparing ${totalMarks} exam marks for ${importTerm}...`, current: 0, total: totalMarks, status: 'processing' })
-      await new Promise((r) => setTimeout(r, 120))
-      setImportProgress({ percent: 65, stageText: `Saving and validating exam marks for ${importTerm}...`, current: Math.floor(totalMarks * 0.6), total: totalMarks, status: 'processing' })
-      await new Promise((r) => setTimeout(r, 150))
-      await dataAdapter.importResults({ marks: importResultRows.marks, term: importTerm })
-      setImportProgress({ percent: 100, stageText: 'Exam results imported successfully!', current: totalMarks, total: totalMarks, status: 'completed' })
-      await refresh()
-      setImportResultBuffer(null)
-      setImportResultInspection(null)
-      setImportResultSheet('')
-      setImportResultRows(null)
-      setPage('Results')
-      flash(`${totalMarks} exam marks imported successfully for ${importTerm}.`)
-    } catch (error) {
-      const msg = error?.message || 'Could not import exam marks.'
-      setImportFeedback(`Result import failed: ${msg}`)
-      flash(`Result import failed: ${msg}`, 'error')
-      setImportProgress({ percent: 0, stageText: 'Import failed', current: 0, total: totalMarks, status: 'error' })
-    } finally {
-      setImportingData(false)
-    }
-  }
-
   const clearResultsForTerm = async (term) => {
     try {
       await dataAdapter.clearResultsTerm({ term })
@@ -863,146 +728,17 @@ function AppContent() {
     })
   }
 
-  const reparseImport = ({ sheetName, mapping } = {}) => {
-    if (!importBuffer) return
-    setImportFeedback('')
-    try {
-      const targetSheet = sheetName || importSheet || importInspection?.suggestedStudentSheet || ''
-      const nextMapping = mapping || (targetSheet === '__ALL__' ? undefined : (importInspection?.suggestedMappingBySheet?.[targetSheet] || {}))
-      const parsed = parseWorkbook(importBuffer, { sheetName: targetSheet, ...(nextMapping ? { mapping: nextMapping } : {}) })
-      const { conflicts } = detectFamilyConflicts(parsed.students, state?.students || [], state?.families || [])
-      setImportSheet(targetSheet)
-      setImportSheetConfig({})
-      setImportMapping(parsed.meta?.mapping || nextMapping || {})
-      setImportRows({ ...parsed, familyConflicts: conflicts })
-      setImportErrors(parsed.errors || [])
-    } catch (error) {
-      setImportFeedback(`Could not re-parse sheet: ${error.message}`)
-      flash(`Could not re-parse sheet: ${error.message}`, 'error')
-    }
-  }
-
-  const fixMissingFamilies = () => {
-    if (!importRows) return
-    setImportFeedback('')
-    const corrected = assignMissingFamilyIds(importRows, state?.students || [], state?.families || [])
-    setImportRows(corrected)
-    setImportErrors(corrected.errors || [])
-    flash('Missing family IDs were assigned automatically (avoiding collisions with existing families).')
-  }
-
-  const fixFamilyConflicts = () => {
-    if (!importRows) return
-    setImportFeedback('')
-    const resolved = resolveFamilyIdConflicts(importRows, state?.students || [], state?.families || [])
-    setImportRows(resolved)
-    setImportErrors(resolved.errors || [])
-    const fixed = resolved.meta?.resolvedFamilyConflicts || 0
-    flash(
-      fixed > 0
-        ? `Resolved ${fixed} Family ID conflict${fixed === 1 ? '' : 's'} automatically so existing fathers' names stay protected.`
-        : 'All Family IDs match their father names cleanly.'
-    )
-  }
-
-  const removeDuplicateRowsInImport = () => {
-    if (!importRows) return
-    setImportFeedback('')
-    const cleaned = removeWorkbookDuplicates(importRows)
-    const { conflicts } = detectFamilyConflicts(cleaned.students, state?.students || [], state?.families || [])
-    setImportRows({ ...cleaned, familyConflicts: conflicts })
-    setImportErrors(cleaned.errors || [])
-    const removed = cleaned.meta?.removedWorkbookDuplicates || 0
-    flash(
-      removed > 0
-        ? `Removed ${removed} duplicate row${removed === 1 ? '' : 's'} from the Excel preview.`
-        : 'No duplicate rows remained in the preview.'
-    )
-  }
-
-  const removeExistingDuplicatesInImport = () => {
-    if (!importRows) return
-    setImportFeedback('')
-    const cleaned = removeExistingDuplicatesFromImport(importRows, state?.students || [])
-    const { conflicts } = detectFamilyConflicts(cleaned.students, state?.students || [], state?.families || [])
-    setImportRows({ ...cleaned, familyConflicts: conflicts })
-    setImportErrors(cleaned.errors || [])
-    const removed = cleaned.meta?.removedExistingDuplicates || 0
-    flash(
-      removed > 0
-        ? `Removed ${removed} already-imported student${removed === 1 ? '' : 's'} from the preview. ${cleaned.students.length} new record${cleaned.students.length === 1 ? '' : 's'} ready to import.`
-        : 'No existing duplicate records were found in the preview.'
-    )
-  }
-
-  const importWorkbook = async () => {
-    const hasStudents = (importRows?.students?.length || 0) > 0
-    const hasExtras = (importRows?.bills?.length || 0) > 0 || (importRows?.marks?.length || 0) > 0
-    if (!importRows || importErrors.length || importingData || (!hasStudents && !hasExtras)) return
-    setImportingData(true)
-    setImportFeedback('')
-    const totalStudents = importRows.students?.length || 0
-    const totalBills = importRows.bills?.length || 0
-    const totalMarks = importRows.marks?.length || 0
-    const totalCount = totalStudents + totalBills + totalMarks
-    try {
-      setImportProgress({ percent: 15, stageText: 'Inspecting and sanitizing workbook records...', current: 0, total: totalCount, status: 'processing' })
-      await new Promise((r) => setTimeout(r, 120))
-      setImportProgress({ percent: 45, stageText: 'Filtering active 2026 students & aligning fee ledgers...', current: Math.floor(totalStudents * 0.5), total: totalCount, status: 'processing' })
-      await new Promise((r) => setTimeout(r, 150))
-      setImportProgress({ percent: 80, stageText: 'Saving records to database and calculating bills...', current: Math.floor(totalCount * 0.8), total: totalCount, status: 'processing' })
-      await new Promise((r) => setTimeout(r, 150))
-
-      const sanitizedImport = {
-        ...importRows,
-        duplicateMode: importDuplicateMode,
-        students: (importRows.students || []).map((s) => ({
-          ...s,
-          fatherName: String(s.fatherName || '').trim() || '—',
-          className: String(s.className || '').trim() || 'General',
-          sex: String(s.sex || '').trim() || 'Male',
-        })),
-      }
-      const res = await dataAdapter.importData(sanitizedImport)
-      setImportProgress({ percent: 100, stageText: 'Import completed successfully!', current: totalCount, total: totalCount, status: 'completed' })
-      await refresh()
-      setImportBuffer(null)
-      setImportInspection(null)
-      setImportSheet('')
-      setImportSheetConfig({})
-      setImportMapping({})
-      setImportRows(null)
-      setImportErrors([])
-      setImportDuplicateMode('overwrite')
-      setPage(hasStudents ? 'Students' : (totalMarks > 0 && totalBills === 0 ? 'Results' : 'Fee Register'))
-      const extrasSuffix = (totalBills > 0 || totalMarks > 0)
-        ? ` (${totalBills} fee bills, ${totalMarks} exam marks)`
-        : ''
-      if (res && typeof res.imported === 'number' && (res.updated || res.skipped)) {
-        flash(`Import complete: ${res.imported} added, ${res.updated || 0} updated, ${res.skipped || 0} skipped${extrasSuffix}.`)
-      } else {
-        flash(`${totalStudents} student records imported successfully${extrasSuffix}.`)
-      }
-    } catch (error) {
-      const msg = error?.message || 'Could not import records to server.'
-      setImportFeedback(`Import failed: ${msg}`)
-      flash(`Import failed: ${msg}`, 'error')
-      setImportProgress({ percent: 0, stageText: 'Import failed', current: 0, total: totalCount, status: 'error' })
-    } finally {
-      setImportingData(false)
-    }
-  }
-
   const downloadBackup = () => {
-    const workbook = XLSXBook(state)
-    const fileName = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.xlsx`
-    const url = URL.createObjectURL(workbook)
+    const json = JSON.stringify(state, null, 2)
+    const blob = new Blob([json], { type: 'application/json' })
+    const fileName = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.json`
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
     link.download = fileName
     link.click()
     URL.revokeObjectURL(url)
-    flash('Your Excel backup has been downloaded.')
+    flash('Your JSON backup has been downloaded.')
   }
 
   const handleSignOut = () => {
@@ -1061,6 +797,7 @@ function AppContent() {
     return (
       <Login
         settings={state.settings}
+        sessionBanner={sessionBanner}
         onLogin={async (selectedRole, name, password) => {
           try {
             const account = await dataAdapter.login(name, password, selectedRole)
@@ -1068,10 +805,10 @@ function AppContent() {
             const effectiveName = account.name || name
             setRole(effectiveRole)
             setUsername(effectiveName)
+            setSessionBanner('')
             setActiveSession({ role: effectiveRole, username: effectiveName })
             if (import.meta.env.VITE_DATA_MODE === 'sheets') {
-              const next = await refresh()
-              await maybeAutoUploadOfficialSeed(next, effectiveRole, effectiveName)
+              await refresh()
             }
           } catch (error) {
             throw new Error(error.message)
@@ -1107,7 +844,6 @@ function AppContent() {
               onClick={() => {
                 if (label === 'Settings') setSettingsInitialSection('')
                 navigate(label)
-                setImportRows(null)
               }}
             >
               <Icon size={19} />
@@ -1124,10 +860,7 @@ function AppContent() {
             <button
               className={page === label ? 'nav-link active' : 'nav-link'}
               key={label}
-              onClick={() => {
-                navigate(label)
-                setImportRows(null)
-              }}
+              onClick={() => navigate(label)}
             >
               <Icon size={19} />
               <span>{label}</span>
@@ -1156,7 +889,38 @@ function AppContent() {
           <div className="top-brand"><img src={state.settings.logo || '/ams_logo.png'} alt="" /><strong>{state.settings.schoolName || 'AMS Model School'}</strong></div>
           <div className="top-search"><Search size={19} /><input aria-label="Search name, Reg. No. or family" placeholder="Search name, Reg. No. or family…" value={query} onChange={(event) => { setQuery(event.target.value); if (event.target.value) navigate('Students') }} /><kbd>⌘ K</kbd></div>
           <div className="top-actions">
-            <button className="backup-button" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>Excel Backup</span></button>
+            {import.meta.env.VITE_DATA_MODE === 'sheets' && (
+              <div className="hidden sm:flex items-center gap-2 shrink-0">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                    syncStatus === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : syncStatus === 'syncing'
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                  title={syncError || (lastSyncedAt ? `Last synced: ${new Date(lastSyncedAt).toLocaleTimeString()}` : 'Google Sheet sync')}
+                >
+                  <span>{syncStatus === 'error' ? 'Sync error' : syncStatus === 'syncing' ? 'Syncing…' : 'Connected'}</span>
+                  {lastSyncedAt && syncStatus !== 'error' && (
+                    <span className="text-[11px] opacity-80 tabular-nums">
+                      · {new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="backup-button whitespace-nowrap shrink-0"
+                  onClick={() => refresh().catch(() => {})}
+                  disabled={syncStatus === 'syncing'}
+                  title="Refresh data from Google Sheet"
+                >
+                  <RefreshCw size={16} className={syncStatus === 'syncing' ? 'animate-spin' : ''} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            )}
+            <button className="backup-button whitespace-nowrap shrink-0" onClick={downloadBackup}><ArrowDownToLine size={18} /><span>JSON Backup</span></button>
             <span className="top-divider" />
             <div className="user-menu-wrap">
               <button className="user-menu-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-label="User menu" aria-expanded={userMenuOpen}>
@@ -1223,48 +987,66 @@ function AppContent() {
         )}
 
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
-        {(offline || queuedWrites > 0) && <div className="offline-banner">{offline ? 'You’re offline — your school data is safely stored on this device.' : `Internet restored — syncing ${queuedWrites} saved change${queuedWrites === 1 ? '' : 's'}…`}</div>}
-        {autoSeedStatus && (
+        {offline && (
+          <div className="offline-banner">
+            You’re offline — your school data is safely stored on this device.
+          </div>
+        )}
+        {!offline && queuedWrites > 0 && (
           <div
-            role={autoSeedStatus.status === 'error' ? 'alert' : 'status'}
-            className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold z-30 border-b ${
-              autoSeedStatus.status === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-900'
-                : 'bg-blue-50 border-blue-200 text-blue-950'
-            }`}
+            role="status"
+            className="px-4 py-2.5 bg-amber-50 border-b border-amber-300 text-amber-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
           >
-            <div className="flex items-center gap-2">
-              {autoSeedStatus.status === 'error'
-                ? <AlertTriangle size={16} className="text-rose-600 shrink-0" />
-                : <RefreshCw size={16} className="text-blue-700 animate-spin shrink-0" />}
-              <span>{autoSeedStatus.message}</span>
-            </div>
-            {autoSeedStatus.status === 'error' && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => maybeAutoUploadOfficialSeed(state, role, username)}
-                  className="px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
-                >
-                  Retry Upload
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAutoSeedStatus(null)}
-                  className="p-1 rounded-lg hover:bg-rose-100 text-rose-700"
-                  aria-label="Dismiss"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            )}
+            <AlertTriangle size={16} className="text-amber-700 shrink-0" />
+            <span>
+              {queuedWrites} {queuedWrites === 1 ? 'change' : 'changes'} not saved yet
+            </span>
+            <button
+              type="button"
+              disabled={retryingQueue}
+              onClick={async () => {
+                if (typeof dataAdapter.syncQueue !== 'function') return
+                setRetryingQueue(true)
+                try {
+                  const res = await dataAdapter.syncQueue()
+                  setQueuedWrites(typeof dataAdapter.getPendingCount === 'function' ? dataAdapter.getPendingCount() : getQueuedWriteCount())
+                  if (res?.remaining === 0) {
+                    await refresh()
+                    flash('All pending changes saved to Google Sheet.')
+                  } else if (res?.error) {
+                    flash(`Sync retry failed: ${res.error}`, 'error')
+                  }
+                } finally {
+                  setRetryingQueue(false)
+                }
+              }}
+              className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold whitespace-nowrap"
+            >
+              {retryingQueue ? 'Retrying…' : 'Retry now'}
+            </button>
+          </div>
+        )}
+        {!offline && syncStatus === 'error' && syncError && (
+          <div
+            role="alert"
+            className="px-4 py-2 bg-rose-50 border-b border-rose-200 text-rose-900 flex flex-wrap items-center justify-center gap-3 text-xs font-semibold z-20"
+          >
+            <AlertTriangle size={15} className="text-rose-700 shrink-0" />
+            <span>{syncError}</span>
+            <button
+              type="button"
+              onClick={() => refresh().catch(() => {})}
+              className="px-2.5 py-1 rounded-md bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 text-xs font-bold whitespace-nowrap"
+            >
+              Retry
+            </button>
           </div>
         )}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
           <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
-            {page === 'Students' && <StudentsPage students={visibleStudentRecords} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
+            {page === 'Students' && <StudentsPage students={visibleStudentRecords} totalStudentsCount={allStudents.length} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} username={username} />}
             {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
@@ -1406,23 +1188,45 @@ function App() {
   )
 }
 
-function XLSXBook(state) {
-  const workbook = XLSX.utils.book_new()
-  const sheets = [
-    ['Students', state.students],
-    ['Monthly_Billing', state.bills],
-    ['Marks', state.marks],
-    ['Payments', state.payments],
-    ['Families', [...new Map(state.students.map((student) => [student.familyId, { Family_ID: student.familyId, Father_Name: student.fatherName }])).values()]],
-    ['Settings', Object.entries(state.settings).map(([Key, Value]) => ({ Key, Value: typeof Value === 'object' ? JSON.stringify(Value) : Value }))],
+function downloadClassResultCsv({ state, className = 'All Classes', term = 'First Term', session = '' } = {}) {
+  const students = (state?.students || []).filter((s) =>
+    (s.status || 'Active') !== 'Left School' && (className === 'All Classes' || s.className === className),
+  )
+  const settings = { ...DEFAULT_SETTINGS, ...(state?.settings || {}) }
+  const results = className === 'All Classes'
+    ? students.flatMap((s) => calculateClassResults([s], state?.marks || [], settings, s.className, term, session))
+    : calculateClassResults(students, state?.marks || [], settings, className, term, session)
+  const resultMap = new Map(results.map((r) => [String(r.id), r]))
+  const escapeCsv = (val) => {
+    const str = String(val ?? '')
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+  }
+  const rows = [
+    ['Reg. No.', 'Student Name', "Father's Name", 'Class', 'Term', 'Obtained', 'Total Marks', 'Percentage', 'Grade', 'Position'],
+    ...students.map((s) => {
+      const r = resultMap.get(String(s.id))
+      return [
+        s.regNo || '',
+        s.name || '',
+        s.fatherName || '',
+        s.className || '',
+        term,
+        r?.obtained ?? 0,
+        r?.max ?? 0,
+        r?.percentage !== undefined ? `${Number(r.percentage).toFixed(1)}%` : '0%',
+        r?.grade || '',
+        r?.position || '-',
+      ]
+    }),
   ]
-  for (const [name, rows] of sheets) XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), name)
-  const serialized = JSON.stringify(state)
-  const chunks = Array.from({ length: Math.ceil(serialized.length / 30000) }, (_, index) => [serialized.slice(index * 30000, (index + 1) * 30000)])
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['Backup data; do not edit'], ...chunks]), 'AMS_BACKUP')
-  workbook.Workbook = { Sheets: workbook.SheetNames.map((name) => ({ Hidden: name === 'AMS_BACKUP' ? 1 : 0 })) }
-  const bytes = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' })
-  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  const csv = rows.map((row) => row.map(escapeCsv).join(',')).join('\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `AMS-Results-${String(className).replace(/\s+/g, '-')}-${String(term).replace(/\s+/g, '-')}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
 }
 
 function AuthBrandPanel({ settings }) {
@@ -1818,7 +1622,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   )
 }
 
-function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
+export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = '' }) {
   const isSheetsMode = import.meta.env.VITE_DATA_MODE === 'sheets'
   const [role, setRole] = useState('Owner')
   const [password, setPassword] = useState('')
@@ -1831,10 +1635,9 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
     checking: isSheetsMode && Boolean(import.meta.env.VITE_APPS_SCRIPT_URL),
     connected: null,
     accessError: false,
-    isLegacyScript: false,
+    version: '',
+    sheetsReady: null,
     message: '',
-    hasOwner: null,
-    hasAdmin: null,
   }))
   const verifySheetsConnection = useCallback(async () => {
     if (!isSheetsMode || !import.meta.env.VITE_APPS_SCRIPT_URL || typeof dataAdapter.checkConnection !== 'function') return
@@ -1844,10 +1647,9 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
       checking: false,
       connected: Boolean(res?.connected),
       accessError: Boolean(res?.accessError),
-      isLegacyScript: Boolean(res?.isLegacyScript),
+      version: res?.version || '',
+      sheetsReady: res?.sheetsReady ?? null,
       message: res?.message || '',
-      hasOwner: res?.hasOwner ?? null,
-      hasAdmin: res?.hasAdmin ?? null,
     })
   }, [isSheetsMode])
   useEffect(() => {
@@ -1942,34 +1744,29 @@ function Login({ onLogin, settings = DEFAULT_SETTINGS }) {
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
               <p>Choose your account and enter your password.</p>
+              {sessionBanner && (
+                <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900" role="alert">
+                  {sessionBanner}
+                </div>
+              )}
               {isSheetsMode && (
                 !import.meta.env.VITE_APPS_SCRIPT_URL ? (
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
                     <AlertTriangle size={12} /> Set VITE_APPS_SCRIPT_URL to connect School Google Sheet
                   </div>
                 ) : sheetsStatus.checking ? (
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700">
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700">
                     Checking School Google Sheet connection...
                   </div>
                 ) : sheetsStatus.connected ? (
                   <div className="mt-2 space-y-2">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
                       <CheckCircle2 size={12} /> Connected to School Google Sheet
-                      {sheetsStatus.hasOwner && sheetsStatus.hasAdmin ? ' · Owner & Admin ready' : ''}
+                      {sheetsStatus.version ? ` · v${sheetsStatus.version}` : ''}
                     </div>
-                    {sheetsStatus.hasOwner === false && (
+                    {sheetsStatus.sheetsReady === false && (
                       <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
-                        Owner account not found in Google Sheet yet. Reload your Google Sheet and run <strong>AMS School Office → 2. Create Owner Account</strong>.
-                      </div>
-                    )}
-                    {sheetsStatus.hasOwner === true && sheetsStatus.hasAdmin === false && (
-                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
-                        Owner is ready, but <strong>no Admin account exists yet</strong>. Sign in as Owner → <strong>Settings → Users &amp; security → Create Admin Account</strong>, or use Google Sheet menu <strong>AMS School Office → 3. Create Admin Account</strong>.
-                      </div>
-                    )}
-                    {sheetsStatus.isLegacyScript && (
-                      <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900">
-                        Update recommended: Open your Google Sheet → <strong>Extensions → Apps Script</strong>, paste the latest <code>backend/Code.gs</code>, and click <strong>Deploy → New version</strong> for full Admin &amp; live sync features.
+                        School Google Sheet tabs are not initialized yet. Run <strong>setupSchoolSheets</strong> in Apps Script first.
                       </div>
                     )}
                   </div>
@@ -2183,6 +1980,7 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
 
 export function StudentsPage({
   students,
+  totalStudentsCount = students.length,
   classes,
   classFilter,
   setClassFilter,
@@ -2203,6 +2001,7 @@ export function StudentsPage({
     return (student.status || 'Active') === statusFilter
   })
   const sorted = [...filteredStudents].sort((a, b) => String(a[sort] || '').localeCompare(String(b[sort] || ''), undefined, { numeric: true }))
+  const isSheetEmpty = totalStudentsCount === 0 && import.meta.env.VITE_DATA_MODE === 'sheets'
   return (
     <div className="space-y-6">
       <PageHeader
@@ -2288,6 +2087,13 @@ export function StudentsPage({
               </tbody>
             </table>
           </div>
+        ) : isSheetEmpty ? (
+          <EmptyState
+            title="The Sheet has no students yet"
+            message="The Sheet has no students yet. Load the register with Import.gs"
+            action="Add student"
+            onClick={onAdd}
+          />
         ) : (
           <EmptyState title="No students found" message="Try a different search or status, or add a new student." action="Add student" onClick={onAdd} />
         )}
@@ -5912,40 +5718,55 @@ export function FeeRegister({
           </Card>
 
           {/* Sticky Bottom Bar */}
-          {isDirty && (
+          {(isDirty || saving || saveSuccess) && (
             <div className="sticky bottom-0 bg-white/95 backdrop-blur-md border-t-2 border-blue-600 shadow-2xl p-4 flex items-center justify-between z-30 rounded-t-2xl">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
-                <strong className="text-sm text-slate-900">
-                  {dirtyCount} unsaved payment change{dirtyCount === 1 ? '' : 's'}
-                </strong>
+                {saving ? (
+                  <strong className="text-sm text-blue-900">Saving payments to register…</strong>
+                ) : isDirty ? (
+                  <strong className="text-sm text-slate-900">
+                    {dirtyCount} unsaved payment change{dirtyCount === 1 ? '' : 's'}
+                  </strong>
+                ) : (
+                  <strong className="text-sm text-emerald-800">All payments saved</strong>
+                )}
               </div>
 
               <div className="flex items-center gap-3">
-                {saveSuccess && (
-                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                {saving && (
+                  <span className="text-xs font-bold text-blue-800 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5" role="status">
+                    <RefreshCw size={14} className="animate-spin" /> Saving...
+                  </span>
+                )}
+                {!saving && saveSuccess && (
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5" role="status">
                     <Check size={16} className="text-emerald-600" /> Saved
-                    <button type="button" onClick={() => setSaveSuccess(false)} className="text-slate-400 hover:text-slate-600 ml-1">
+                    <button type="button" onClick={() => setSaveSuccess(false)} className="text-slate-400 hover:text-slate-600 ml-1" aria-label="Dismiss saved notice">
                       <X size={12} />
                     </button>
                   </span>
                 )}
-                <Button
-                  variant="secondary"
-                  icon={RotateCcw}
-                  onClick={discardChanges}
-                >
-                  Discard
-                </Button>
-                <Button
-                  variant="primary"
-                  icon={Save}
-                  loading={saving}
-                  disabled={hasErrors}
-                  onClick={savePayments}
-                >
-                  Save payments
-                </Button>
+                {isDirty && (
+                  <>
+                    <Button
+                      variant="secondary"
+                      icon={RotateCcw}
+                      disabled={saving}
+                      onClick={discardChanges}
+                    >
+                      Discard
+                    </Button>
+                    <Button
+                      variant="primary"
+                      icon={Save}
+                      loading={saving}
+                      disabled={hasErrors || saving}
+                      onClick={savePayments}
+                    >
+                      {saving ? 'Saving...' : 'Save payments'}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -6898,7 +6719,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               variant="secondary"
               size="sm"
               icon={FileSpreadsheet}
-              onClick={() => downloadClassResultExcel({
+              onClick={() => downloadClassResultCsv({
                 state: {
                   ...state,
                   settings: { ...settings, oralMarksEnabledByClass: effectiveOralMap },
@@ -6906,10 +6727,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 className,
                 term,
                 session: selectedSession,
-                oralMarksEnabled: className !== 'All Classes' ? oralMarksEnabled : undefined,
               })}
             >
-              Export Result Excel (.xlsx)
+              Export Result CSV (.csv)
             </Button>
             <Button
               variant="secondary"
@@ -8778,8 +8598,9 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const [passwordFeedback, setPasswordFeedback] = useState({})
   const [selectedAdminUserId, setSelectedAdminUserId] = useState('')
   const [saving, setSaving] = useState(false)
-  const [resettingDemo, setResettingDemo] = useState(false)
+  const [settingsSavedFlag, setSettingsSavedFlag] = useState(false)
   const [backupFeedback, setBackupFeedback] = useState(null)
+  const [connectionCheck, setConnectionCheck] = useState({ testing: false, result: null })
   const [confirmDialog, setConfirmDialog] = useState(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [showAddClassModal, setShowAddClassModal] = useState(false)
@@ -8799,6 +8620,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     { id: 'Printing', label: 'Printing options', icon: Printer, admin: true },
     { id: 'Users and security', label: 'Users & security', icon: Shield, admin: true },
     { id: 'Backup', label: 'Backup & restore', icon: FileSpreadsheet, admin: false },
+    { id: 'Connection', label: 'Connection', icon: Database, admin: false },
   ]
 
   const availableSections = SECTIONS.filter((s) => isOwner || s.admin).map((s) => s.id)
@@ -8814,6 +8636,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote'],
     'Users and security': ['sessionTimeoutMinutes', 'rememberMe'],
     Backup: [],
+    Connection: [],
   }
 
   const [usersList, setUsersList] = useState([])
@@ -9094,30 +8917,23 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
 
       if (section === 'Backup') {
         if (restoreFile) {
-          let restored
-          if (restoreFile.name.toLowerCase().endsWith('.json')) restored = JSON.parse(await restoreFile.text())
-          else {
-            const workbook = XLSX.read(await restoreFile.arrayBuffer(), { type: 'array' })
-            const backupSheet = workbook.Sheets.AMS_BACKUP
-            if (!backupSheet) throw new Error('This workbook has no embedded AMS backup data.')
-            const chunks = XLSX.utils.sheet_to_json(backupSheet, { header: 1 }).slice(1).map((row) => row[0] || '')
-            restored = JSON.parse(chunks.join(''))
-          }
-          if (!restored || !Array.isArray(restored.students) || !restored.settings) throw new Error('This is not a complete AMS backup.')
+          const restored = JSON.parse(await restoreFile.text())
+          if (!restored || !Array.isArray(restored.students) || !restored.settings) throw new Error('This is not a complete AMS JSON backup.')
           await dataAdapter.restoreBackup(restored, username || role, role)
           await refresh()
           setRestoreFile(null)
           setBackupFeedback({ type: 'success', text: `Restored ${restored.students.length} students cleanly to database.` })
           flash('Backup restored successfully.')
         } else {
-          const backup = XLSXBook(state)
+          const json = JSON.stringify(state, null, 2)
+          const backup = new Blob([json], { type: 'application/json' })
           const url = URL.createObjectURL(backup)
           const link = document.createElement('a')
           link.href = url
-          link.download = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.xlsx`
+          link.download = `AMS-Backup-${new Date().toISOString().slice(0, 10)}.json`
           link.click()
           URL.revokeObjectURL(url)
-          flash('Your Excel backup has been downloaded.')
+          flash('Your JSON backup has been downloaded.')
         }
         setSaving(false)
         return
@@ -9156,6 +8972,8 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       const next = { ...saved, ...payload, ...(section === 'Fees' ? { feeRateHistory: (await dataAdapter.getState()).settings.feeRateHistory } : {}) }
       setSaved(next)
       setDraft(next)
+      setSettingsSavedFlag(true)
+      setTimeout(() => setSettingsSavedFlag(false), 3000)
       flash('Settings saved successfully.')
     } catch (error) {
       setBackupFeedback(section === 'Backup' ? { type: 'error', text: error.message } : null)
@@ -9368,7 +9186,8 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     {section === 'Numbering' && 'Registration and roll numbering formats.'}
                     {section === 'Printing' && 'Layout configurations for print stations and official slips.'}
                     {section === 'Users and security' && 'Security timeouts and role-based passwords.'}
-                    {section === 'Backup' && 'Export and restore complete school archives.'}
+                    {section === 'Backup' && 'Export and restore complete JSON school archives.'}
+                    {section === 'Connection' && 'Verify Apps Script deployment URL, JSONP GET read path, POST write path, and live latency.'}
                   </CardDescription>
                 </div>
                 {currentChanged && (
@@ -10436,16 +10255,16 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   )}
 
                   <div className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
-                    <h4 className="text-sm font-extrabold text-slate-900">Download Complete Archive</h4>
+                    <h4 className="text-sm font-extrabold text-slate-900">Download Complete JSON Archive</h4>
                     <p className="text-xs text-slate-500">
-                      Creates an Excel workbook containing all student records, fee registers, historical bills, marks entries, system settings, and audit logs.
+                      Creates a JSON archive containing all student records, fee registers, historical bills, marks entries, system settings, and audit logs.
                     </p>
                     <Button
                       variant="primary"
                       icon={Download}
                       onClick={save}
                     >
-                      Excel Backup Now
+                      JSON Backup Now
                     </Button>
                   </div>
 
@@ -10453,14 +10272,14 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                     <div className="p-5 bg-rose-50/50 border border-rose-200 rounded-2xl space-y-3">
                       <h4 className="text-sm font-extrabold text-rose-900">Restore System Backup (Owner Only)</h4>
                       <p className="text-xs text-rose-700">
-                        Restoring replaces all current students, bills, marks, payments, and settings with the archive data.
+                        Restoring replaces all current students, bills, marks, payments, and settings with the selected JSON archive.
                       </p>
                       <label htmlFor="restore-file-input" className="sr-only">Restore backup file</label>
                       <input
                         id="restore-file-input"
                         aria-label="Restore system backup file"
                         type="file"
-                        accept=".xlsx,.json,application/json"
+                        accept=".json,application/json"
                         className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-rose-100 file:text-rose-800 hover:file:bg-rose-200"
                         onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
                       />
@@ -10478,63 +10297,162 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                       )}
                     </div>
                   )}
+                </div>
+              )}
 
-                  {isOwner && (
-                    <div className="p-5 bg-amber-50/60 border border-amber-300 rounded-2xl space-y-3">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle size={18} className="text-amber-700" />
-                        <h4 className="text-sm font-extrabold text-amber-900">Reset to demo data (Owner Only)</h4>
-                      </div>
-                      <p className="text-xs text-amber-800 leading-relaxed">
-                        <strong>Warning:</strong> This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.
-                      </p>
-                      <Button
-                        variant="danger"
-                        icon={RotateCcw}
-                        loading={resettingDemo}
-                        onClick={() => {
-                          setBackupFeedback(null)
-                          setConfirmDialog({
-                            title: 'Reset School Data to Demo Dataset?',
-                            message: 'This will reset all students, fee rates, bills and results back to the original demo dataset. Your current changes will be lost.',
-                            confirmLabel: 'Reset to Demo Data',
-                            variant: 'danger',
-                            onConfirm: async () => {
-                              setResettingDemo(true)
-                              try {
-                                await dataAdapter.resetToDemoData(username || role || 'Owner', role)
-                                await refresh()
-                                const msg = 'All school data has been reset to the original demo dataset.'
-                                setBackupFeedback({ type: 'success', text: msg })
-                                flash(msg)
-                              } catch (err) {
-                                setBackupFeedback({ type: 'error', text: err?.message || 'Could not reset database.' })
-                              } finally {
-                                setResettingDemo(false)
-                              }
+              {section === 'Connection' && isOwner && (
+                <div className="space-y-5">
+                  {(() => {
+                    const urlValue = String(import.meta.env.VITE_APPS_SCRIPT_URL || '').trim()
+                    const urlCheck = validateAppsScriptUrl(urlValue)
+                    const runConnectionTest = async () => {
+                      setConnectionCheck({ testing: true, result: null })
+                      try {
+                        if (typeof dataAdapter.checkConnection === 'function') {
+                          const res = await dataAdapter.checkConnection()
+                          setConnectionCheck({ testing: false, result: res })
+                        } else {
+                          const [getPing, postPing] = await Promise.all([
+                            testPingGet(urlValue),
+                            testPingPost(urlValue),
+                          ])
+                          setConnectionCheck({
+                            testing: false,
+                            result: {
+                              connected: Boolean(getPing.ok && postPing.ok),
+                              urlValid: urlCheck.valid,
+                              host: urlCheck.host,
+                              version: getPing.version || postPing.version || '',
+                              sheetsReady: getPing.sheetsReady ?? postPing.sheetsReady ?? null,
+                              get: getPing,
+                              post: postPing,
+                              message: (getPing.ok && postPing.ok) ? '' : (getPing.error || postPing.error || urlCheck.error),
                             },
                           })
-                        }}
-                      >
-                        Reset to demo data
-                      </Button>
-                    </div>
-                  )}
+                        }
+                      } catch (err) {
+                        setConnectionCheck({
+                          testing: false,
+                          result: {
+                            connected: false,
+                            urlValid: urlCheck.valid,
+                            host: urlCheck.host,
+                            message: err?.message || 'Connection test failed.',
+                          },
+                        })
+                      }
+                    }
+
+                    const diag = connectionCheck.result
+                    return (
+                      <>
+                        <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-sm font-extrabold text-slate-900">Google Apps Script Configuration</h4>
+                              <p className="text-xs text-slate-600">
+                                Data mode: <strong>{import.meta.env.VITE_DATA_MODE || 'local'}</strong>
+                                {urlCheck.host ? ` · Host: ${urlCheck.host}` : ''}
+                              </p>
+                            </div>
+                            <Button
+                              variant="primary"
+                              icon={RefreshCw}
+                              loading={connectionCheck.testing}
+                              onClick={runConnectionTest}
+                            >
+                              {connectionCheck.testing ? 'Testing…' : 'Test connection'}
+                            </Button>
+                          </div>
+                          <div className="text-xs font-mono bg-white border border-slate-200 rounded-xl p-2.5 break-all text-slate-700">
+                            {urlValue || '(VITE_APPS_SCRIPT_URL not set)'}
+                          </div>
+                          {!urlCheck.valid && (
+                            <p className="text-xs font-semibold text-rose-700" role="alert">
+                              {urlCheck.error}
+                            </p>
+                          )}
+                        </div>
+
+                        {diag && (
+                          <div className="space-y-4">
+                            <div
+                              className={`p-4 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+                                diag.connected
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                  : 'bg-rose-50 border-rose-200 text-rose-900'
+                              }`}
+                              role={diag.connected ? 'status' : 'alert'}
+                            >
+                              <span>
+                                {diag.connected
+                                  ? `Connected cleanly · Script v${diag.version || 'unknown'} · Sheets ${diag.sheetsReady ? 'Ready' : 'Not initialized'}`
+                                  : (diag.message || 'Connection test failed.')}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {[
+                                ['GET (JSONP Read Path)', diag.get],
+                                ['POST (Write Path)', diag.post],
+                              ].map(([label, probe]) => (
+                                <div key={label} className="p-4 bg-white border border-slate-200 rounded-2xl space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h5 className="text-sm font-extrabold text-slate-900">{label}</h5>
+                                    <span className={`text-xs font-bold ${probe?.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                      {probe?.ok ? 'Connected' : 'Failed'}
+                                    </span>
+                                  </div>
+                                  <dl className="grid grid-cols-2 gap-y-1 text-xs text-slate-600">
+                                    <dt className="font-semibold">Version</dt>
+                                    <dd className="text-right font-mono">{probe?.version || '—'}</dd>
+                                    <dt className="font-semibold">Sheets ready</dt>
+                                    <dd className="text-right">{probe?.sheetsReady === null || probe?.sheetsReady === undefined ? '—' : (probe.sheetsReady ? 'Yes' : 'No')}</dd>
+                                    <dt className="font-semibold">Host</dt>
+                                    <dd className="text-right font-mono">{probe?.host || diag.host || '—'}</dd>
+                                    <dt className="font-semibold">Latency</dt>
+                                    <dd className="text-right font-mono tabular-nums">{probe?.latencyMs ? `${probe.latencyMs} ms` : '—'}</dd>
+                                  </dl>
+                                  {probe?.error && (
+                                    <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-medium text-rose-800 break-words">
+                                      {probe.error}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()}
                 </div>
               )}
             </CardContent>
 
-            {!(section === 'Users and security' && !isOwner) && (
+            {!(section === 'Users and security' && !isOwner) && section !== 'Connection' && (
               <CardFooter className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border-t border-slate-200/90 py-3.5 px-6 -mx-6 -mb-6 rounded-b-2xl shadow-[0_-4px_16px_rgba(0,0,0,0.06)] flex items-center justify-between gap-3">
-                <Button
-                  variant="secondary"
-                  icon={RotateCcw}
-                  onClick={reset}
-                >
-                  Reset to Defaults
-                </Button>
+                {section !== 'Backup' ? (
+                  <Button
+                    variant="secondary"
+                    icon={RotateCcw}
+                    onClick={reset}
+                  >
+                    Reset to Defaults
+                  </Button>
+                ) : <span />}
                 <div className="flex items-center gap-2">
-                  {currentChanged && (
+                  {saving && (
+                    <span className="text-xs text-blue-800 font-semibold" role="status">
+                      Saving...
+                    </span>
+                  )}
+                  {!saving && settingsSavedFlag && (
+                    <span className="text-xs text-emerald-700 font-semibold inline-flex items-center gap-1" role="status">
+                      <Check size={14} /> Saved
+                    </span>
+                  )}
+                  {currentChanged && !saving && (
                     <span className="text-xs text-amber-700 font-semibold hidden sm:inline">
                       You have unsaved changes
                     </span>
@@ -10544,10 +10462,10 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                       variant="primary"
                       icon={Save}
                       loading={saving}
-                      disabled={!currentChanged}
+                      disabled={!currentChanged || saving}
                       onClick={save}
                     >
-                      Save Settings
+                      {saving ? 'Saving...' : 'Save Settings'}
                     </Button>
                   )}
                 </div>
@@ -10640,883 +10558,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         </div>
       )}
     </div>
-  )
-}
-
-const IMPORT_MAPPING_FIELDS = [
-  ['name', 'Student Name *'],
-  ['fatherName', 'Father Name'],
-  ['regNo', 'Reg. No.'],
-  ['className', 'Class'],
-  ['nextClass', 'Next / Promoted Class'],
-  ['sex', 'Gender / Sex'],
-  ['familyId', 'Family ID'],
-  ['rollNo', 'Roll No.'],
-  ['monthlyFee', 'Monthly Tuition / Fee'],
-  ['discountPercent', 'Discount / %'],
-  ['discountAmount', 'Discount Amount'],
-  ['finalFee', 'Final Fee'],
-  ['previousYearArrears', 'Prv Year Arrs'],
-  ['nextYearArrears', 'Next Year Arrs'],
-  ['arrears', 'Arrears'],
-  ['received', 'Received'],
-  ['status', 'Enrolment Status'],
-  ['exemptionStatus', 'Fee Exemption / No Fee'],
-]
-
-export function ImportPage({
-  state = null, classes = [],
-  importType, setImportType,
-  importTerm, setImportTerm,
-  imported, errors, inspection = null, selectedSheet = '', mapping = {}, sheetConfig = {}, importScope = 'auto', importProgress = { percent: 0, stageText: '', current: 0, total: 0, status: 'idle' }, onReparse, onReparseFull,
-  resultImported, resultInspection, selectedResultSheet, onReparseResult,
-  onFile, onImport, onImportResults, onClearResults, onFixFamilies, onFixConflicts,
-  duplicateMode = 'overwrite', setDuplicateMode,
-  onRemoveWorkbookDuplicates, onRemoveExistingDuplicates,
-  importing = false, importError = ''
-}) {
-  const isResultMode = importType === 'result'
-  const sheetNames = isResultMode ? (resultInspection?.sheetNames || []) : (inspection?.sheetNames || [])
-  const activeSheet = isResultMode 
-    ? (selectedResultSheet || resultImported?.meta?.sheetName || sheetNames[0] || '')
-    : (selectedSheet || imported?.meta?.sheetName || sheetNames[0] || '')
-
-  const availableClasses = (classes || []).filter((c) => c !== 'All Classes')
-  const [templateClass, setTemplateClass] = useState(availableClasses[0] || 'Class 1')
-
-  const targetClassStudents = (state?.students || []).filter(
-    (s) => s.status !== 'Passed' && (templateClass === 'All Classes' || s.className === templateClass)
-  )
-  const defaultSubs = [
-    { subject: 'English', maxWritten: 100, maxOral: 50 },
-    { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
-    { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
-    { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
-    { subject: 'Science', maxWritten: 100, maxOral: 50 },
-    { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
-  ]
-  const targetClassSubjects = templateClass === 'All Classes'
-    ? defaultSubs
-    : (state?.settings?.subjectsByClass?.[templateClass] || defaultSubs)
-
-  const headers = inspection?.sheetsMeta?.[activeSheet]?.headers || imported?.meta?.headers || []
-  const currentMapping = Object.keys(mapping || {}).length ? mapping : (imported?.meta?.mapping || {})
-  const hasFamilyErrors = (errors || []).some((error) => error.message === 'Family ID is missing.')
-  const hasDuplicateErrors = (errors || []).some((error) => /appears more than once\./i.test(error.message))
-
-  const existingIdSet = useMemo(() => new Set(
-    (state?.students || []).map((s) => String(s.regNo || s.id || '').trim()).filter(Boolean)
-  ), [state?.students])
-
-  const workbookRegCounts = useMemo(() => {
-    const counts = new Map()
-    for (const s of imported?.students || []) {
-      const reg = String(s.regNo || s.id || '').trim()
-      if (reg) counts.set(reg, (counts.get(reg) || 0) + 1)
-    }
-    return counts
-  }, [imported?.students])
-
-  const existingMatches = useMemo(() => (
-    (imported?.students || []).filter((s) => existingIdSet.has(String(s.regNo || s.id || '').trim()))
-  ), [imported?.students, existingIdSet])
-
-  const newRecords = useMemo(() => (
-    (imported?.students || []).filter((s) => !existingIdSet.has(String(s.regNo || s.id || '').trim()))
-  ), [imported?.students, existingIdSet])
-
-  const effectiveImportCount = existingMatches.length > 0 && duplicateMode === 'skip'
-    ? newRecords.length
-    : (imported?.students?.length || 0)
-
-  const activeSheetConfig = Object.keys(sheetConfig || {}).length
-    ? sheetConfig
-    : (imported?.meta?.sheetConfig || {})
-  const isMultiSheet = Boolean(imported?.meta?.isMultiSheetImport || Object.keys(activeSheetConfig).length > 1)
-  const familyConflicts = imported?.familyConflicts || []
-  const conflictFamilyIdSet = useMemo(
-    () => new Set(familyConflicts.map((c) => c.familyId)),
-    [familyConflicts],
-  )
-  const multiSheetBillsCount = imported?.bills?.length || 0
-  const multiSheetPaymentsCount = imported?.payments?.length || 0
-  const multiSheetMarksCount = imported?.marks?.length || 0
-  const multiSheetMonths = imported?.meta?.monthsDetected || []
-  const multiSheetTerms = imported?.meta?.termsDetected || []
-  const hasAnyImportableData = effectiveImportCount > 0 || ((imported?.students?.length || 0) === 0 && (multiSheetBillsCount > 0 || multiSheetMarksCount > 0))
-
-  return (
-    <section className="panel import-panel space-y-5">
-      <div className="import-illustration"><div><Upload size={28} /></div></div>
-      <div>
-        <h2>Bring your Excel register along</h2>
-        <p>Choose what you want to import: Fee Register & Student records or Examination Results for a specific term.</p>
-      </div>
-
-      {/* Import Type Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-100 p-1.5 rounded-2xl">
-        <button
-          type="button"
-          onClick={() => setImportType('fee')}
-          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 ${
-            !isResultMode ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Users size={16} /> Fee Register & Students
-        </button>
-        <button
-          type="button"
-          onClick={() => setImportType('result')}
-          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 ${
-            isResultMode ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Award size={16} /> Examination Results
-        </button>
-      </div>
-
-      {isResultMode && (
-        <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
-          <label className="flex flex-col gap-1.5 text-xs font-bold text-blue-950">
-            Select Examination Term
-            <select
-              aria-label="Examination Term"
-              className="h-10 px-3 rounded-xl border border-blue-300 bg-white text-sm font-bold text-slate-900 shadow-sm"
-              value={importTerm}
-              onChange={(e) => {
-                setImportTerm(e.target.value)
-                if (resultImported) {
-                  onReparseResult?.({ term: e.target.value })
-                }
-              }}
-            >
-              <option value="First Term">First Term</option>
-              <option value="Mid Term">Mid Term</option>
-              <option value="Final Term">Final Term</option>
-            </select>
-          </label>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-[11px] text-blue-900 font-medium">
-              Importing exam results will update student marks for <strong>{importTerm}</strong>. Existing results for this term will be replaced.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm(`Are you sure you want to clear all exam marks for ${importTerm}?`)) {
-                  onClearResults?.(importTerm)
-                }
-              }}
-              className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-900 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5"
-            >
-              <Trash2 size={13} /> Clear {importTerm} Marks
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Class Result Excel Template Generator Card */}
-      {isResultMode && (
-        <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3.5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-            <div className="flex items-center gap-2">
-              <FileSpreadsheet className="text-emerald-600" size={20} />
-              <h3 className="text-sm font-bold text-slate-800">Download Class Marks Excel Template (.xlsx)</h3>
-            </div>
-            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-              Genuine Excel Sheet (.xlsx)
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <label className="flex flex-col gap-1 text-xs font-bold text-slate-700">
-              Select Class for Template
-              <select
-                aria-label="Select Class for Template"
-                className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 shadow-sm"
-                value={templateClass}
-                onChange={(e) => setTemplateClass(e.target.value)}
-              >
-                <option value="All Classes">All Classes</option>
-                {availableClasses.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              onClick={() => downloadClassResultExcel({ state, className: templateClass, term: importTerm })}
-              className="h-10 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm"
-            >
-              <Download size={16} /> Download {templateClass} Result Sheet (.xlsx)
-            </button>
-          </div>
-
-          {/* Clear message / Class stats box */}
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold text-slate-800">
-              <span>Class: <span className="text-blue-700">{templateClass}</span></span>
-              <span>Total Students: <span className="text-blue-700">{targetClassStudents.length} enrolled students</span></span>
-              <span>Total Subjects: <span className="text-blue-700">{targetClassSubjects.length} subjects</span></span>
-            </div>
-            <p className="text-[11px] text-slate-600 font-medium">
-              <strong>Configured Subjects ({targetClassSubjects.length}):</strong> {targetClassSubjects.map(s => `${s.subject} (${s.maxWritten}W${s.maxOral ? `+${s.maxOral}O` : ''})`).join(', ')}
-            </p>
-            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-[11px] font-medium leading-relaxed">
-              💡 <strong>Zaroori Hidayat:</strong> Is Excel file mein sirf har student ke Written aur Oral marks enter karein. Aap mazeed naye subjects ke columns bhi add kar sakti hain. <strong>Total Marks, Percentage (%), Grade aur Class Position</strong> system upload hone ke baad khud bakhud calculate karega!
-            </div>
-          </div>
-        </div>
-      )}
-
-      <label className="upload-zone">
-        <Upload size={20} />
-        <span>
-          <strong>Choose an Excel workbook ({isResultMode ? 'Result Gazette' : 'Fee Register'})</strong>
-          <small>.xlsx, .xls, or .csv format · Works with standard or custom school sheets</small>
-        </span>
-        <input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} />
-      </label>
-
-      {/* Result Mode Preview */}
-      {isResultMode && resultImported && (
-        <div className="import-preview space-y-4">
-          <div className="preview-toolbar">
-            <strong>Preview: {resultImported.marks.length} exam marks found for {importTerm}</strong>
-            <span className="success-indicator">Ready to import</span>
-          </div>
-
-          {resultInspection && sheetNames.length > 0 && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
-                Worksheet to import
-                <select
-                  aria-label="Result Worksheet to import"
-                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
-                  value={activeSheet}
-                  onChange={(e) => onReparseResult?.({ sheetName: e.target.value, term: importTerm })}
-                >
-                  {sheetNames.map((name) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
-
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Reg. No.</th>
-                  <th>Subject</th>
-                  <th>Written</th>
-                  <th>Oral</th>
-                  <th>Term</th>
-                </tr>
-              </thead>
-              <tbody>
-                {resultImported.marks.slice(0, 15).map((m, idx) => (
-                  <tr key={idx}>
-                    <td>{m.studentId}</td>
-                    <td><strong>{m.subject}</strong></td>
-                    <td>{m.written} / {m.maxWritten}</td>
-                    <td>{m.oral} / {m.maxOral}</td>
-                    <td><span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-900">{m.term}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {importing && (
-            <div className="p-4 bg-blue-50 border border-blue-300 rounded-2xl space-y-3 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-extrabold text-blue-950">
-                <span>{importProgress.stageText || 'Importing exam marks...'}</span>
-                <span>{importProgress.percent}%</span>
-              </div>
-              <div className="w-full bg-blue-200 rounded-full h-3 overflow-hidden shadow-inner">
-                <div
-                  className="bg-blue-600 h-3 rounded-full transition-all duration-300"
-                  style={{ width: `${Math.max(5, importProgress.percent)}%` }}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-blue-900">
-                <span>Processed: <strong>{importProgress.current}</strong> / {importProgress.total} marks</span>
-                <span>Please keep this tab open.</span>
-              </div>
-            </div>
-          )}
-
-          {importError && (
-            <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900">
-              {importError}
-            </div>
-          )}
-
-          <button
-            type="button"
-            className="primary-button import-submit"
-            disabled={importing || !resultImported.marks.length}
-            onClick={onImportResults}
-          >
-            {importing ? (
-              <>
-                <RefreshCw size={17} className="animate-spin" />Importing to server ({importProgress.percent}%)… Please wait
-              </>
-            ) : (
-              <>
-                <CheckCircle2 size={17} />Import {resultImported.marks.length} exam marks for {importTerm}
-              </>
-            )}
-          </button>
-        </div>
-      )}
-
-      {/* Fee / Student Mode Preview */}
-      {!isResultMode && imported && (
-        <div className="import-preview space-y-4">
-          <div className="preview-toolbar">
-            <div className="flex flex-wrap items-center gap-2">
-              <strong>Preview: {imported.students.length} students found</strong>
-              {(() => {
-                const inactiveCount = (imported.students || []).filter((s) => (s.status || 'Active') !== 'Active').length
-                if (inactiveCount > 0) {
-                  const activeCount = imported.students.length - inactiveCount
-                  return (
-                    <span className="text-xs font-semibold text-slate-600">
-                      ({activeCount} active · {inactiveCount} left/passed out)
-                    </span>
-                  )
-                }
-                return null
-              })()}
-              {isMultiSheet && (multiSheetBillsCount > 0 || multiSheetMarksCount > 0) && (
-                <span className="text-xs font-bold text-blue-800">
-                  ({multiSheetBillsCount} monthly bills · {multiSheetMarksCount} exam marks)
-                </span>
-              )}
-            </div>
-            <span className={errors.length ? 'error-indicator' : 'success-indicator'}>
-              {errors.length ? `${errors.length} item${errors.length === 1 ? '' : 's'} need attention` : 'Ready to import'}
-            </span>
-          </div>
-
-          {imported.meta?.autoGeneratedRegNos && (
-            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs font-medium text-blue-900">
-              No Registration Number column was found in this sheet, so temporary Reg. Nos. were automatically generated. You can also map an existing column below.
-            </div>
-          )}
-
-          {isMultiSheet && Object.keys(activeSheetConfig).length > 0 && (
-            <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs sm:text-sm font-extrabold text-blue-950">
-                    Multi-Sheet Workbook Detected ({Object.keys(activeSheetConfig).length} tabs in one Excel file)
-                  </h4>
-                  <p className="text-[11px] font-medium text-blue-900 mt-0.5">
-                    {(imported.meta?.importScope || importScope) === IMPORT_SCOPE.ACTIVE_2026
-                      ? '2026 Active Integration Mode: imports ONLY active "2026" students (MAR–FEB fees), November "Fee Entry", and "Result Guazette" — excluding historical years (2025/2024/2023) & helper tabs.'
-                      : 'Review or adjust what each tab inside your workbook contains. Students, monthly fee history, arrears, fee structure, and class results will all be imported together.'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {onReparseFull && (
-                    <select
-                      aria-label="Workbook Integration Scope"
-                      className="h-8 px-2.5 rounded-xl border border-blue-300 bg-white text-[11px] font-bold text-blue-950"
-                      value={imported.meta?.importScope || (importScope === 'auto' ? IMPORT_SCOPE.ACTIVE_2026 : importScope)}
-                      onChange={(e) => {
-                        onReparseFull(null, { importScope: e.target.value, resetSheetRoles: true })
-                      }}
-                    >
-                      <option value={IMPORT_SCOPE.ACTIVE_2026}>2026 Active Only (Recommended)</option>
-                      <option value={IMPORT_SCOPE.ALL_YEARS}>All Years Archive</option>
-                    </select>
-                  )}
-                  <span className="text-[11px] font-bold bg-white border border-blue-200 text-blue-900 px-2.5 py-1 rounded-full">
-                    {multiSheetMonths.length ? `${multiSheetMonths.length} month${multiSheetMonths.length === 1 ? '' : 's'} · ` : ''}
-                    {multiSheetTerms.length ? `${multiSheetTerms.join(', ')}` : 'All sheets unified'}
-                  </span>
-                </div>
-              </div>
-
-              {(imported.meta?.excludedSheets?.length > 0 || imported.meta?.excludedInactiveCount > 0) && (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    {imported.meta?.excludedSheets?.length > 0 && (
-                      <>Excluded tabs ({imported.meta.excludedSheets.length}): <strong>{imported.meta.excludedSheets.join(', ')}</strong></>
-                    )}
-                    {imported.meta?.excludedSheets?.length > 0 && imported.meta?.excludedInactiveCount > 0 && ' · '}
-                    {imported.meta?.excludedInactiveCount > 0 && (
-                      <>{imported.meta.excludedInactiveCount} non-active rows skipped from 2026</>
-                    )}
-                  </span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Active Students</span>
-                  <strong className="text-sm text-slate-900">{imported.students.length}</strong>
-                </div>
-                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Unique Families</span>
-                  <strong className="text-sm text-slate-900">{imported.meta?.uniqueFamiliesCount ?? new Set(imported.students.map((s) => s.familyId).filter(Boolean)).size}</strong>
-                </div>
-                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Monthly Fee / Arrears</span>
-                  <strong className="text-sm text-slate-900">{multiSheetBillsCount} bills</strong>
-                </div>
-                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Recorded Payments</span>
-                  <strong className="text-sm text-slate-900">{multiSheetPaymentsCount}</strong>
-                </div>
-                <div className="p-2.5 bg-white rounded-xl border border-blue-100">
-                  <span className="block text-[10px] font-bold uppercase text-slate-500">Exam Marks</span>
-                  <strong className="text-sm text-slate-900">{multiSheetMarksCount} marks</strong>
-                </div>
-              </div>
-
-              <div className="table-wrap bg-white rounded-xl border border-blue-100">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Sheet Name</th>
-                      <th>Rows</th>
-                      <th>Sheet Role</th>
-                      <th>Month / Exam Term</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(activeSheetConfig).map(([sName, cfg]) => (
-                      <tr key={sName}>
-                        <td>
-                          <strong>{sName}</strong>
-                          {cfg.reason && <div className="text-[10px] text-slate-500">{cfg.reason}</div>}
-                        </td>
-                        <td>{cfg.rowCount || 0}</td>
-                        <td>
-                          <select
-                            aria-label={`Role for ${sName}`}
-                            className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"
-                            value={cfg.role || 'ignore'}
-                            onChange={(e) => {
-                              const nextRole = e.target.value
-                              onReparseFull?.({
-                                ...activeSheetConfig,
-                                [sName]: { ...cfg, role: nextRole },
-                              })
-                            }}
-                          >
-                            <option value="students">Student Register / Entry</option>
-                            <option value="fee_history">Monthly Fee / Arrears History</option>
-                            <option value="results">Exam Results / Gazette</option>
-                            <option value="fee_structure">Fee Structure Rates</option>
-                            <option value="ignore">Ignore / Skip</option>
-                          </select>
-                        </td>
-                        <td>
-                          {cfg.role === 'fee_history' ? (
-                            <input
-                              type="text"
-                              aria-label={`Month for ${sName}`}
-                              placeholder="e.g. October 2026"
-                              className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 w-36"
-                              value={cfg.month || ''}
-                              onChange={(e) => {
-                                onReparseFull?.({
-                                  ...activeSheetConfig,
-                                  [sName]: { ...cfg, month: e.target.value },
-                                })
-                              }}
-                            />
-                          ) : cfg.role === 'results' ? (
-                            <select
-                              aria-label={`Term for ${sName}`}
-                              className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
-                              value={cfg.term || importTerm}
-                              onChange={(e) => {
-                                onReparseFull?.({
-                                  ...activeSheetConfig,
-                                  [sName]: { ...cfg, term: e.target.value },
-                                })
-                              }}
-                            >
-                              <option value="First Term">First Term</option>
-                              <option value="Mid Term">Mid Term</option>
-                              <option value="Final Term">Final Term</option>
-                            </select>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {familyConflicts.length > 0 && (
-            <div role="alert" className="p-4 bg-rose-50 border border-rose-300 rounded-2xl space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs sm:text-sm font-extrabold text-rose-950">
-                    Father Name / Family ID Protection: {familyConflicts.length} Family ID conflict{familyConflicts.length === 1 ? '' : 's'} detected
-                  </h4>
-                  <p className="text-[11px] font-medium text-rose-900 mt-0.5">
-                    These Family IDs are shared with a different Father Name in the register or file. Fix them before importing so another family’s Father Name is never overwritten.
-                  </p>
-                </div>
-                {onFixConflicts && (
-                  <button type="button" className="secondary-button" onClick={onFixConflicts}>
-                    Fix Family ID conflicts automatically
-                  </button>
-                )}
-              </div>
-              <div className="space-y-1 text-[11px] text-rose-950">
-                {familyConflicts.slice(0, 6).map((c) => (
-                  <div key={c.familyId}>
-                    <strong>{c.familyId}:</strong> {c.fathers.join(' vs ')}
-                  </div>
-                ))}
-                {familyConflicts.length > 6 && (
-                  <div><strong>+{familyConflicts.length - 6} more Family ID conflicts</strong></div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {inspection && sheetNames.length > 0 && (!isMultiSheet || headers.length > 0) && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              {!isMultiSheet && (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-bold text-slate-700 min-w-[200px]">
-                      Worksheet to import
-                      <select
-                        aria-label="Worksheet to import"
-                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
-                        value={activeSheet}
-                        onChange={(e) => onReparse?.({ sheetName: e.target.value })}
-                      >
-                        {inspection.candidateStudentSheets?.length > 1 && (
-                          <option value="__ALL__">
-                            All Class Sheets Combined ({inspection.candidateStudentSheets.length} sheets, {inspection.combinedRowCount || 0} rows)
-                          </option>
-                        )}
-                        {sheetNames.map((name) => (
-                          <option key={name} value={name}>
-                            {name} ({inspection.sheetsMeta?.[name]?.rowCount || 0} rows)
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {imported.meta?.isStandardTemplate && (
-                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-                        Standard AMS Template Detected
-                      </span>
-                    )}
-                  </div>
-
-                  {activeSheet === '__ALL__' && imported.meta?.includedSheets?.length > 1 && (
-                    <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-900">
-                      Combined {imported.meta.includedSheets.length} sheets: {imported.meta.includedSheets.map((s) => `${s} (${inspection.sheetsMeta?.[s]?.rowCount || 0})`).join(', ')}
-                    </div>
-                  )}
-
-                  {activeSheet !== '__ALL__' && inspection.candidateStudentSheets?.length > 1 && (
-                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        This Excel file has {inspection.candidateStudentSheets.length} student sheets ({inspection.combinedRowCount} total rows). You are currently viewing only <strong>{activeSheet}</strong>.
-                      </span>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => onReparse?.({ sheetName: '__ALL__' })}
-                      >
-                        Combine all {inspection.candidateStudentSheets.length} sheets
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-
-              {headers.length > 0 && (
-                <details open={!imported.meta?.isStandardTemplate || errors.length > 0}>
-                  <summary className="cursor-pointer text-xs font-bold text-blue-800 select-none">
-                    Column mapping{isMultiSheet && activeSheet ? ` (${activeSheet})` : ''} ({Object.values(currentMapping).filter(Boolean).length} matched automatically — click to adjust)
-                  </summary>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3">
-                    {IMPORT_MAPPING_FIELDS.map(([field, label]) => (
-                      <label key={field} className="flex flex-col gap-1 text-[11px] font-bold text-slate-600">
-                        {label}
-                        <select
-                          aria-label={`Map ${label}`}
-                          className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
-                          value={currentMapping[field] || ''}
-                          onChange={(e) => {
-                            const updatedMapping = { ...currentMapping, [field]: e.target.value }
-                            if (isMultiSheet && onReparseFull) {
-                              onReparseFull(activeSheetConfig, { mapping: updatedMapping, mappingSheet: activeSheet })
-                            } else {
-                              onReparse?.({
-                                sheetName: activeSheet,
-                                mapping: updatedMapping,
-                              })
-                            }
-                          }}
-                        >
-                          <option value="">— Not in sheet —</option>
-                          {headers.map((h) => (
-                            <option key={h} value={h}>{h}</option>
-                          ))}
-                        </select>
-                      </label>
-                    ))}
-                  </div>
-                </details>
-              )}
-            </div>
-          )}
-
-          {errors.length > 0 && (
-            <div className="import-errors">
-              {errors.slice(0, 15).map((error, index) => (
-                <p key={index}><strong>Row {error.row}:</strong> {error.message}</p>
-              ))}
-              {errors.length > 15 && <p><strong>+{errors.length - 15} more items</strong> — click Fix below if Family IDs are missing.</p>}
-            </div>
-          )}
-
-          {(hasFamilyErrors || hasDuplicateErrors) && (
-            <div className="flex flex-wrap items-center gap-2">
-              {hasFamilyErrors && (
-                <button type="button" className="secondary-button" onClick={onFixFamilies}>
-                  Assign missing family IDs automatically
-                </button>
-              )}
-              {hasDuplicateErrors && onRemoveWorkbookDuplicates && (
-                <button type="button" className="secondary-button" onClick={onRemoveWorkbookDuplicates}>
-                  <Trash2 size={14} /> Remove duplicate rows from file
-                </button>
-              )}
-            </div>
-          )}
-
-          {existingMatches.length > 0 && (
-            <div className="p-4 bg-amber-50/90 border border-amber-300 rounded-2xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs sm:text-sm font-extrabold text-amber-950">
-                    Duplicate Check: {existingMatches.length} student{existingMatches.length === 1 ? '' : 's'} already in register · {newRecords.length} new
-                  </h4>
-                  <p className="text-[11px] font-medium text-amber-900 mt-0.5">
-                    Some Reg. Nos. from this Excel file already exist in your school register from an earlier import. Choose how to proceed:
-                  </p>
-                </div>
-                {onRemoveExistingDuplicates && (
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={onRemoveExistingDuplicates}
-                  >
-                    <Trash2 size={14} /> Remove {existingMatches.length} duplicate{existingMatches.length === 1 ? '' : 's'} from preview
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'overwrite' ? 'bg-white border-blue-600 ring-2 ring-blue-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
-                  <input
-                    type="radio"
-                    name="duplicateMode"
-                    value="overwrite"
-                    checked={duplicateMode === 'overwrite'}
-                    onChange={() => setDuplicateMode?.('overwrite')}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong className="block text-slate-900">Update duplicates & import all ({imported.students.length})</strong>
-                    <span className="text-[11px] text-slate-600">Updates {existingMatches.length} existing student{existingMatches.length === 1 ? '' : 's'} and adds {newRecords.length} new.</span>
-                  </span>
-                </label>
-
-                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'skip' ? 'bg-white border-blue-600 ring-2 ring-blue-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
-                  <input
-                    type="radio"
-                    name="duplicateMode"
-                    value="skip"
-                    checked={duplicateMode === 'skip'}
-                    onChange={() => setDuplicateMode?.('skip')}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong className="block text-slate-900">Skip duplicates & import new ({newRecords.length})</strong>
-                    <span className="text-[11px] text-slate-600">Keeps existing {existingMatches.length} unchanged and adds only new students.</span>
-                  </span>
-                </label>
-
-                <label className={`p-3 rounded-xl border cursor-pointer transition-all text-xs flex items-start gap-2 ${duplicateMode === 'replace' ? 'bg-white border-rose-600 ring-2 ring-rose-100' : 'bg-white/70 border-amber-200 hover:bg-white'}`}>
-                  <input
-                    type="radio"
-                    name="duplicateMode"
-                    value="replace"
-                    checked={duplicateMode === 'replace'}
-                    onChange={() => setDuplicateMode?.('replace')}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong className="block text-slate-900">Clear old data & import all ({imported.students.length})</strong>
-                    <span className="text-[11px] text-slate-600">Removes previously imported records first and imports all rows fresh.</span>
-                  </span>
-                </label>
-              </div>
-            </div>
-          )}
-
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Father name</th>
-                  <th>Family ID</th>
-                  <th>Class</th>
-                  <th>Reg. No.</th>
-                  <th>Status</th>
-                  {(existingIdSet.size > 0 || hasDuplicateErrors) && <th>Import check</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {imported.students.slice(0, 10).map((student, idx) => {
-                  const regKey = String(student.regNo || student.id || '').trim()
-                  const isFileDup = (workbookRegCounts.get(regKey) || 0) > 1
-                  const isExistingDup = existingIdSet.has(regKey)
-                  const hasFamConflict = conflictFamilyIdSet.has(String(student.familyId || '').trim())
-                  return (
-                    <tr key={`${student.id}-${idx}`}>
-                      <td>{student.name}</td>
-                      <td>{student.fatherName || '—'}</td>
-                      <td>
-                        {student.familyId ? (
-                          <span className={hasFamConflict ? 'text-rose-700 font-bold' : ''}>
-                            {student.familyId}{hasFamConflict ? ' (Conflict)' : ''}
-                          </span>
-                        ) : <span className="amount-red">Missing</span>}
-                      </td>
-                      <td>{student.className}</td>
-                      <td>{student.regNo}</td>
-                      <td>{student.status}</td>
-                      {(existingIdSet.size > 0 || hasDuplicateErrors) && (
-                        <td>
-                          {isFileDup ? (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-900">Duplicate in file</span>
-                          ) : isExistingDup ? (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">Already in register</span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-900">New</span>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {importError && (
-            <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-900">
-              {importError}
-            </div>
-          )}
-
-          {errors.length > 0 && (
-            <div role="status" className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-amber-950">
-              <span>
-                Import button is locked because {errors.length} row issue{errors.length === 1 ? '' : 's'} above need attention{hasFamilyErrors ? ' (missing Family IDs)' : hasDuplicateErrors ? ' (duplicate Reg. Nos.)' : ''}.
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                {hasFamilyErrors && (
-                  <button type="button" className="secondary-button" onClick={onFixFamilies}>
-                    Auto-fix missing Family IDs & unlock Import
-                  </button>
-                )}
-                {hasDuplicateErrors && onRemoveWorkbookDuplicates && (
-                  <button type="button" className="secondary-button" onClick={onRemoveWorkbookDuplicates}>
-                    Remove Duplicate Rows & unlock Import
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {existingMatches.length > 0 && duplicateMode === 'skip' && effectiveImportCount === 0 && (
-            <div role="status" className="p-3 bg-slate-100 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800">
-              All {imported.students.length} students in this file already exist in your school register. Select <strong>Update duplicates & import all</strong> or <strong>Clear old data & import all</strong> above to re-import them.
-            </div>
-          )}
-
-          {importing && (
-            <div className="p-4 bg-blue-50 border border-blue-300 rounded-2xl space-y-3 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-extrabold text-blue-950">
-                <span>{importProgress.stageText || 'Importing records...'}</span>
-                <span>{importProgress.percent}%</span>
-              </div>
-              <div className="w-full bg-blue-200 rounded-full h-3 overflow-hidden shadow-inner">
-                <div
-                  className="bg-blue-600 h-3 rounded-full transition-all duration-300"
-                  style={{ width: `${Math.max(5, importProgress.percent)}%` }}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between text-[11px] font-semibold text-blue-900">
-                <span>Processed: <strong>{importProgress.current}</strong> / {importProgress.total} records</span>
-                <span>Please keep this tab open.</span>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            className="primary-button import-submit"
-            disabled={importing || errors.length > 0 || !hasAnyImportableData}
-            onClick={onImport}
-          >
-            {importing ? (
-              <>
-                <RefreshCw size={17} className="animate-spin" />Importing to server ({importProgress.percent}%)… Please wait
-              </>
-            ) : (
-              <>
-                <CheckCircle2 size={17} />
-                {imported.students.length > 0
-                  ? (existingMatches.length > 0 && duplicateMode === 'skip'
-                      ? `Import ${effectiveImportCount} new students`
-                      : `Import ${imported.students.length} students`)
-                  : `Import ${multiSheetBillsCount} monthly bills & ${multiSheetMarksCount} marks`}
-              </>
-            )}
-          </button>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
-        <a className="sample-link" href="/AMS_Official_NovDec_2026.xlsx" download>
-          Download official 2026 fee register (.xlsx) <ChevronRight size={14} />
-        </a>
-        <button
-          type="button"
-          onClick={() => downloadClassResultExcel({ state, className: 'All Classes', term: importTerm })}
-          className="sample-link text-blue-700 font-bold flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
-        >
-          Download general exam result template (.xlsx) <ChevronRight size={14} />
-        </button>
-      </div>
-    </section>
   )
 }
 

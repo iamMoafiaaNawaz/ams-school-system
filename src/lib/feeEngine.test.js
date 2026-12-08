@@ -1,7 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import * as XLSX from 'xlsx'
 import {
   DEFAULT_FEE_RATES,
   DEFAULT_SETTINGS,
@@ -17,105 +14,75 @@ import {
   auditBills,
   naturalCompare,
 } from './feeEngine.js'
-import { parseWorkbook } from '../data/adapter.js'
 
 describe('feeEngine - Pure Logic & Calculations', () => {
-  const dummyBuffer = readFileSync(join(process.cwd(), 'reference/AMS_Dummy_Data.xlsx'))
-  const parsedData = parseWorkbook(dummyBuffer)
+  const syntheticStudents = [
+    { id: '26001', regNo: '26001', name: 'Scholar One', familyId: 'F1', className: 'Ten', admissionDate: '2022-04-01', other: 100, status: 'Active' },
+    { id: '26002', regNo: '26002', name: 'Sibling A', familyId: 'F2', className: 'Six', admissionDate: '2021-04-01', status: 'Active' },
+    { id: '26003', regNo: '26003', name: 'Sibling B', familyId: 'F2', className: 'Four', admissionDate: '2023-04-01', status: 'Active' },
+    { id: '26004', regNo: '26004', name: 'Sibling C', familyId: 'F2', className: 'Two', admissionDate: '2025-04-01', status: 'Active' },
+    { id: '26005', regNo: '26005', name: 'Orphan Pupil', familyId: 'F3', className: 'PGS', exemptionStatus: 'Orphan', status: 'Active' },
+    { id: '26006', regNo: '26006', name: 'Staff Pupil', familyId: 'F4', className: 'Nursery', exemptionStatus: 'Staff Child', status: 'Active' },
+  ]
 
-  describe('1. Spot-check against reference/AMS_Dummy_Data.xlsx for all 30 students', () => {
-    it('matches the Final Fee column exactly for all 30 students', () => {
-      const wb = XLSX.read(dummyBuffer, { type: 'buffer' })
-      const feeEntryRows = XLSX.utils
-        .sheet_to_json(wb.Sheets['Fee Entry'])
-        .filter((r) => r.Name && r['Reg. No.'])
-
-      expect(feeEntryRows).toHaveLength(30)
-
-      // Group active students by family
+  describe('1. Synthetic billing scenarios & negative arrears carry-over', () => {
+    it('verifies tuition, paper fund, sibling 50% discount, and No Fee exemptions', () => {
       const familyMap = new Map()
-      for (const s of parsedData.students) {
-        const fid = s.familyId || 'unknown'
+      for (const s of syntheticStudents) {
+        const fid = s.familyId
         if (!familyMap.has(fid)) familyMap.set(fid, [])
         familyMap.get(fid).push(s)
       }
 
-      const discrepancies = []
+      const b1 = calculateStudentMonthlyBill(syntheticStudents[0], familyMap.get('F1'), DEFAULT_SETTINGS, 'October 2026')
+      expect(b1.tuition).toBe(2000)
+      expect(b1.paperFund).toBe(500)
+      expect(b1.other).toBe(100)
+      expect(b1.totalPayable).toBe(2600)
 
-      for (const row of feeEntryRows) {
-        const regNo = String(row['Reg. No.'])
-        const student = parsedData.students.find((s) => String(s.regNo) === regNo)
-        expect(student).toBeDefined()
+      const b4 = calculateStudentMonthlyBill(syntheticStudents[3], familyMap.get('F2'), DEFAULT_SETTINGS, 'October 2026')
+      expect(b4.tuition).toBe(1500)
+      expect(b4.siblingDiscount).toBe(750)
+      expect(b4.paperFund).toBe(500)
+      expect(b4.totalPayable).toBe(1250)
 
-        const siblings = familyMap.get(student.familyId) || [student]
-        const bill = calculateStudentMonthlyBill(
-          student,
-          siblings,
-          parsedData.settings || DEFAULT_SETTINGS,
-          'October 2026'
-        )
+      const b5 = calculateStudentMonthlyBill(syntheticStudents[4], familyMap.get('F3'), DEFAULT_SETTINGS, 'October 2026')
+      expect(b5.totalPayable).toBe(0)
+      expect(b5.status).toBe('No Fee')
+      expect(b5.noFee).toBe(true)
+      expect(canPrintVoucher(syntheticStudents[4])).toBe(false)
 
-        const expectedFinal = Number(row['Final Fee']) || 0
-        if (bill.totalPayable !== expectedFinal) {
-          discrepancies.push({
-            name: row.Name,
-            regNo,
-            expected: expectedFinal,
-            actual: bill.totalPayable,
-          })
-        }
-      }
-
-      expect(discrepancies).toEqual([])
+      const b6 = calculateStudentMonthlyBill(syntheticStudents[5], familyMap.get('F4'), DEFAULT_SETTINGS, 'October 2026')
+      expect(b6.totalPayable).toBe(0)
+      expect(b6.status).toBe('No Fee')
+      expect(canPrintVoucher(syntheticStudents[5])).toBe(false)
     })
 
-    it('verifies exact spot-checks for required students', () => {
-      const familyMap = new Map()
-      for (const s of parsedData.students) {
-        const fid = s.familyId || 'unknown'
-        if (!familyMap.has(fid)) familyMap.set(fid, [])
-        familyMap.get(fid).push(s)
-      }
+    it('carries forward negative arrears credits (-5000, -1500, -100) accurately without clamping', () => {
+      const novSettings = { ...DEFAULT_SETTINGS, paperFundMonths: [] }
+      const sOne = { id: 'c1', regNo: '26010', className: 'One', status: 'Active' }
 
-      // 1. Ali Aslam (Ten, 2000 tuition + 500 paper fund + 100 other = 2600)
-      const ali = parsedData.students.find((s) => s.name === 'Ali Aslam')
-      const aliBill = calculateStudentMonthlyBill(ali, familyMap.get(ali.familyId), DEFAULT_SETTINGS, 'October 2026')
-      expect(aliBill.tuition).toBe(2000)
-      expect(aliBill.paperFund).toBe(500)
-      expect(aliBill.other).toBe(100)
-      expect(aliBill.totalPayable).toBe(2600)
+      // -5000 credit + 1500 tuition = -3500
+      const bNeg = calculateStudentMonthlyBill(sOne, [sOne], novSettings, 'November 2026', { previousRemaining: -5000 })
+      expect(bNeg.arrears).toBe(-5000)
+      expect(bNeg.totalPayable).toBe(-3500)
+      expect(bNeg.remaining).toBe(-3500)
+      expect(bNeg.status).toBe('Paid')
 
-      // 2. Zainab Rashid (Two, 1500 tuition - 50% 3rd child (750) + 500 paper fund = 1250)
-      const zainab = parsedData.students.find((s) => s.name === 'Zainab Rashid')
-      const zainabBill = calculateStudentMonthlyBill(zainab, familyMap.get(zainab.familyId), DEFAULT_SETTINGS, 'October 2026')
-      expect(zainabBill.tuition).toBe(1500)
-      expect(zainabBill.siblingDiscount).toBe(750)
-      expect(zainabBill.paperFund).toBe(500)
-      expect(zainabBill.totalPayable).toBe(1250)
+      // -1500 credit + 1500 tuition = 0 ('Paid')
+      const bZero = calculateStudentMonthlyBill(sOne, [sOne], novSettings, 'November 2026', { previousRemaining: -1500 })
+      expect(bZero.arrears).toBe(-1500)
+      expect(bZero.totalPayable).toBe(0)
+      expect(bZero.remaining).toBe(0)
+      expect(bZero.status).toBe('Paid')
 
-      // 3. Areeba Imran (KG, 1200 tuition - 50% 3rd child (600) + 500 paper fund = 1100)
-      const areeba = parsedData.students.find((s) => s.name === 'Areeba Imran')
-      const areebaBill = calculateStudentMonthlyBill(areeba, familyMap.get(areeba.familyId), DEFAULT_SETTINGS, 'October 2026')
-      expect(areebaBill.tuition).toBe(1200)
-      expect(areebaBill.siblingDiscount).toBe(600)
-      expect(areebaBill.paperFund).toBe(500)
-      expect(areebaBill.totalPayable).toBe(1100)
-
-      // 4. Daniyal Abbas (PGS, Orphan = No Fee => 0)
-      const daniyal = parsedData.students.find((s) => s.name === 'Daniyal Abbas')
-      const daniyalBill = calculateStudentMonthlyBill(daniyal, familyMap.get(daniyal.familyId), DEFAULT_SETTINGS, 'October 2026')
-      expect(daniyalBill.totalPayable).toBe(0)
-      expect(daniyalBill.status).toBe('No Fee')
-      expect(daniyalBill.noFee).toBe(true)
-      expect(canPrintVoucher(daniyal)).toBe(false)
-
-      // 5. Hussain Muneer (Nursery, Staff Child = No Fee => 0)
-      const hussain = parsedData.students.find((s) => s.name === 'Hussain Muneer')
-      const hussainBill = calculateStudentMonthlyBill(hussain, familyMap.get(hussain.familyId), DEFAULT_SETTINGS, 'October 2026')
-      expect(hussainBill.totalPayable).toBe(0)
-      expect(hussainBill.status).toBe('No Fee')
-      expect(hussainBill.noFee).toBe(true)
-      expect(canPrintVoucher(hussain)).toBe(false)
+      // -100 credit + 1200 KG tuition = 1100
+      const sKg = { id: 'c2', regNo: '26011', className: 'KG', status: 'Active' }
+      const bPos = calculateStudentMonthlyBill(sKg, [sKg], novSettings, 'November 2026', { previousRemaining: -100 })
+      expect(bPos.arrears).toBe(-100)
+      expect(bPos.totalPayable).toBe(1100)
+      expect(bPos.remaining).toBe(1100)
+      expect(bPos.status).toBe('Unpaid')
     })
   })
 
@@ -303,24 +270,23 @@ describe('feeEngine - Pure Logic & Calculations', () => {
 
   describe('7. Fee Audit verification', () => {
     it('audits bills against fee engine rules and reports all verified', () => {
-      // Build bills for all 30 students using feeEngine
       const familyMap = new Map()
-      for (const s of parsedData.students) {
+      for (const s of syntheticStudents) {
         const fid = s.familyId || 'unknown'
         if (!familyMap.has(fid)) familyMap.set(fid, [])
         familyMap.get(fid).push(s)
       }
 
-      const generatedBills = parsedData.students.map((student) => {
+      const generatedBills = syntheticStudents.map((student) => {
         const siblings = familyMap.get(student.familyId) || [student]
         return calculateStudentMonthlyBill(student, siblings, DEFAULT_SETTINGS, 'October 2026')
       })
 
-      const report = auditBills(parsedData.students, DEFAULT_SETTINGS, generatedBills, [], 'October 2026')
+      const report = auditBills(syntheticStudents, DEFAULT_SETTINGS, generatedBills, [], 'October 2026')
       expect(report.matches).toBe(true)
-      expect(report.verifiedCount).toBe(30)
-      expect(report.totalCount).toBe(30)
-      expect(report.message).toBe('All fees verified: 30 of 30 students match the fee engine rules')
+      expect(report.verifiedCount).toBe(syntheticStudents.length)
+      expect(report.totalCount).toBe(syntheticStudents.length)
+      expect(report.message).toBe(`All fees verified: ${syntheticStudents.length} of ${syntheticStudents.length} students match the fee engine rules`)
     })
   })
 

@@ -152,8 +152,14 @@ function createAppsScriptHarness() {
       computeDigest: (_alg, input) => crypto.createHash('sha256').update(String(input)).digest(),
       base64EncodeWebSafe: (buf) =>
         Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
-      formatDate: (date) => {
+      formatDate: (date, tz, pattern) => {
         const d = new Date(date)
+        if (pattern === 'MMMM yyyy') {
+          return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: tz || 'Asia/Karachi' }).format(d)
+        }
+        if (pattern === 'yyyy-MM-dd_HH-mm') {
+          return d.toISOString().slice(0, 16).replace('T', '_').replace(':', '-')
+        }
         return d.toISOString().slice(0, 10)
       },
     },
@@ -173,10 +179,15 @@ function createAppsScriptHarness() {
   return {
     api: context,
     sheets,
+    cache,
     getFlushCount: () => flushCount,
     callGet(params) {
       const out = context.doGet({ parameter: params })
-      return JSON.parse(out.getContent())
+      const text = out.getContent()
+      if (params.callback && text.startsWith(params.callback + '(')) {
+        return JSON.parse(text.slice(params.callback.length + 1, -2))
+      }
+      return JSON.parse(text)
     },
     callPost(action, data = {}, token = '') {
       const out = context.doPost({
@@ -187,18 +198,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs end-to-end simulation', () => {
-  it('initializes sheets, Owner + Admin auth, restores 268-student seed, preserves string settings & Fee_Structure rates across getAllData', () => {
+describe('backend/Code.gs v2.1.0 simulation', () => {
+  it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
-    // Before setup: ping reports sheets not ready
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toMatchObject({ ok: true, sheetsReady: false, hasOwner: false, hasAdmin: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: false })
+    expect(initialPing.hasOwner).toBeUndefined()
+    expect(initialPing.hasAdmin).toBeUndefined()
 
-    // Run setupQuickStart (creates tabs, Owner & Admin)
+    const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: false })
+
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toMatchObject({ ok: true, sheetsReady: true, hasOwner: true, hasAdmin: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.1.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.1.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -206,22 +221,40 @@ describe('backend/Code.gs end-to-end simulation', () => {
 
     const ownerLogin = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
     expect(ownerLogin.ok).toBe(true)
+    expect(ownerLogin.data.expiresAt).toBeTruthy()
     const ownerToken = ownerLogin.data.token
 
     const adminLogin = gas.callPost('login', { name: 'Clerk', password: 'admin@1234', role: 'Admin' })
     expect(adminLogin.ok).toBe(true)
     const adminToken = adminLogin.data.token
 
-    // Restore full official 268-student dataset as Owner
-    const official = JSON.parse(
-      readFileSync(resolve(process.cwd(), 'public/AMS_Official_NovDec_2026.json'), 'utf8'),
-    )
-    const restoreRes = gas.callPost('restoreBackup', { backup: official }, ownerToken)
-    expect(restoreRes.ok).toBe(true)
-    expect(restoreRes.data.students).toBe(268)
-    expect(restoreRes.data.bills).toBe(536)
+    const syntheticBackup = {
+      families: [
+        { Family_ID: 'F0001', Father_Name: 'Synthetic Father 1', Contact_No: '03000000001', Address: 'Campus Road' },
+        { Family_ID: 'F0002', Father_Name: 'Synthetic Father 2', Contact_No: '03000000002', Address: 'Model Town' },
+      ],
+      students: [
+        { id: '26001', regNo: '26001', name: 'Synthetic Student A', sex: 'Male', familyId: 'F0001', className: 'Eight', rollNo: '1', status: 'Active' },
+        { id: '26002', regNo: '26002', name: 'Synthetic Student B', sex: 'Female', familyId: 'F0002', className: 'One', rollNo: '1', status: 'Active' },
+      ],
+      bills: [
+        { id: '26001-November-2026', studentId: '26001', month: 'November 2026', tuition: 1800, siblingDiscount: 0, paperFund: 0, examFee: 0, other: 0, arrears: 0, totalPayable: 1800, received: 0, remaining: 1800, paymentStatus: 'Unpaid', receiptNo: 1 },
+        { id: '26002-November-2026', studentId: '26002', month: 'November 2026', tuition: 1500, siblingDiscount: 0, paperFund: 0, examFee: 0, other: 0, arrears: -5000, totalPayable: -3500, received: 0, remaining: -3500, paymentStatus: 'Paid', receiptNo: 2 },
+      ],
+      payments: [],
+      marks: [],
+      settings: {
+        feeRates: { Nursery: 1200, KG: 1200, One: 1500, Eight: 1800 },
+        paperFundRates: { One: 500, Eight: 500 },
+        examFeeRates: { One: 0, Eight: 0 },
+      },
+    }
 
-    // Save Settings with string leading zeros, fee rates, paperFundRates, examFeeRates, pass percentages
+    const restoreRes = gas.callPost('restoreBackup', { backup: syntheticBackup }, ownerToken)
+    expect(restoreRes.ok).toBe(true)
+    expect(restoreRes.data.students).toBe(2)
+
+    // Save Settings with leading zeros, feeRates, paperFundRates, examFeeRates
     const saveRes = gas.callPost(
       'saveSettings',
       {
@@ -233,21 +266,21 @@ describe('backend/Code.gs end-to-end simulation', () => {
           passPercentage: 45,
           defaultSubjectPassPercent: 40,
           subjectPassPercentage: 40,
-          feeRates: { ...official.settings.feeRates, Eight: 2250 },
-          paperFundRates: { ...(official.settings.paperFundRates || {}), Eight: 650 },
-          examFeeRates: { ...(official.settings.examFeeRates || {}), Eight: 350 },
+          feeRates: { ...syntheticBackup.settings.feeRates, Eight: 2250 },
+          paperFundRates: { ...syntheticBackup.settings.paperFundRates, Eight: 650 },
+          examFeeRates: { ...syntheticBackup.settings.examFeeRates, Eight: 350 },
         },
       },
       ownerToken,
     )
     expect(saveRes.ok).toBe(true)
 
-    // Admin is blocked from changing Owner-only settings
+    // Admin blocked from Owner-only settings
     const blockedAdminSave = gas.callPost('saveSettings', { settings: { schoolName: 'Hijacked' } }, adminToken)
     expect(blockedAdminSave.ok).toBe(false)
     expect(blockedAdminSave.error).toMatch(/Owner/i)
 
-    // Admin IS allowed to save Admin evaluation / fee settings
+    // Admin allowed to save evaluation settings
     const allowedAdminSave = gas.callPost(
       'saveSettings',
       { settings: { overallPassPercentage: 42, defaultSubjectPassPercent: 35 } },
@@ -255,16 +288,14 @@ describe('backend/Code.gs end-to-end simulation', () => {
     )
     expect(allowedAdminSave.ok).toBe(true)
 
-    // Read full state back as another device and confirm exact parity
-    const allDataRes = gas.callPost('getAllData', {}, ownerToken)
+    // Cross-device JSONP read confirms exact parity and dataVersion
+    const allDataRes = gas.callGet({ action: 'getAllData', token: ownerToken, callback: 'cbAll' })
     expect(allDataRes.ok).toBe(true)
     const loaded = allDataRes.data
-    expect(loaded.students).toHaveLength(268)
-    expect(loaded.families).toHaveLength(158)
-    expect(loaded.bills).toHaveLength(536)
-    expect(loaded.marks).toHaveLength(0)
-    expect(loaded.advanceCredits).toHaveLength(9)
-    expect(loaded._officialSeedVersion).toBe(official._officialSeedVersion || 'nov-dec-2026-v1')
+    expect(loaded.students).toHaveLength(2)
+    expect(loaded.families).toHaveLength(2)
+    expect(loaded.bills).toHaveLength(2)
+    expect(loaded.dataVersion).toBeGreaterThanOrEqual(3)
     expect(loaded.settings.schoolName).toBe('AMS Model School Main')
     expect(loaded.settings.schoolPhone).toBe('03001234567')
     expect(loaded.settings.numberingPrefix).toBe('01')
@@ -275,4 +306,111 @@ describe('backend/Code.gs end-to-end simulation', () => {
     expect(loaded.settings.examFeeRates.Eight).toBe(350)
     expect(gas.getFlushCount()).toBeGreaterThanOrEqual(3)
   })
+
+  it('tracks dataVersion across writes, refreshes sliding TTL, and returns SESSION_EXPIRED on evicted tokens', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Owner User', 'secret123', 'Admin User', 'secret456')
+    const { data: { token } } = gas.callPost('login', { name: 'Owner User', password: 'secret123', role: 'Owner' })
+
+    const v1 = gas.callGet({ action: 'getVersion', token, callback: 'cbV1' })
+    expect(v1.ok).toBe(true)
+    const initialVer = v1.data.dataVersion
+
+    const s1 = gas.callPost('saveStudent', {
+      mode: 'create',
+      student: { id: '26101', regNo: '26101', name: 'Test Pupil', fatherName: 'Test Parent', className: 'One', sex: 'Male' },
+    }, token)
+    expect(s1.ok).toBe(true)
+
+    const v2 = gas.callGet({ action: 'getVersion', token, callback: 'cbV2' })
+    expect(v2.data.dataVersion).toBeGreaterThan(initialVer)
+
+    // Evict token from cache -> SESSION_EXPIRED code returned cleanly
+    gas.cache.delete('ams-session-' + token)
+    const expiredGet = gas.callGet({ action: 'getAllData', token, callback: 'cbExpired' })
+    expect(expiredGet).toMatchObject({ ok: false, code: 'SESSION_EXPIRED' })
+    const expiredPost = gas.callPost('saveSettings', { settings: { schoolName: 'Blocked' } }, token)
+    expect(expiredPost).toMatchObject({ ok: false, code: 'SESSION_EXPIRED' })
+  })
+
+  it('maps columns by header name cleanly when sheet columns are reordered or contain extra columns', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Owner User', 'secret123', 'Admin User', 'secret456')
+    const { data: { token } } = gas.callPost('login', { name: 'Owner User', password: 'secret123', role: 'Owner' })
+
+    // Reorder Students headers and insert an extra custom column
+    const studentsSheet = gas.sheets.get('Students')
+    studentsSheet._rows[0] = ['Class', 'Extra_Notes', 'Name', 'Student_ID', 'Family_ID', 'Sex', 'Status', 'Roll_No', 'Discount_Percent', 'Exemption_Status']
+    studentsSheet._rows.push(['Four', 'Scholarship', 'Reordered Pupil', '26201', 'F010', 'Female', 'Active', '3', '0', ''])
+
+    const allData = gas.callGet({ action: 'getAllData', token, callback: 'cbReordered' })
+    expect(allData.ok).toBe(true)
+    const found = allData.data.students.find((s) => s.regNo === '26201')
+    expect(found).toMatchObject({
+      regNo: '26201',
+      name: 'Reordered Pupil',
+      className: 'Four',
+      familyId: 'F010',
+      sex: 'Female',
+      rollNo: '3',
+    })
+  })
+
+  it('carries negative Remaining/Arrears credit across months during generateBills and recalculateBills', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Owner User', 'secret123', 'Admin User', 'secret456')
+    const { data: { token } } = gas.callPost('login', { name: 'Owner User', password: 'secret123', role: 'Owner' })
+
+    const restoreRes = gas.callPost('restoreBackup', {
+      backup: {
+        settings: { feeRates: { One: 1500, KG: 1200 }, paperFundMonths: [], examFeeMonths: [] },
+        families: [
+          { Family_ID: 'F1', Father_Name: 'Parent 1' },
+          { Family_ID: 'F2', Father_Name: 'Parent 2' },
+          { Family_ID: 'F3', Father_Name: 'Parent 3' },
+        ],
+        students: [
+          { id: '26301', regNo: '26301', name: 'Heavy Credit', fatherName: 'Parent 1', familyId: 'F1', className: 'One', sex: 'Male', status: 'Active' },
+          { id: '26302', regNo: '26302', name: 'Exact Credit', fatherName: 'Parent 2', familyId: 'F2', className: 'One', sex: 'Male', status: 'Active' },
+          { id: '26303', regNo: '26303', name: 'Small Credit', fatherName: 'Parent 3', familyId: 'F3', className: 'KG', sex: 'Female', status: 'Active' },
+        ],
+        bills: [
+          { id: '26301-November-2026', studentId: '26301', month: 'November 2026', tuition: 1500, totalPayable: -5000, received: 0, remaining: -5000, paymentStatus: 'Paid', receiptNo: 1 },
+          { id: '26302-November-2026', studentId: '26302', month: 'November 2026', tuition: 1500, totalPayable: -1500, received: 0, remaining: -1500, paymentStatus: 'Paid', receiptNo: 2 },
+          { id: '26303-November-2026', studentId: '26303', month: 'November 2026', tuition: 1200, totalPayable: -100, received: 0, remaining: -100, paymentStatus: 'Paid', receiptNo: 3 },
+        ],
+        payments: [],
+        marks: [],
+      },
+    }, token)
+    expect(restoreRes.ok).toBe(true)
+
+    const genRes = gas.callPost('generateBills', { month: 'December 2026' }, token)
+    expect(genRes.ok).toBe(true)
+    expect(genRes.data.generated).toBe(3)
+
+    const loaded = gas.callGet({ action: 'getAllData', token, callback: 'cbNeg' }).data
+    const dec1 = loaded.bills.find((b) => b.studentId === '26301' && b.month === 'December 2026')
+    const dec2 = loaded.bills.find((b) => b.studentId === '26302' && b.month === 'December 2026')
+    const dec3 = loaded.bills.find((b) => b.studentId === '26303' && b.month === 'December 2026')
+
+    // -5000 + 1500 = -3500
+    expect(dec1).toMatchObject({ arrears: -5000, totalPayable: -3500, remaining: -3500, paymentStatus: 'Paid' })
+    // -1500 + 1500 = 0 Paid
+    expect(dec2).toMatchObject({ arrears: -1500, totalPayable: 0, remaining: 0, paymentStatus: 'Paid' })
+    // -100 + 1200 = 1100 Unpaid
+    expect(dec3).toMatchObject({ arrears: -100, totalPayable: 1100, remaining: 1100, paymentStatus: 'Unpaid' })
+
+    // Recalculate preserves negative arrears math
+    const recalcRes = gas.callPost('recalculateBills', { month: 'December 2026' }, token)
+    expect(recalcRes.ok).toBe(true)
+    const afterRecalc = gas.callGet({ action: 'getAllData', token, callback: 'cbRecalc' }).data
+    expect(afterRecalc.bills.find((b) => b.studentId === '26301' && b.month === 'December 2026')).toMatchObject({
+      arrears: -5000,
+      totalPayable: -3500,
+      remaining: -3500,
+      paymentStatus: 'Paid',
+    })
+  })
 })
+

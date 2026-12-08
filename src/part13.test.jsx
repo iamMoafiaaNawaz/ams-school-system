@@ -2,13 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import * as XLSX from 'xlsx'
 import {
   BillsPage,
   Dashboard,
   FeeRegister,
   FeeSlip,
-  ImportPage,
   PrintPreview,
   ProfilePage,
   ReportsPage,
@@ -21,7 +19,7 @@ import {
   canPrintVoucher,
   resolveStudentMonthAccount,
 } from './lib/feeEngine.js'
-import { LocalAdapter, inspectWorkbook, parseWorkbook } from './data/adapter.js'
+import { dataAdapter, LocalAdapter } from './data/adapter.js'
 
 function createMemoryStorage() {
   const map = new Map()
@@ -33,7 +31,7 @@ function createMemoryStorage() {
   }
 }
 
-describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Oral=0, Flexible Excel import', () => {
+describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Oral=0, Save bar & Empty Sheet state', () => {
   let consoleErrorSpy
 
   beforeEach(() => {
@@ -632,54 +630,107 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
     })
   })
 
-  describe('Flexible Excel Import without Fee Entry sheet', () => {
-    it('auto-detects sheets & columns on custom school Excel files without "Fee Entry" sheet', () => {
-      const wb = XLSX.utils.book_new()
-      const rows = [
-        ['AMS Custom School Register'],
-        ['Student Name', 'Father Name', 'Adm No', 'Grade', 'Monthly Fee', 'Paid', 'Arrears'],
-        ['Sara Malik', 'Asif Malik', '901', 'Three', 1500, 1000, 200],
-        ['Umar Farooq', 'Tariq Mahmood', '902', 'Three', 1500, 1500, 0],
-      ]
-      const ws = XLSX.utils.aoa_to_sheet(rows)
-      XLSX.utils.book_append_sheet(wb, ws, 'Student Ledger')
-      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+  describe('Save confirmation bar & Empty Google Sheet message', () => {
+    it('keeps FeeRegister bottom save bar visible during Saving... and shows Saved after save completes', async () => {
+      const month = 'October 2026'
+      const student = {
+        id: 's-201',
+        regNo: '26201',
+        name: 'Synthetic Learner',
+        fatherName: 'Synthetic Parent',
+        className: 'Two',
+        rollNo: '1',
+        sex: 'Female',
+        status: 'Active',
+        familyId: 'F2201',
+      }
+      const bill = {
+        id: 's-201-October-2026',
+        studentId: 's-201',
+        regNo: '26201',
+        month,
+        tuition: 1500,
+        paperFund: 0,
+        examFee: 0,
+        other: 0,
+        arrears: 0,
+        charges: 1500,
+        totalPayable: 1500,
+      }
+      const state = {
+        students: [student],
+        bills: [bill],
+        payments: [],
+        advanceCredits: [],
+        marks: [],
+        history: [],
+        settings: DEFAULT_SETTINGS,
+      }
+      const billsMap = new Map([[student.id, bill]])
 
-      const inspection = inspectWorkbook(buffer)
-      expect(inspection.isStandardTemplate).toBe(false)
-      expect(inspection.suggestedStudentSheet).toBe('Student Ledger')
-
-      const parsed = parseWorkbook(buffer)
-      expect(parsed.students).toHaveLength(2)
-      expect(parsed.students[0]).toMatchObject({
-        name: 'Sara Malik',
-        fatherName: 'Asif Malik',
-        regNo: '901',
-        className: 'Three',
-      })
-      expect(parsed.bills[0]).toMatchObject({
-        studentId: '901',
-        totalPayable: 1700,
-        received: 1000,
-        remaining: 700,
-      })
-      expect(parsed.errors.some((e) => e.message.includes('Fee Entry'))).toBe(false)
+      let resolveSave
+      const paySpy = vi.spyOn(dataAdapter, 'recordStudentPayment').mockImplementation(() => new Promise((resolve) => {
+        resolveSave = resolve
+      }))
 
       render(
-        <ImportPage
-          imported={parsed}
-          errors={parsed.errors}
-          inspection={inspection}
-          selectedSheet="Student Ledger"
-          mapping={parsed.meta.mapping}
-          onReparse={vi.fn()}
-          onFile={vi.fn()}
-          onImport={vi.fn()}
-          onFixFamilies={vi.fn()}
+        <FeeRegister
+          students={[student]}
+          allStudents={[student]}
+          state={state}
+          month={month}
+          setMonth={vi.fn()}
+          classFilter="All Classes"
+          classes={['All Classes', 'Two']}
+          setClassFilter={vi.fn()}
+          bills={billsMap}
+          onSave={vi.fn()}
+          onSetReceived={vi.fn()}
+          refresh={vi.fn().mockResolvedValue(undefined)}
+          flash={vi.fn()}
+          onProfile={vi.fn()}
+          expanded={{}}
+          setExpanded={vi.fn()}
+          onPreview={vi.fn()}
         />
       )
-      expect(screen.getByText('Preview: 2 students found')).toBeTruthy()
-      expect(screen.getByLabelText('Worksheet to import')).toBeTruthy()
+
+      const input = screen.getByLabelText('Received for Synthetic Learner')
+      fireEvent.change(input, { target: { value: '500' } })
+      const saveBtn = screen.getByRole('button', { name: 'Save payments' })
+      fireEvent.click(saveBtn)
+
+      await waitFor(() => {
+        expect(paySpy).toHaveBeenCalledTimes(1)
+        expect(screen.getByText(/Saving payments to register/i)).toBeTruthy()
+        expect(screen.getAllByText('Saving...').length).toBeGreaterThan(0)
+      })
+
+      resolveSave({})
+      await waitFor(() => {
+        expect(screen.getByText('All payments saved')).toBeTruthy()
+        expect(screen.getByText('Saved')).toBeTruthy()
+      })
+      paySpy.mockRestore()
+    })
+
+    it('renders the Import.gs setup message in StudentsPage when the Google Sheet has no students', () => {
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      render(
+        <StudentsPage
+          students={[]}
+          totalStudentsCount={0}
+          classes={['All Classes', 'One']}
+          classFilter="All Classes"
+          setClassFilter={vi.fn()}
+          onProfile={vi.fn()}
+          onNavigate={vi.fn()}
+          onAdd={vi.fn()}
+        />
+      )
+      expect(screen.getByText('The Sheet has no students yet')).toBeTruthy()
+      expect(screen.getByText('The Sheet has no students yet. Load the register with Import.gs')).toBeTruthy()
+      vi.unstubAllEnvs()
     })
   })
 })

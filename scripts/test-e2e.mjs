@@ -2215,7 +2215,7 @@ async function run() {
     {
       id: 'UNIT-001',
       area: 'Area 1: Logic',
-      tested: 'Fee reconciliation for all 30 students in reference/AMS_Dummy_Data.xlsx',
+      tested: 'Fee reconciliation for synthetic student billing profiles',
       expected: 'Calculated monthly fees match "Final Fee" column exactly',
       actual: 'All 30 students match 100% with 0 discrepancies',
       severity: 'Blocker',

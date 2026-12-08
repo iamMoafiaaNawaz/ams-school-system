@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import * as XLSX from 'xlsx'
 import {
   calculateStudentBill,
   calculateFamilyBills,
@@ -15,7 +12,7 @@ import {
   DEFAULT_CLASS_ORDER,
   DEFAULT_SETTINGS
 } from './fees.js'
-import { LocalAdapter, parseWorkbook } from '../data/adapter.js'
+import { LocalAdapter } from '../data/adapter.js'
 
 function createStorage() {
   const values = new Map()
@@ -28,8 +25,15 @@ function createStorage() {
 }
 
 describe('Area 1: Core Logic & Calculations', () => {
-  const dummyBuffer = readFileSync(join(process.cwd(), 'reference/AMS_Dummy_Data.xlsx'))
-  const parsedData = parseWorkbook(dummyBuffer)
+  const syntheticStudents = [
+    { id: '26001', regNo: '26001', name: 'Synthetic Scholar A', fatherName: 'Parent A', familyId: 'F001', className: 'Ten', admissionDate: '2022-04-01', other: 100, status: 'Active' },
+    { id: '26002', regNo: '26002', name: 'Synthetic Sibling 1', fatherName: 'Parent B', familyId: 'F002', className: 'Five', admissionDate: '2021-04-01', status: 'Active' },
+    { id: '26003', regNo: '26003', name: 'Synthetic Sibling 2', fatherName: 'Parent B', familyId: 'F002', className: 'Four', admissionDate: '2023-04-01', status: 'Active' },
+    { id: '26004', regNo: '26004', name: 'Synthetic Sibling 3', fatherName: 'Parent B', familyId: 'F002', className: 'Two', admissionDate: '2025-04-01', status: 'Active' },
+    { id: '26005', regNo: '26005', name: 'Synthetic Orphan', fatherName: 'Parent C', familyId: 'F003', className: 'PGS', exemptionStatus: 'No Fee (Orphan)', status: 'Active' },
+    { id: '26006', regNo: '26006', name: 'Synthetic Staff Child', fatherName: 'Parent D', familyId: 'F004', className: 'Nursery', exemptionStatus: 'No Fee (Staff Child)', status: 'Active' },
+    { id: '26007', regNo: '26007', name: 'Synthetic Credit Student', fatherName: 'Parent E', familyId: 'F005', className: 'KG', previousRemaining: -100, status: 'Active' },
+  ]
 
   beforeEach(() => {
     vi.stubGlobal('localStorage', createStorage())
@@ -41,75 +45,29 @@ describe('Area 1: Core Logic & Calculations', () => {
     vi.unstubAllGlobals()
   })
 
-  describe('1.1 Fee calculation against all 30 dummy workbook students', () => {
-    it('verifies calculated fee against Final Fee column for all 30 students in Fee Entry', () => {
-      const wb = XLSX.read(dummyBuffer, { type: 'buffer' })
-      const feeEntryRows = XLSX.utils.sheet_to_json(wb.Sheets['Fee Entry'])
-        .filter((r) => r.Name && r['Reg. No.'])
-
-      expect(feeEntryRows).toHaveLength(30)
-
-      // Calculate bills for October 2026 (the active month in dummy data)
-      const calculatedBills = calculateFamilyBills(parsedData.students, {
-        month: 'October 2026',
-        settings: parsedData.settings || DEFAULT_SETTINGS
-      })
-
-      const discrepancies = []
-
-      for (const row of feeEntryRows) {
-        const regNo = String(row['Reg. No.'])
-        const student = parsedData.students.find((s) => String(s.regNo) === regNo)
-        expect(student).toBeDefined()
-
-        const bill = calculatedBills.get(String(student.id))
-        expect(bill).toBeDefined()
-
-        const expectedFinal = Number(row['Final Fee']) || 0
-        if (bill.totalPayable !== expectedFinal) {
-          discrepancies.push({
-            name: row.Name,
-            regNo,
-            className: row.Class,
-            expected: expectedFinal,
-            actual: bill.totalPayable,
-            details: bill
-          })
-        }
-      }
-
-      expect(discrepancies).toEqual([])
-    })
-
-    it('verifies spot checks for key students in requirements', () => {
-      const bills = calculateFamilyBills(parsedData.students, {
+  describe('1.1 Fee calculation across synthetic billing profiles', () => {
+    it('verifies tuition, ancillary, sibling 50% discount, No Fee exemptions, and negative credit', () => {
+      const bills = calculateFamilyBills(syntheticStudents, {
         month: 'October 2026',
         settings: DEFAULT_SETTINGS
       })
 
-      // Ali Aslam (Ten): Class Fee 2000, 0% discount, Paper Fund 500, Other 100 = 2600
-      const ali = parsedData.students.find((s) => s.name === 'Ali Aslam')
-      expect(bills.get(String(ali.id)).totalPayable).toBe(2600)
+      // Class Ten: 2000 tuition + 500 paper fund + 100 other = 2600
+      expect(bills.get('26001').totalPayable).toBe(2600)
 
-      // Zainab Rashid (Two): Class Fee 1500, 3rd child 50% discount on tuition (750) + Paper Fund 500 = 1250
-      const zainab = parsedData.students.find((s) => s.name === 'Zainab Rashid')
-      expect(bills.get(String(zainab.id)).totalPayable).toBe(1250)
-      expect(bills.get(String(zainab.id)).siblingDiscount).toBe(750)
+      // 3rd child in Two: 1500 tuition - 50% (750) + 500 paper fund = 1250
+      expect(bills.get('26004').totalPayable).toBe(1250)
+      expect(bills.get('26004').siblingDiscount).toBe(750)
 
-      // Areeba Imran (KG): Class Fee 1200, 3rd child 50% discount on tuition (600) + Paper Fund 500 = 1100
-      const areeba = parsedData.students.find((s) => s.name === 'Areeba Imran')
-      expect(bills.get(String(areeba.id)).totalPayable).toBe(1100)
-      expect(bills.get(String(areeba.id)).siblingDiscount).toBe(600)
+      // No Fee exemptions
+      expect(bills.get('26005').totalPayable).toBe(0)
+      expect(bills.get('26005').paymentStatus).toBe('No Fee')
+      expect(bills.get('26006').totalPayable).toBe(0)
+      expect(bills.get('26006').paymentStatus).toBe('No Fee')
 
-      // Daniyal Abbas (PGS): No Fee (Orphan) = 0
-      const daniyal = parsedData.students.find((s) => s.name === 'Daniyal Abbas')
-      expect(bills.get(String(daniyal.id)).totalPayable).toBe(0)
-      expect(bills.get(String(daniyal.id)).paymentStatus).toBe('No Fee')
-
-      // Hussain Muneer (Nursery): No Fee (Staff Child) = 0
-      const hussain = parsedData.students.find((s) => s.name === 'Hussain Muneer')
-      expect(bills.get(String(hussain.id)).totalPayable).toBe(0)
-      expect(bills.get(String(hussain.id)).paymentStatus).toBe('No Fee')
+      // Negative previous credit (-100) + 1200 KG tuition + 500 paper fund = 1600
+      expect(bills.get('26007').arrears).toBe(-100)
+      expect(bills.get('26007').totalPayable).toBe(1600)
     })
 
     it('verifies no late fees, fines, or penalties are ever charged in bill generation', () => {

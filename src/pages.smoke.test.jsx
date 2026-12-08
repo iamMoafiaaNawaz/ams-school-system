@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { render } from '@testing-library/react'
 import { LocalAdapter } from './data/adapter.js'
 import {
+  Login,
   Dashboard,
   StudentsPage,
   ProfilePage,
@@ -13,10 +15,9 @@ import {
   SettingsPage,
   ReportsPage,
   HistoryPage,
-  ImportPage,
 } from './App.jsx'
 
-describe('Smoke test all 11 pages with demo data', () => {
+describe('Smoke test all 11 pages with local test fixtures', () => {
   let state
   let adapter
   let activeStudents
@@ -244,18 +245,12 @@ describe('Smoke test all 11 pages with demo data', () => {
     expect(container.querySelector('h1')?.textContent).toContain('History')
   })
 
-  it('renders Excel Import (ImportPage) without throwing or logging console.error', () => {
+  it('renders Login without throwing or logging console.error', () => {
     const { container } = render(
-      <ImportPage
-        imported={null}
-        errors={[]}
-        onFile={vi.fn()}
-        onImport={vi.fn()}
-        onFixFamilies={vi.fn()}
-      />
+      <Login onLogin={vi.fn()} settings={state.settings} />
     )
     expect(container).toBeDefined()
-    expect(container.textContent.toLowerCase()).toContain('import')
+    expect(container.textContent).toContain('Welcome back')
   })
 })
 
@@ -504,16 +499,11 @@ describe('Smoke test all 11 pages with legacy / old-shape data missing fields', 
     expect(container).toBeDefined()
   })
 
-  it('renders ImportPage with legacy data without throwing or logging console.error', () => {
+  it('renders Login with legacy settings without throwing or logging console.error', () => {
     const { container } = render(
-      <ImportPage
-        imported={null}
-        errors={[]}
-        onFile={vi.fn()}
-        onImport={vi.fn()}
-        onFixFamilies={vi.fn()}
-      />
+      <Login onLogin={vi.fn()} settings={legacyState.settings} />
     )
     expect(container).toBeDefined()
+    expect(container.textContent).toContain('Welcome back')
   })
 })

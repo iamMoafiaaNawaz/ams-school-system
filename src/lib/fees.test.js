@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { assignMissingFamilyIds, parseWorkbook } from '../data/adapter.js'
 import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateReceivedFromPayments, calculateStudentBill, computeBillPaymentFields, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber } from './fees.js'
 
 describe('school fee calculations', () => {
@@ -128,22 +126,29 @@ describe('school fee calculations', () => {
     expect(excludedRule.percentage).toBeCloseTo(83.33, 2)
   })
 
-  it('loads all students, fee bills, exemption statuses, and results from the supplied workbook', () => {
-    const workbook = readFileSync(new URL('../../public/AMS_Dummy_Data.xlsx', import.meta.url))
-    const data = parseWorkbook(workbook)
-    expect(data.errors).toEqual([])
-    expect(data.students).toHaveLength(30)
-    expect(data.bills).toHaveLength(30)
-    expect(data.marks).toHaveLength(180)
-    expect(data.bills.reduce((total, bill) => total + bill.received, 0)).toBe(7100)
-    expect(data.bills.filter((bill) => bill.received > 0).map((bill) => bill.received)).toEqual([2600, 2500, 2000])
-    expect(data.payments.reduce((total, payment) => total + payment.amount, 0)).toBe(7100)
-    expect(data.students.filter((student) => student.exemptionStatus)).toHaveLength(2)
-    expect(data.bills.filter((bill) => bill.siblingDiscountApplied)).toHaveLength(2)
-    expect(data.bills.filter((bill) => bill.noFee).every((bill) => bill.totalPayable === 0)).toBe(true)
-    const fixed = assignMissingFamilyIds(data)
-    expect(fixed.errors).toEqual([])
-    expect(fixed.students.every((student) => student.familyId)).toBe(true)
+  it('carries negative credit arrears forward across months without clamping to zero', () => {
+    const creditStudent = { class: 'One' }
+    const creditSettings = { ...DEFAULT_SETTINGS, paperFundMonths: [] }
+    // -5000 advance credit + 1500 tuition = -3500 totalPayable & remaining
+    const b1 = calculateStudentBill(creditStudent, { month: 'November 2026', previousRemaining: -5000, feeRates: { One: 1500 }, settings: creditSettings })
+    expect(b1.arrears).toBe(-5000)
+    expect(b1.totalPayable).toBe(-3500)
+    expect(b1.remaining).toBe(-3500)
+    expect(b1.paymentStatus).toBe('Paid')
+
+    // -100 credit + 1200 tuition = 1100 due
+    const b2 = calculateStudentBill({ class: 'KG' }, { month: 'November 2026', previousRemaining: -100, feeRates: { KG: 1200 }, settings: creditSettings })
+    expect(b2.arrears).toBe(-100)
+    expect(b2.totalPayable).toBe(1100)
+    expect(b2.remaining).toBe(1100)
+    expect(b2.paymentStatus).toBe('Unpaid')
+
+    // Exact credit -1500 + 1500 tuition = 0 Paid
+    const b3 = calculateStudentBill(creditStudent, { month: 'November 2026', previousRemaining: -1500, feeRates: { One: 1500 }, settings: creditSettings })
+    expect(b3.arrears).toBe(-1500)
+    expect(b3.totalPayable).toBe(0)
+    expect(b3.remaining).toBe(0)
+    expect(b3.paymentStatus).toBe('Paid')
   })
 
   it('derives received, remaining and status from payments array as single source of truth', () => {

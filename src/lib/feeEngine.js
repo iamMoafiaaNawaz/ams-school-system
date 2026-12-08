@@ -34,6 +34,10 @@ export const DEFAULT_SETTINGS = {
 }
 
 const money = (v) => Math.max(0, Number(v) || 0)
+const signedAmount = (v) => {
+  const parsed = Number(v)
+  return Number.isFinite(parsed) ? parsed : 0
+}
 
 /**
  * Natural alphanumeric comparator (e.g. 'A26002' before 'A26010')
@@ -333,7 +337,7 @@ export function calculateAncillaryCharges(student, settings = DEFAULT_SETTINGS, 
     ? money(schedule.examFeeRates?.[className] ?? settings?.examFeeRates?.[className] ?? settings?.examFeeRate ?? 0)
     : 0
 
-  const other = money(student?.other ?? 0)
+  const other = money(student?.other ?? student?.otherFee ?? 0)
 
   return { paperFund, examFee, other }
 }
@@ -385,22 +389,23 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
 
   const charges = netTuition + paperFund + examFee + other
 
-  // Arrears computation: from previousBill or openingArrears
+  // Arrears computation: from previousBill or openingArrears (supports negative advance credit carry-over)
   let arrears = 0
   if (options.previousBill) {
-    const prevTotal = money(options.previousBill.totalPayable)
+    const prevTotal = signedAmount(options.previousBill.totalPayable)
     const prevRecv = money(options.previousBill.received ?? options.previousBill.alreadyReceived)
-    arrears = Math.max(0, prevTotal - prevRecv)
+    arrears = prevTotal < 0 ? prevTotal - prevRecv : Math.max(0, prevTotal - prevRecv)
   } else if (options.previousRemaining !== undefined) {
-    arrears = money(options.previousRemaining)
+    arrears = signedAmount(options.previousRemaining)
   } else if (options.openingArrears !== undefined) {
-    arrears = money(options.openingArrears)
+    arrears = signedAmount(options.openingArrears)
   } else {
-    arrears = money(student.previousRemaining ?? 0)
+    arrears = signedAmount(student.previousRemaining ?? 0)
   }
 
-  const advanceCredit = Math.min(charges + arrears, money(options.advanceCredit ?? 0))
-  const totalPayable = Math.max(0, charges + arrears - advanceCredit)
+  const grossNet = charges + arrears
+  const advanceCredit = grossNet > 0 ? Math.min(grossNet, money(options.advanceCredit ?? 0)) : 0
+  const totalPayable = grossNet - advanceCredit
 
   // Single source of truth for payments
   let alreadyReceived = 0
@@ -412,9 +417,11 @@ export function calculateStudentMonthlyBill(student, activeFamilyStudents = [], 
     alreadyReceived = money(options.received)
   }
 
-  const remaining = Math.max(0, totalPayable - alreadyReceived)
-  const excessAmount = Math.max(0, alreadyReceived - totalPayable)
-  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0 || advanceCreditApplied > 0)
+  const remaining = totalPayable < 0 ? totalPayable - alreadyReceived : Math.max(0, totalPayable - alreadyReceived)
+  const excessAmount = totalPayable < 0 ? alreadyReceived : Math.max(0, alreadyReceived - totalPayable)
+  const status = totalPayable < 0
+    ? 'Paid'
+    : remaining === 0 && (totalPayable > 0 || alreadyReceived > 0 || advanceCredit > 0 || arrears < 0)
     ? 'Paid'
     : alreadyReceived > 0
     ? 'Partial'
@@ -484,7 +491,7 @@ export function deriveStudentAccount(bill = {}, paymentsForStudentMonth = [], op
     }
   }
 
-  const arrears = money(b.arrears)
+  const arrears = signedAmount(b.arrears)
   const rawCharges = b.charges !== undefined
     ? money(b.charges)
     : Math.max(0, money(b.tuition) - money(b.siblingDiscount ?? b.discountAmount))
@@ -492,14 +499,18 @@ export function deriveStudentAccount(bill = {}, paymentsForStudentMonth = [], op
   const billHasAdvanceCredit = b.advanceCreditApplied !== undefined || b.advanceCredit !== undefined
   const advanceCreditApplied = money(b.advanceCreditApplied ?? b.advanceCredit ?? options.advanceCreditApplied ?? 0)
   const basePayable = b.totalPayable !== undefined
-    ? money(b.totalPayable)
-    : Math.max(0, rawCharges + arrears - (billHasAdvanceCredit ? advanceCreditApplied : 0))
+    ? signedAmount(b.totalPayable)
+    : (rawCharges + arrears - (billHasAdvanceCredit ? advanceCreditApplied : 0))
   const extraCreditToApply = billHasAdvanceCredit ? 0 : money(options.advanceCreditApplied ?? 0)
-  const totalPayable = Math.max(0, basePayable - extraCreditToApply)
+  const totalPayable = extraCreditToApply > 0
+    ? (basePayable > 0 ? Math.max(0, basePayable - extraCreditToApply) : basePayable)
+    : basePayable
 
-  const remaining = Math.max(0, totalPayable - alreadyReceived)
-  const excessAmount = Math.max(0, alreadyReceived - totalPayable)
-  const status = remaining === 0 && (totalPayable > 0 || alreadyReceived > 0)
+  const remaining = totalPayable < 0 ? totalPayable - alreadyReceived : Math.max(0, totalPayable - alreadyReceived)
+  const excessAmount = totalPayable < 0 ? alreadyReceived : Math.max(0, alreadyReceived - totalPayable)
+  const status = totalPayable < 0
+    ? 'Paid'
+    : remaining === 0 && (totalPayable > 0 || alreadyReceived > 0 || advanceCreditApplied > 0)
     ? 'Paid'
     : alreadyReceived > 0
     ? 'Partial'

@@ -2,7 +2,6 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import * as XLSX from 'xlsx';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 
@@ -201,32 +200,6 @@ async function run() {
     throw new Error('13.3 Overpayment remained flagged after carrying excess forward as credit');
   }
   console.log('13.3 PASS: Owner Fee Audit detected and resolved overpayment with advance credit.');
-
-  // =========================================================================
-  // Flexible Real Excel Workbook Import (No "Fee Entry" Sheet)
-  // =========================================================================
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([
-    ['Student Name', 'Father Name', 'Adm No', 'Class', 'Monthly Fee', 'Paid'],
-    ['Hina Tariq', 'Tariq Ali', '8801', 'Five', 1500, 500],
-    ['Bilal Tariq', 'Tariq Ali', '8802', 'Two', 1500, 1500],
-  ]);
-  XLSX.utils.book_append_sheet(wb, ws, 'Custom School Data');
-  const tmpFile = path.join(os.tmpdir(), `ams-custom-import-${Date.now()}.xlsx`);
-  fs.writeFileSync(tmpFile, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
-
-  await page.locator('.sidebar button:has-text("Excel Import")').first().click();
-  await page.waitForTimeout(600);
-  await page.locator('input[type="file"]').setInputFiles(tmpFile);
-  await page.waitForTimeout(800);
-  fs.unlinkSync(tmpFile);
-
-  const previewHeading = await page.locator('.preview-toolbar').innerText();
-  console.log(`Excel Import Preview: ${previewHeading}`);
-  if (!previewHeading.includes('2 students found') || previewHeading.includes('Fee Entry')) {
-    throw new Error(`Flexible Excel import failed: ${previewHeading}`);
-  }
-  console.log('Excel Import PASS: Custom workbook without "Fee Entry" sheet parsed & previewed cleanly.');
 
   await browser.close();
 

@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import * as XLSX from 'xlsx'
-import { FeeRegister, ImportPage, PrintPreview, ResultsPage } from './App.jsx'
-import { inspectWorkbook, parseWorkbook } from './data/adapter.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { FeeRegister, Login, PrintPreview, ResultsPage, SettingsPage } from './App.jsx'
+import { dataAdapter } from './data/adapter.js'
 import {
   DEFAULT_SETTINGS,
   canPrintVoucher,
@@ -14,6 +13,8 @@ import {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
 })
 
 describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears Register Tab', () => {
@@ -166,237 +167,76 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
     })
   })
 
-  describe('14.4 ImportPage Error Feedback, Family ID Unlock Banner & Loading State', () => {
-    it('explains why Import is locked when Family IDs are missing and shows busy/error states cleanly', () => {
-      const onFixFamilies = vi.fn()
-      const onImport = vi.fn()
-      const imported = {
-        students: [
-          { id: '101', regNo: '101', name: 'Ayesha', fatherName: '', familyId: '', className: 'One', status: 'Active' },
-        ],
-      }
-      const errors = [{ row: 2, message: 'Family ID is missing.' }]
-
-      const { rerender } = render(
-        <ImportPage
-          importType="fee"
-          setImportType={vi.fn()}
-          importTerm="First Term"
-          setImportTerm={vi.fn()}
-          imported={imported}
-          errors={errors}
-          onFile={vi.fn()}
-          onImport={onImport}
-          onFixFamilies={onFixFamilies}
-          importing={false}
-          importError=""
-        />
-      )
-
-      expect(screen.getByText(/Import button is locked because 1 row issue above need attention \(missing Family IDs\)/i)).toBeTruthy()
-      const unlockBtn = screen.getByRole('button', { name: 'Auto-fix missing Family IDs & unlock Import' })
-      fireEvent.click(unlockBtn)
-      expect(onFixFamilies).toHaveBeenCalledTimes(1)
-      expect(screen.getByRole('button', { name: /Import 1 students/i }).disabled).toBe(true)
-
-      rerender(
-        <ImportPage
-          importType="fee"
-          setImportType={vi.fn()}
-          importTerm="First Term"
-          setImportTerm={vi.fn()}
-          imported={{ students: [{ ...imported.students[0], familyId: 'F0001' }] }}
-          errors={[]}
-          onFile={vi.fn()}
-          onImport={onImport}
-          onFixFamilies={onFixFamilies}
-          importing={true}
-          importError="Import failed: Missing or duplicate Reg. No. 101"
-        />
-      )
-
-      expect(screen.getByRole('alert').textContent).toContain('Missing or duplicate Reg. No. 101')
-      const busyBtn = screen.getByRole('button', { name: /Importing to server/i })
-      expect(busyBtn.disabled).toBe(true)
-    })
-
-    it('combines multi-sheet class tabs automatically and never confuses Father Name with Student Name', () => {
-      const wb = XLSX.utils.book_new()
-      const nurSheet = XLSX.utils.aoa_to_sheet([
-        ['Sr#', "Father's Name", "Student's Name", 'Adm #', 'Monthly Fee'],
-        ['1', 'Imran Khan', 'Zainab Imran', '401', '1200'],
-        ['2', 'Tariq Ali', 'Bilal Tariq', '402', '1200'],
-      ])
-      const prepSheet = XLSX.utils.aoa_to_sheet([
-        ['Sr#', "Father's Name", "Student's Name", 'Adm #', 'Monthly Fee'],
-        ['1', 'Saeed Ahmed', 'Hina Saeed', '403', '1400'],
-        ['2', 'Kashif Raza', 'Saad Kashif', '404', '1400'],
-      ])
-      XLSX.utils.book_append_sheet(wb, nurSheet, 'Nursery')
-      XLSX.utils.book_append_sheet(wb, prepSheet, 'Prep')
-      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
-
-      const inspection = inspectWorkbook(buffer)
-      expect(inspection.shouldDefaultCombine).toBe(true)
-      expect(inspection.candidateStudentSheets).toEqual(['Nursery', 'Prep'])
-
-      const parsed = parseWorkbook(buffer)
-      expect(parsed.meta.sheetName).toBe('__ALL__')
-      expect(parsed.students).toHaveLength(4)
-      expect(parsed.students[0]).toMatchObject({
-        name: 'Zainab Imran',
-        fatherName: 'Imran Khan',
-        regNo: '401',
-        className: 'Nursery',
+  describe('14.4 Login Sheets Mode & Owner Connection Diagnostics', () => {
+    it('renders Login in sheets mode without leaking setup booleans, displays sessionBanner, and shows sheetsReady notice', async () => {
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+      const checkSpy = vi.spyOn(dataAdapter, 'checkConnection').mockResolvedValue({
+        connected: true,
+        urlValid: true,
+        host: 'script.google.com',
+        version: '2.1.0',
+        sheetsReady: false,
+        get: { ok: true, version: '2.1.0', sheetsReady: false, latencyMs: 120 },
+        post: { ok: true, version: '2.1.0', sheetsReady: false, latencyMs: 145 },
+        message: '',
       })
-      expect(parsed.students[2]).toMatchObject({
-        name: 'Hina Saeed',
-        fatherName: 'Saeed Ahmed',
-        regNo: '403',
-        className: 'Prep',
-      })
-    })
-
-    it('detects inline class headings, skips repeated header rows, and propagates vertically merged Father Name', () => {
-      const wb = XLSX.utils.book_new()
-      const ws = XLSX.utils.aoa_to_sheet([
-        ['Sr#', 'Student Name', 'Father Name', 'Reg No', 'Monthly Fee'],
-        ['Class One'],
-        ['1', 'Ayesha Noor', 'Noor Muhammad', '501', '1500'],
-        ['2', 'Ali Noor', '', '502', '1500'],
-        ['Class Two'],
-        ['Sr#', 'Student Name', 'Father Name', 'Reg No', 'Monthly Fee'],
-        ['1', 'Hamza Iqbal', 'Iqbal Hussain', '503', '1600'],
-      ])
-      ws['!merges'] = [{ s: { r: 2, c: 2 }, e: { r: 3, c: 2 } }]
-      XLSX.utils.book_append_sheet(wb, ws, 'All Students')
-      const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
-
-      const parsed = parseWorkbook(buffer)
-      expect(parsed.students).toHaveLength(3)
-      expect(parsed.students[0]).toMatchObject({ name: 'Ayesha Noor', fatherName: 'Noor Muhammad', className: 'One' })
-      expect(parsed.students[1]).toMatchObject({ name: 'Ali Noor', fatherName: 'Noor Muhammad', className: 'One' })
-      expect(parsed.students[2]).toMatchObject({ name: 'Hamza Iqbal', fatherName: 'Iqbal Hussain', className: 'Two' })
-    })
-
-    it('offers one-click duplicate removal and duplicate mode options when records already exist', () => {
-      const onRemoveWorkbookDuplicates = vi.fn()
-      const onRemoveExistingDuplicates = vi.fn()
-      const setDuplicateMode = vi.fn()
-
-      const importedWithFileDupes = {
-        students: [
-          { id: '101', regNo: '101', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
-          { id: '101', regNo: '101', name: 'Ayesha Copy', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
-          { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
-        ],
-      }
-
-      const { rerender } = render(
-        <ImportPage
-          state={{ students: [{ id: '101', regNo: '101', name: 'Ayesha' }] }}
-          importType="fee"
-          setImportType={vi.fn()}
-          importTerm="First Term"
-          setImportTerm={vi.fn()}
-          imported={importedWithFileDupes}
-          errors={[{ row: 'multiple', message: 'Reg. No. 101 appears more than once.' }]}
-          onFile={vi.fn()}
-          onImport={vi.fn()}
-          onFixFamilies={vi.fn()}
-          duplicateMode="overwrite"
-          setDuplicateMode={setDuplicateMode}
-          onRemoveWorkbookDuplicates={onRemoveWorkbookDuplicates}
-          onRemoveExistingDuplicates={onRemoveExistingDuplicates}
-        />
-      )
-
-      const removeFileDupBtn = screen.getByRole('button', { name: /Remove duplicate rows from file/i })
-      fireEvent.click(removeFileDupBtn)
-      expect(onRemoveWorkbookDuplicates).toHaveBeenCalledTimes(1)
-
-      rerender(
-        <ImportPage
-          state={{ students: [{ id: '101', regNo: '101', name: 'Ayesha' }] }}
-          importType="fee"
-          setImportType={vi.fn()}
-          importTerm="First Term"
-          setImportTerm={vi.fn()}
-          imported={{
-            students: [
-              { id: '101', regNo: '101', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
-              { id: '102', regNo: '102', name: 'Bilal', fatherName: 'Saeed', familyId: 'F0002', className: 'One', status: 'Active' },
-            ],
-          }}
-          errors={[]}
-          onFile={vi.fn()}
-          onImport={vi.fn()}
-          onFixFamilies={vi.fn()}
-          duplicateMode="overwrite"
-          setDuplicateMode={setDuplicateMode}
-          onRemoveWorkbookDuplicates={onRemoveWorkbookDuplicates}
-          onRemoveExistingDuplicates={onRemoveExistingDuplicates}
-        />
-      )
-
-      expect(screen.getByText(/Duplicate Check: 1 student already in register · 1 new/i)).toBeTruthy()
-      const removeExistingBtn = screen.getByRole('button', { name: /Remove 1 duplicate from preview/i })
-      fireEvent.click(removeExistingBtn)
-      expect(onRemoveExistingDuplicates).toHaveBeenCalledTimes(1)
-
-      const skipRadio = screen.getByRole('radio', { name: /Skip duplicates & import new/i })
-      fireEvent.click(skipRadio)
-      expect(setDuplicateMode).toHaveBeenCalledWith('skip')
-    })
-
-    it('renders Multi-Sheet Workbook Integrator and Family ID conflict resolution button', () => {
-      const onFixConflicts = vi.fn()
-      const onReparseFull = vi.fn()
-      const imported = {
-        students: [
-          { id: '26060', regNo: '26060', name: 'Zoya Bilal', fatherName: 'Bilal Ahmed', familyId: 'F0001', className: 'One', status: 'Active' },
-        ],
-        bills: [{ id: '26060-October-2026', studentId: '26060', month: 'October 2026', totalPayable: 1500 }],
-        payments: [],
-        marks: [{ id: '26060-First Term-English', studentId: '26060', term: 'First Term', subject: 'English', written: 88 }],
-        familyConflicts: [{ familyId: 'F0001', fathers: ['Imran Khan', 'Bilal Ahmed'], students: ['Ali Raza', 'Zoya Bilal'] }],
-        meta: {
-          isMultiSheetImport: true,
-          monthsDetected: ['October 2026'],
-          termsDetected: ['First Term'],
-          sheetConfig: {
-            Entry: { role: 'students', month: '', term: 'First Term', rowCount: 1, reason: 'Student & fee entry sheet' },
-            'Oct Fee': { role: 'fee_history', month: 'October 2026', term: 'First Term', rowCount: 1, reason: 'Monthly fee history' },
-            Gazette: { role: 'results', month: '', term: 'First Term', rowCount: 1, reason: 'Examination marks / gazette sheet' },
-          },
-        },
-      }
 
       render(
-        <ImportPage
-          importType="fee"
-          setImportType={vi.fn()}
-          importTerm="First Term"
-          setImportTerm={vi.fn()}
-          imported={imported}
-          errors={[]}
-          onFile={vi.fn()}
-          onImport={vi.fn()}
-          onFixFamilies={vi.fn()}
-          onFixConflicts={onFixConflicts}
-          onReparseFull={onReparseFull}
+        <Login
+          onLogin={vi.fn()}
+          settings={DEFAULT_SETTINGS}
+          sessionBanner="Your session expired, please sign in again"
         />
       )
 
-      expect(screen.getByText(/Multi-Sheet Workbook Detected \(3 tabs in one Excel file\)/i)).toBeTruthy()
-      expect(screen.getByText(/1 monthly bills · 1 exam marks/i)).toBeTruthy()
-      expect(screen.getByText(/Father Name \/ Family ID Protection: 1 Family ID conflict detected/i)).toBeTruthy()
+      expect(screen.getByRole('alert').textContent).toContain('Your session expired, please sign in again')
+      await waitFor(() => {
+        expect(checkSpy).toHaveBeenCalled()
+        expect(screen.getByText(/Connected to School Google Sheet/i)).toBeTruthy()
+        expect(screen.getByText(/School Google Sheet tabs are not initialized yet/i)).toBeTruthy()
+      })
+      expect(screen.queryByText(/hasOwner/i)).toBeNull()
+      expect(screen.queryByText(/hasAdmin/i)).toBeNull()
+    })
 
-      fireEvent.click(screen.getByRole('button', { name: 'Fix Family ID conflicts automatically' }))
-      expect(onFixConflicts).toHaveBeenCalledTimes(1)
+    it('lets Owner run GET and POST Connection diagnostics inside SettingsPage', async () => {
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+      const checkSpy = vi.spyOn(dataAdapter, 'checkConnection').mockResolvedValue({
+        connected: true,
+        urlValid: true,
+        host: 'script.google.com',
+        version: '2.1.0',
+        sheetsReady: true,
+        get: { ok: true, version: '2.1.0', sheetsReady: true, host: 'script.google.com', latencyMs: 112 },
+        post: { ok: true, version: '2.1.0', sheetsReady: true, host: 'script.google.com', latencyMs: 184 },
+        message: '',
+      })
 
-      fireEvent.change(screen.getByLabelText('Role for Gazette'), { target: { value: 'ignore' } })
-      expect(onReparseFull).toHaveBeenCalledTimes(1)
+      render(
+        <SettingsPage
+          state={{ settings: DEFAULT_SETTINGS, students: [], bills: [], payments: [], marks: [], history: [] }}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          role="Owner"
+          username="School Owner"
+          onDirtyChange={vi.fn()}
+          initialSection="Connection"
+        />
+      )
+
+      const btn = screen.getByRole('button', { name: 'Test connection' })
+      fireEvent.click(btn)
+
+      await waitFor(() => {
+        expect(checkSpy).toHaveBeenCalledTimes(1)
+        expect(screen.getByText(/Connected cleanly · Script v2\.1\.0 · Sheets Ready/i)).toBeTruthy()
+        expect(screen.getByText('GET (JSONP Read Path)')).toBeTruthy()
+        expect(screen.getByText('POST (Write Path)')).toBeTruthy()
+        expect(screen.getByText('112 ms')).toBeTruthy()
+        expect(screen.getByText('184 ms')).toBeTruthy()
+      })
     })
   })
 })

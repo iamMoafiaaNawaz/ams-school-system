@@ -150,6 +150,10 @@ export const DEFAULT_SETTINGS = {
 }
 
 const money = (value) => Math.max(0, Number(value) || 0)
+const signedAmount = (value) => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
 
 export function feeScheduleForMonth(settings = DEFAULT_SETTINGS, month, fallback = DEFAULT_FEE_RATES) {
   const history = [...(settings?.feeRateHistory || [])]
@@ -190,13 +194,13 @@ export function calculateReceivedFromPayments(payments, studentIdOrRegNo, month)
   return matching.reduce((sum, p) => sum + Number(p.amount || 0), 0)
 }
 
-export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = false) {
-  const total = money(totalPayable)
+export function computeBillPaymentFields(totalPayable, receivedAmount, noFee = false, arrears = 0) {
+  const total = signedAmount(totalPayable)
   const received = money(receivedAmount)
-  const remaining = noFee ? 0 : Math.max(0, total - received)
+  const remaining = noFee ? 0 : (total < 0 ? total - received : Math.max(0, total - received))
   const paymentStatus = noFee
     ? 'No Fee'
-    : remaining === 0 && (total > 0 || received > 0)
+    : (total < 0 || (remaining === 0 && (total > 0 || received > 0 || signedAmount(arrears) < 0)))
     ? 'Paid'
     : received > 0
     ? 'Partial'
@@ -230,16 +234,16 @@ export function calculateStudentBill(student, options = {}) {
     ? money(ratesForMonth.examFeeRates?.[className] ?? settings.examFeeRates?.[className] ?? student.examFee ?? settings.examFeeRate)
     : 0
   const other = money(student.other)
-  const arrears = money(previousRemaining ?? student.previousRemaining)
+  const arrears = signedAmount(previousRemaining ?? student.previousRemaining ?? 0)
   const charges = noFee ? 0 : tuitionAfterDiscount + paperFund + examFee + other
   const grossPayable = noFee ? 0 : charges + arrears
-  const appliedCredit = noFee ? 0 : Math.min(grossPayable, money(advanceCredit))
-  const net = noFee ? 0 : Math.max(0, grossPayable - appliedCredit)
+  const appliedCredit = noFee || grossPayable <= 0 ? 0 : Math.min(grossPayable, money(advanceCredit))
+  const net = noFee ? 0 : grossPayable - appliedCredit
 
   const computedReceived = options.received !== undefined
     ? money(options.received)
     : calculateReceivedFromPayments(payments, student.id || student.regNo, month)
-  const { received, remaining, paymentStatus } = computeBillPaymentFields(net, computedReceived, noFee)
+  const { received, remaining, paymentStatus } = computeBillPaymentFields(net, computedReceived, noFee, arrears)
 
   return {
     tuition: noFee ? 0 : tuition,
