@@ -186,4 +186,26 @@ describe('apiClient — URL validation, JSONP reads, session expiry & failed-wri
     expect(done).toMatchObject({ flushed: 1, remaining: 0 })
     expect(getPendingWrites()).toHaveLength(0)
   })
+
+  it('testPingPost retries once on transient NETWORK_ERROR and preserves error detail when both fail', async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        ok: true,
+        url: VALID_URL,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ ok: true, version: '2.2.0', sheetsReady: true }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const recovered = await testPingPost(VALID_URL)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(recovered).toMatchObject({ ok: true, version: '2.2.0', sheetsReady: true })
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('CORS blocked')))
+    const failed = await testPingPost(VALID_URL)
+    expect(failed.ok).toBe(false)
+    expect(failed.error).toMatch(/Cannot reach Google Apps Script/i)
+    expect(failed.error).toMatch(/CORS blocked/)
+  })
 })

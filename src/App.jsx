@@ -1738,6 +1738,20 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     verifySheetsConnection()
   }, [verifySheetsConnection])
   useEffect(() => {
+    if (!isSheetsMode || !import.meta.env.VITE_APPS_SCRIPT_URL) return undefined
+    const recheckIfNeeded = () => {
+      if (!sheetsStatus.checking && sheetsStatus.connected === false && !submitting) {
+        verifySheetsConnection()
+      }
+    }
+    window.addEventListener('focus', recheckIfNeeded)
+    window.addEventListener('online', recheckIfNeeded)
+    return () => {
+      window.removeEventListener('focus', recheckIfNeeded)
+      window.removeEventListener('online', recheckIfNeeded)
+    }
+  }, [isSheetsMode, sheetsStatus.checking, sheetsStatus.connected, submitting, verifySheetsConnection])
+  useEffect(() => {
     if (!isSheetsMode) {
       setUsers(listLocalUsers())
     }
@@ -1808,6 +1822,9 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     } catch (loginError) {
       setError(loginError.message)
       setLockout(getLockoutState())
+      if (isSheetsMode && sheetsStatus.connected === false) {
+        verifySheetsConnection()
+      }
     } finally {
       setSubmitting(false)
     }
@@ -1836,7 +1853,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                   <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
                     <AlertTriangle size={12} /> Set VITE_APPS_SCRIPT_URL to connect School Google Sheet
                   </div>
-                ) : sheetsStatus.checking ? (
+                ) : (sheetsStatus.checking || (submitting && sheetsStatus.connected === false)) ? (
                   <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700">
                     Checking School Google Sheet connection...
                   </div>

@@ -987,6 +987,23 @@ describe('student persistence', () => {
     ])
     expect(migrated.payments[0].month).toBe('December 2026')
   })
+
+  it('reports specific GET vs POST diagnostic when GET succeeds on v2.2.0 and POST fails', async () => {
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      const cbName = new URL(script.src).searchParams.get('callback')
+      setTimeout(() => window[cbName]({ ok: true, version: '2.2.0', sheetsReady: true }), 0)
+      return script
+    })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+
+    const diag = await new SheetsAdapter('https://script.google.com/macros/s/test/exec').checkConnection()
+    expect(diag.connected).toBe(false)
+    expect(diag.version).toBe('2.2.0')
+    expect(diag.get.ok).toBe(true)
+    expect(diag.post.ok).toBe(false)
+    expect(diag.message).toMatch(/responded to read test \(GET\), but browser write test \(POST\) failed/i)
+    expect(diag.message).toMatch(/Failed to fetch/)
+  })
 })
 
 

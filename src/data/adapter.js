@@ -2149,7 +2149,11 @@ export class SheetsAdapter extends LocalAdapter {
       ? ''
       : isOutdatedBackend
         ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.2.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
-        : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
+        : (getPing.ok && !postPing.ok)
+          ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
+          : (!getPing.ok && postPing.ok)
+            ? `Apps Script${postPing.version ? ` v${postPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
+            : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
 
     return {
       connected,

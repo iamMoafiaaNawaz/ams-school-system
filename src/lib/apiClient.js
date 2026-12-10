@@ -207,8 +207,9 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
     if (err?.name === 'AbortError') {
       throw createApiError(`Google Apps Script request timed out after ${Math.round(timeoutMs / 1000)} seconds.`, 'TIMEOUT')
     }
+    const detail = err?.message ? ` (${err.message})` : ''
     throw createApiError(
-      'Cannot reach Google Apps Script. Check internet connection and verify Deploy -> Manage deployments has "Who has access" set to "Anyone".',
+      `Cannot reach Google Apps Script. Check internet connection and verify Deploy -> Manage deployments has "Who has access" set to "Anyone".${detail}`,
       'NETWORK_ERROR',
     )
   } finally {
@@ -314,7 +315,17 @@ export async function testPingPost(rawUrl) {
     }
   }
   try {
-    const payload = await postAction(check.url, 'ping', {}, '')
+    let payload
+    try {
+      payload = await postAction(check.url, 'ping', {}, '')
+    } catch (firstErr) {
+      if (firstErr?.code === 'NETWORK_ERROR') {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        payload = await postAction(check.url, 'ping', {}, '')
+      } else {
+        throw firstErr
+      }
+    }
     const ended = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
     return {
       ok: Boolean(payload?.ok),
