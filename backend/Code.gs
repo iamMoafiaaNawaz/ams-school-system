@@ -2721,9 +2721,9 @@ function normalizeSettings(settings) {
 function normalizeStudent(row, familiesById, settingsObj, tz) {
   const sid = String(row.Student_ID);
   const familyId = String(row.Family_ID || '');
-  const fatherName = familiesById && familiesById[familyId] !== undefined
-    ? familiesById[familyId]
-    : fatherForFamily(familyId);
+  const fatherName = familiesById
+    ? (familiesById[familyId] || '')
+    : (familyId ? fatherForFamily(familyId) : '');
   const lockedIds = settingsObj && Array.isArray(settingsObj.discountLockedIds) ? settingsObj.discountLockedIds.map(String) : [];
   const waivedIds = settingsObj && Array.isArray(settingsObj.tuitionWaivedIds) ? settingsObj.tuitionWaivedIds.map(String) : [];
   return {
