@@ -347,8 +347,19 @@ function AppContent() {
     } catch { /* silent */ }
   }, [role, state])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({ afterWrite = false } = {}) => {
     const isSheets = import.meta.env.VITE_DATA_MODE === 'sheets'
+    if (afterWrite && isSheets && typeof dataAdapter.consumeInMemorySyncedState === 'function') {
+      const syncedState = dataAdapter.consumeInMemorySyncedState()
+      if (syncedState) {
+        setState(syncedState)
+        setHasRemoteUpdates(false)
+        setSyncStatus('synced')
+        setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+        setSyncError('')
+        return syncedState
+      }
+    }
     backendOutdatedRef.current = false
     setBackendOutdated(false)
     if (isSheets) setSyncStatus('syncing')
@@ -574,7 +585,7 @@ function AppContent() {
   const save = async (collection, record) => {
     try {
       await dataAdapter.save(collection, record, username)
-      await refresh()
+      await refresh({ afterWrite: true })
       flash('Saved successfully.')
     } catch (error) {
       flash(`Could not save: ${error.message}`, 'error')
@@ -584,7 +595,7 @@ function AppContent() {
   const saveMarks = async (marks) => {
     try {
       await dataAdapter.saveMarks(marks, username)
-      await refresh()
+      await refresh({ afterWrite: true })
       flash('Marks saved successfully.')
       return true
     } catch (error) {
@@ -599,7 +610,7 @@ function AppContent() {
         month: target?.month || month,
       }
       await dataAdapter.setReceived(payload, amount, date, username)
-      await refresh()
+      await refresh({ afterWrite: true })
       flash('Payment saved and remaining balance updated.')
     } catch (error) {
       flash(`Could not save payment: ${error.message}`, 'error')
@@ -616,7 +627,7 @@ function AppContent() {
         status: 'Active',
         admissionDate: new Date().toISOString().slice(0, 10),
       }, username, 'create')
-      await refresh()
+      await refresh({ afterWrite: true })
       setPage('Students')
       setQuery('')
       setClassFilter('All Classes')
@@ -637,7 +648,7 @@ function AppContent() {
         discountPercent: Number(form.discountPercent || 0),
         id: editingStudent.id,
       }, username, 'update')
-      const next = await refresh()
+      const next = await refresh({ afterWrite: true })
       setSelectedStudent(next.students.find((student) => String(student.id) === String(editingStudent.id)) || null)
       setEditingStudent(null)
       flash('Student details updated successfully.')
@@ -665,7 +676,7 @@ function AppContent() {
     if (!window.confirm(message)) return
     try {
       await dataAdapter.setStudentStatus(student.id, status, reason, username, role)
-      await refresh()
+      await refresh({ afterWrite: true })
       setPage('Students')
       flash(`${student.name} marked as ${status}.`)
     } catch (error) {
@@ -681,7 +692,7 @@ function AppContent() {
         user: username,
         role,
       })
-      const next = await refresh()
+      const next = await refresh({ afterWrite: true })
       const refreshedStudent = next.students.find((s) => String(s.id) === String(readmittingStudent.id))
       setSelectedStudent(refreshedStudent || updated)
       flash(`${refreshedStudent?.name || 'Student'} successfully re-admitted to ${options.className}.`)
@@ -697,7 +708,7 @@ function AppContent() {
     if (!window.confirm(`Permanently delete ${student.name} (Reg. No. ${student.regNo})? The student record will be removed; existing fee, payment and marks history will be retained.`)) return
     try {
       await dataAdapter.removeStudent(student.id, username, role)
-      await refresh()
+      await refresh({ afterWrite: true })
       setSelectedStudent(null)
       setPage('Students')
       flash(`${student.name} was deleted.`)
@@ -1078,7 +1089,7 @@ function AppContent() {
             <AlertTriangle size={16} className="text-amber-700 shrink-0" />
             <span>
               {role === 'Owner'
-                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.2.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.3.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
                 : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
             </span>
             <button
@@ -1970,13 +1981,13 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                     onChange={(e) => { setSheetsAccountName(e.target.value); setError('') }}
                     placeholder={role === 'Owner' ? 'Enter Owner name (e.g. Moafia)' : 'Enter Admin name'}
                     disabled={lockout.isLocked}
-                    className="w-full h-11 px-3.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full h-11 px-3.5 bg-white border-2 border-slate-400 rounded-xl text-sm font-semibold text-slate-800 hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                     autoComplete="username"
                     autoFocus
                   />
                 ) : roleUsers.length > 1 ? (
                   <select
-                    className="w-full h-11 px-3 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
+                    className="w-full h-11 px-3 bg-white border-2 border-slate-400 rounded-xl text-sm font-semibold text-slate-800 hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                     value={effectiveSelectedUser?.name || ''}
                     onChange={(e) => { setSelectedUserKey(e.target.value); setError('') }}
                   >
@@ -2675,7 +2686,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
               <input
                 type="date"
                 required
-                className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white"
+                className="w-full mt-1 h-10 px-3 border-2 border-slate-400 rounded-lg text-sm bg-white hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                 value={admissionDate}
                 onChange={(e) => setAdmissionDate(e.target.value)}
               />
@@ -2684,7 +2695,7 @@ function ReadmissionModal({ student, students, classOrder = Object.keys(DEFAULT_
             <label className="block text-xs font-bold text-slate-700">
               Class *
               <select
-                className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white"
+                className="w-full mt-1 h-10 px-3 border-2 border-slate-400 rounded-lg text-sm bg-white hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                 value={className}
                 onChange={(e) => setClassName(e.target.value)}
               >
@@ -3894,8 +3905,8 @@ function FamilyPaymentModal({
               Total Amount Received (Rs.) *
               <input
                 type="text"
-                className={`w-full mt-1 h-10 px-3 border rounded-lg text-sm bg-white font-mono font-bold ${
-                  isOverpaying ? 'border-rose-500 text-rose-700 ring-1 ring-rose-500' : 'border-slate-300'
+                className={`w-full mt-1 h-10 px-3 border-2 rounded-lg text-sm bg-white font-mono font-bold focus:outline-none focus:ring-2 ${
+                  isOverpaying ? 'border-rose-500 text-rose-700 ring-1 ring-rose-500' : 'border-slate-400 hover:border-blue-500 focus:border-blue-600 focus:ring-blue-500/25'
                 }`}
                 placeholder="e.g. 5000"
                 value={amount}
@@ -3908,7 +3919,7 @@ function FamilyPaymentModal({
               Payment Date (dd/mm/yyyy) *
               <input
                 type="text"
-                className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white"
+                className="w-full mt-1 h-10 px-3 border-2 border-slate-400 rounded-lg text-sm bg-white hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                 value={date}
                 disabled={isFullyPaid}
                 onChange={(e) => setDate(e.target.value)}
@@ -4539,24 +4550,35 @@ export function FeeRegister({
     try {
       setSaving(true)
       const todayIso = new Date().toISOString().slice(0, 10)
+      const items = []
       for (const student of allStudents) {
         const draft = drafts[student.id]
         const amount = Number(draft?.receiveNow || 0)
         if (amount > 0) {
-          const idempotencyKey = `single-${student.id}-${month}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-          await dataAdapter.recordStudentPayment({
+          items.push({
             studentId: student.id,
             month,
             amount,
             date: todayIso,
-            idempotencyKey,
-          }, username || 'Admin')
-          savedIds.add(student.id)
+            familyId: student.familyId || '',
+            idempotencyKey: `single-${student.id}-${month}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          })
+        }
+      }
+      if (!items.length) return false
+      if (items.length > 1 && typeof dataAdapter.recordPaymentsBatch === 'function') {
+        await dataAdapter.recordPaymentsBatch({ items }, username || 'Admin')
+        items.forEach((item) => savedIds.add(item.studentId))
+        count = items.length
+      } else {
+        for (const item of items) {
+          await dataAdapter.recordStudentPayment(item, username || 'Admin')
+          savedIds.add(item.studentId)
           count++
         }
       }
       setDrafts({})
-      await refresh()
+      await refresh({ afterWrite: true })
       setJustSavedIds(savedIds)
       setTimeout(() => setJustSavedIds(new Set()), 2000)
       setSaveSuccess(true)
@@ -4570,7 +4592,7 @@ export function FeeRegister({
           savedIds.forEach((id) => { delete remaining[id] })
           return remaining
         })
-        await refresh().catch(() => {})
+        await refresh({ afterWrite: true }).catch(() => {})
       }
       if (flash) flash(`Could not save payments: ${error.message}`, 'error')
       if (throwOnError) throw error
@@ -5545,12 +5567,13 @@ export function FeeRegister({
                                 </TableCell>
 
                                 <TableCell>
-                                  <div className="space-y-1">
+                                  <div className="space-y-1 min-w-[116px]">
                                     <NumberField
                                       data-student-id={student.id}
                                       aria-label={`Received for ${student.name}`}
                                       disabled={isNoFee}
                                       placeholder="0"
+                                      className="text-right font-mono"
                                       value={draft.receiveNow}
                                       onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
                                     />
@@ -5757,12 +5780,13 @@ export function FeeRegister({
                       </TableCell>
 
                       <TableCell>
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-[116px]">
                           <NumberField
                             data-student-id={student.id}
                             aria-label={`Received for ${student.name}`}
                             disabled={isNoFee}
                             placeholder="0"
+                            className="text-right font-mono"
                             value={draft.receiveNow}
                             onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
                           />
@@ -5917,7 +5941,7 @@ export function FeeRegister({
                 user: username || 'Admin',
                 idempotencyKey,
               })
-              await refresh()
+              await refresh({ afterWrite: true })
               const justSaved = new Set(familyModal.familyStudents.map((s) => s.id))
               setJustSavedIds(justSaved)
               setTimeout(() => setJustSavedIds(new Set()), 2000)
@@ -7035,6 +7059,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                                   id={`score-${index}-written`}
                                   allowDecimal
                                   aria-label={`${mark.subject} Written marks`}
+                                  placeholder="0"
+                                  className="w-24 text-center font-mono"
                                   value={mark.written}
                                   disabled={mark.absent}
                                   onChange={(e) => updateScore(index, 'written', e.target.value)}
@@ -7056,6 +7082,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                                       id={`score-${index}-oral`}
                                       allowDecimal
                                       aria-label={`${mark.subject} Oral marks`}
+                                      placeholder="0"
+                                      className="w-24 text-center font-mono"
                                       value={mark.oral}
                                       disabled={mark.absent}
                                       onChange={(e) => updateScore(index, 'oral', e.target.value)}
@@ -8479,7 +8507,7 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
                 Payment Date
                 <input
                   type="date"
-                  className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm"
+                  className="w-full mt-1 h-10 px-3 bg-white border-2 border-slate-400 rounded-lg text-sm hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                   value={correctModal.newDate}
                   onChange={(e) => setCorrectModal((curr) => ({ ...curr, newDate: e.target.value }))}
                 />
@@ -8488,7 +8516,7 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
                 Reason (logged in History)
                 <input
                   type="text"
-                  className="w-full mt-1 h-10 px-3 border border-slate-300 rounded-lg text-sm"
+                  className="w-full mt-1 h-10 px-3 bg-white border-2 border-slate-400 rounded-lg text-sm hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                   value={correctModal.reason}
                   onChange={(e) => setCorrectModal((curr) => ({ ...curr, reason: e.target.value }))}
                   required
@@ -9071,7 +9099,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         setRememberMeEnabled(Boolean(draft.rememberMe))
       }
       const updatedSettings = await dataAdapter.updateSettings(payload, role)
-      const refreshedState = await refresh()
+      const refreshedState = await refresh({ afterWrite: true })
       const freshSettings = refreshedState?.settings
         ? { ...structuredClone(DEFAULT_SETTINGS), ...refreshedState.settings }
         : { ...saved, ...(updatedSettings || payload) }
@@ -9392,7 +9420,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                         type="month"
                         value={effectiveFromMonth}
                         onChange={(e) => setEffectiveFromMonth(e.target.value)}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border-2 border-slate-400 rounded-xl text-sm hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                       />
                     </div>
 
@@ -9856,7 +9884,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                         value={draft.urduSlipNote}
                         onChange={(e) => update('urduSlipNote', e.target.value)}
                         rows="3"
-                        className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-base font-urdu focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="w-full px-3.5 py-2.5 bg-white border-2 border-slate-400 rounded-xl text-base font-urdu hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                       />
                     </div>
                   </div>
@@ -10139,7 +10167,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                               value={newResetPassword}
                               onChange={(e) => { setUserModalError(''); setNewResetPassword(e.target.value) }}
                               placeholder="Min 6 characters"
-                              className="w-full h-11 px-3.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              className="w-full h-11 px-3.5 bg-white border-2 border-slate-400 rounded-xl text-sm font-semibold text-slate-800 hover:border-blue-500 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/25"
                               required
                             />
                           </div>

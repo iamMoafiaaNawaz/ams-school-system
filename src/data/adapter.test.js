@@ -1004,6 +1004,182 @@ describe('student persistence', () => {
     expect(diag.message).toMatch(/responded to read test \(GET\), but browser write test \(POST\) failed/i)
     expect(diag.message).toMatch(/Failed to fetch/)
   })
+
+  it('syncs writes incrementally in memory when dataVersion advances by 1 and falls back to full refresh on concurrent drift', async () => {
+    vi.stubGlobal('navigator', { onLine: true })
+    localStorage.setItem('ams-sheets-token', 'tok-sync')
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    sheets.memory = {
+      initialized: true,
+      students: [
+        { id: '26001', regNo: '26001', name: 'Ayesha', fatherName: 'Tariq', familyId: 'F0001', className: 'One', status: 'Active' },
+        { id: '26002', regNo: '26002', name: 'Bilal', fatherName: 'Tariq', familyId: 'F0001', className: 'Two', status: 'Active' },
+      ],
+      families: [{ id: 'F0001', familyId: 'F0001', fatherName: 'Tariq' }],
+      bills: [
+        { id: '26001-December-2026', studentId: '26001', month: 'December 2026', tuition: 1500, totalPayable: 1500, received: 0, remaining: 1500, paymentStatus: 'Unpaid' },
+        { id: '26002-December-2026', studentId: '26002', month: 'December 2026', tuition: 1600, totalPayable: 1600, received: 0, remaining: 1600, paymentStatus: 'Unpaid' },
+      ],
+      payments: [],
+      marks: [],
+      history: [],
+      advanceCredits: [],
+      settings: {
+        schoolName: 'AMS Model School',
+        subjectsByClass: { One: [{ subject: 'English', maxWritten: 100, maxOral: 50, order: 1 }] },
+      },
+    }
+    sheets.dataVersion = 5
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.action === 'recordPaymentsBatch') {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({
+            ok: true,
+            data: {
+              dataVersion: 6,
+              count: 2,
+              bills: [
+                { id: '26001-December-2026', studentId: '26001', month: 'December 2026', totalPayable: 1500, received: 1000, remaining: 500, paymentStatus: 'Partial' },
+                { id: '26002-December-2026', studentId: '26002', month: 'December 2026', totalPayable: 1600, received: 1600, remaining: 0, paymentStatus: 'Paid' },
+              ],
+              payments: [
+                { id: 'p-1', studentId: '26001', month: 'December 2026', amount: 1000, date: '2026-12-10' },
+                { id: 'p-2', studentId: '26002', month: 'December 2026', amount: 1600, date: '2026-12-10' },
+              ],
+            },
+          }),
+        }
+      }
+      if (body.action === 'saveMarks') {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({
+            ok: true,
+            data: {
+              dataVersion: 7,
+              saved: 1,
+              marks: [{ id: 'm-1', studentId: '26001', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 88, oral: 44 }],
+            },
+          }),
+        }
+      }
+      if (body.action === 'saveSettings') {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({
+            ok: true,
+            data: { dataVersion: 8, schoolName: 'AMS Updated Fast' },
+          }),
+        }
+      }
+      if (body.action === 'saveStudent') {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({
+            ok: true,
+            // Version jumped from 8 -> 12 due to another device write!
+            data: { dataVersion: 12, id: '26001', regNo: '26001', name: 'Ayesha Khan', className: 'One', status: 'Active' },
+          }),
+        }
+      }
+      return { ok: true, url, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ ok: true, data: {} }) }
+    }))
+
+    // 1. Batch payment (5 -> 6) updates in memory without needing getAllData
+    await sheets.recordPaymentsBatch({
+      items: [
+        { studentId: '26001', month: 'December 2026', amount: 1000, date: '2026-12-10' },
+        { studentId: '26002', month: 'December 2026', amount: 1600, date: '2026-12-10' },
+      ],
+    }, 'Owner')
+    const stateAfterBatch = sheets.consumeInMemorySyncedState()
+    expect(stateAfterBatch).not.toBeNull()
+    expect(stateAfterBatch.bills.find((b) => b.id === '26001-December-2026').received).toBe(1000)
+    expect(stateAfterBatch.payments).toHaveLength(2)
+    expect(sheets.consumeInMemorySyncedState()).toBeNull() // one-shot consume
+
+    // 2. saveMarks (6 -> 7)
+    await sheets.saveMarks([{ id: 'm-1', studentId: '26001', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 88, oral: 44 }], 'Admin')
+    const stateAfterMarks = sheets.consumeInMemorySyncedState()
+    expect(stateAfterMarks.marks).toHaveLength(1)
+    expect(stateAfterMarks.marks[0].written).toBe(88)
+
+    // 3. updateSettings (7 -> 8)
+    await sheets.updateSettings({ schoolName: 'AMS Updated Fast' }, 'Owner')
+    const stateAfterSettings = sheets.consumeInMemorySyncedState()
+    expect(stateAfterSettings.settings.schoolName).toBe('AMS Updated Fast')
+    expect(sheets.getDataVersion()).toBe(8)
+
+    // 4. Version jump (8 -> 12) must return null so App forces a full remote getAllData sync
+    await sheets.saveStudent({ id: '26001', regNo: '26001', name: 'Ayesha Khan', fatherName: 'Tariq', className: 'One', sex: 'Female' }, 'Owner', 'update')
+    expect(sheets.consumeInMemorySyncedState()).toBeNull()
+    expect(sheets.getDataVersion()).toBe(12)
+  })
+
+  it('falls back sequentially to recordPayment when backend lacks recordPaymentsBatch', async () => {
+    vi.stubGlobal('navigator', { onLine: true })
+    localStorage.setItem('ams-sheets-token', 'tok-fallback')
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    sheets.memory = {
+      initialized: true,
+      students: [{ id: '26001', regNo: '26001', familyId: 'F0001' }],
+      families: [],
+      bills: [{ id: '26001-December-2026', studentId: '26001', month: 'December 2026', totalPayable: 1500, received: 0, remaining: 1500 }],
+      payments: [],
+      marks: [],
+      history: [],
+      settings: {},
+    }
+    sheets.dataVersion = 2
+
+    const actions = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url, init) => {
+      const body = JSON.parse(init.body)
+      actions.push(body.action)
+      if (body.action === 'recordPaymentsBatch') {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ ok: false, error: 'Unknown write action: recordPaymentsBatch' }),
+        }
+      }
+      return {
+        ok: true,
+        url,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({
+          ok: true,
+          data: {
+            dataVersion: 3,
+            bill: { id: '26001-December-2026', studentId: '26001', month: 'December 2026', totalPayable: 1500, received: 500, remaining: 1000, paymentStatus: 'Partial' },
+            payment: { id: 'p-fallback', studentId: '26001', month: 'December 2026', amount: 500, date: '2026-12-10' },
+          },
+        }),
+      }
+    }))
+
+    const fallbackRes = await sheets.recordPaymentsBatch({
+      items: [{ studentId: '26001', month: 'December 2026', amount: 500, date: '2026-12-10' }],
+    }, 'Owner')
+    expect(actions).toEqual(['recordPaymentsBatch', 'recordPayment'])
+    expect(fallbackRes.count).toBe(1)
+    expect(fallbackRes.bills[0].received).toBe(500)
+  })
 })
+
 
 

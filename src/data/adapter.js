@@ -43,6 +43,32 @@ export const getStorageKey = () => getNamespacedKey(STORAGE_KEY)
 export const CURRENT_SCHEMA_VERSION = 5
 const environment = import.meta.env || {}
 
+const MONTH_NAMES_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const SHORT_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+export function normalizeSheetMonthLabel(val) {
+  if (val === null || val === undefined || val === '') return ''
+  const text = String(val).trim()
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    const parsed = new Date(text)
+    if (!Number.isNaN(parsed.getTime())) {
+      const shifted = new Date(parsed.getTime() + (parsed.getUTCHours() >= 12 ? 12 * 3600 * 1000 : 0))
+      return `${MONTH_NAMES_FULL[shifted.getUTCMonth()]} ${shifted.getUTCFullYear()}`
+    }
+  }
+  const isoYm = text.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/)
+  if (isoYm) {
+    const idx = Number(isoYm[2]) - 1
+    if (idx >= 0 && idx < 12) return `${MONTH_NAMES_FULL[idx]} ${isoYm[1]}`
+  }
+  const wordYm = text.match(/^([A-Za-z]+)[\s-]+(\d{4})$/)
+  if (wordYm) {
+    const idx = SHORT_MONTHS.indexOf(wordYm[1].slice(0, 3).toLowerCase())
+    if (idx >= 0) return `${MONTH_NAMES_FULL[idx]} ${wordYm[2]}`
+  }
+  return text
+}
+
 export const initialState = () => ({
   _schemaVersion: CURRENT_SCHEMA_VERSION,
   dataVersion: 0,
@@ -183,36 +209,11 @@ export function migrateAndValidateState(raw) {
     term: String(m.term || 'Final'),
   }))
 
-  const monthNamesFull = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-  const shortMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
-  const normalizeMonthStr = (val) => {
-    if (val === null || val === undefined || val === '') return ''
-    const text = String(val).trim()
-    if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
-      const parsed = new Date(text)
-      if (!Number.isNaN(parsed.getTime())) {
-        const shifted = new Date(parsed.getTime() + (parsed.getUTCHours() >= 12 ? 12 * 3600 * 1000 : 0))
-        return `${monthNamesFull[shifted.getUTCMonth()]} ${shifted.getUTCFullYear()}`
-      }
-    }
-    const isoYm = text.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/)
-    if (isoYm) {
-      const idx = Number(isoYm[2]) - 1
-      if (idx >= 0 && idx < 12) return `${monthNamesFull[idx]} ${isoYm[1]}`
-    }
-    const wordYm = text.match(/^([A-Za-z]+)[\s-]+(\d{4})$/)
-    if (wordYm) {
-      const idx = shortMonths.indexOf(wordYm[1].slice(0, 3).toLowerCase())
-      if (idx >= 0) return `${monthNamesFull[idx]} ${wordYm[2]}`
-    }
-    return text
-  }
-
   state.bills = (Array.isArray(state.bills) ? state.bills : []).map((b) => (
-    b && b.month ? { ...b, month: normalizeMonthStr(b.month) } : b
+    b && b.month ? { ...b, month: normalizeSheetMonthLabel(b.month) } : b
   ))
   state.payments = (Array.isArray(state.payments) ? state.payments : []).map((p) => (
-    p && p.month ? { ...p, month: normalizeMonthStr(p.month) } : p
+    p && p.month ? { ...p, month: normalizeSheetMonthLabel(p.month) } : p
   ))
   state.advanceCredits = Array.isArray(state.advanceCredits) && state.advanceCredits.length > 0
     ? state.advanceCredits
@@ -1105,6 +1106,20 @@ export class LocalAdapter {
 
     await this.persist()
     return result
+  }
+
+  async recordPaymentsBatch({ items = [] }, user = 'Admin') {
+    if (!this.memory) await this.initialize()
+    const list = Array.isArray(items) ? items : []
+    const billsMap = new Map()
+    const payments = []
+    for (const item of list) {
+      if (!item || !(Number(item.amount) > 0)) continue
+      const res = await this.recordStudentPayment(item, user)
+      if (res?.bill) billsMap.set(String(res.bill.id), res.bill)
+      if (res?.payment) payments.push(res.payment)
+    }
+    return { count: payments.length, bills: Array.from(billsMap.values()), payments }
   }
 
   async deletePayment(paymentId, user = 'Admin', role = 'Admin', reason = '') {
@@ -2094,6 +2109,8 @@ export class SheetsAdapter extends LocalAdapter {
     this.url = String(url || '').trim()
     this.lastSyncedAt = null
     this.dataVersion = 0
+    this._lastWritePrevVersion = 0
+    this._lastWriteSyncedInMemory = false
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this._onlineHandler = () => {
         this.syncQueue().catch(() => {})
@@ -2148,11 +2165,11 @@ export class SheetsAdapter extends LocalAdapter {
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.2.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.3.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
-            ? `Apps Script${postPing.version ? ` v${postPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
+            ? `Apps Script${postPing.version ? ` v${getPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
             : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
 
     return {
@@ -2169,12 +2186,130 @@ export class SheetsAdapter extends LocalAdapter {
     }
   }
 
+  consumeInMemorySyncedState() {
+    if (!this._lastWriteSyncedInMemory || !this.memory) return null
+    this._lastWriteSyncedInMemory = false
+    return structuredClone(this.memory)
+  }
+
+  _upsertBillInMemory(billObj) {
+    if (!this.memory || !billObj || typeof billObj !== 'object') return false
+    const list = this.memory.bills || (this.memory.bills = [])
+    const normalized = {
+      ...billObj,
+      month: normalizeSheetMonthLabel(billObj.month),
+    }
+    const idx = list.findIndex((b) =>
+      (normalized.id && String(b.id) === String(normalized.id))
+      || (String(b.studentId) === String(normalized.studentId) && normalizeSheetMonthLabel(b.month) === normalized.month),
+    )
+    if (idx >= 0) list[idx] = { ...list[idx], ...normalized }
+    else list.push(normalized)
+    return true
+  }
+
+  _upsertPaymentInMemory(payObj) {
+    if (!this.memory || !payObj || typeof payObj !== 'object') return false
+    const list = this.memory.payments || (this.memory.payments = [])
+    const normalized = {
+      ...payObj,
+      month: normalizeSheetMonthLabel(payObj.month),
+    }
+    const idx = list.findIndex((p) => String(p.id) === String(normalized.id))
+    if (idx >= 0) list[idx] = { ...list[idx], ...normalized }
+    else list.push(normalized)
+    if (normalized.studentId && normalized.month && normalized.date) {
+      const bill = (this.memory.bills || []).find(
+        (b) => String(b.studentId) === String(normalized.studentId) && normalizeSheetMonthLabel(b.month) === normalized.month,
+      )
+      if (bill) bill.paymentDate = normalized.date
+    }
+    return true
+  }
+
+  _upsertMarkInMemory(markObj) {
+    if (!this.memory || !markObj || typeof markObj !== 'object') return false
+    const list = this.memory.marks || (this.memory.marks = [])
+    const idx = list.findIndex((m) => String(m.id) === String(markObj.id))
+    if (idx >= 0) list[idx] = { ...list[idx], ...markObj }
+    else list.push(markObj)
+    return true
+  }
+
+  _upsertStudentInMemory(studentObj, rawInput = null) {
+    if (!this.memory || !studentObj || typeof studentObj !== 'object') return false
+    const { updatedBills, ...cleanStudent } = studentObj
+    const students = this.memory.students || (this.memory.students = [])
+    const sid = String(cleanStudent.id || cleanStudent.regNo || '')
+    if (!sid) return false
+    const idx = students.findIndex((s) => String(s.id) === sid || String(s.regNo) === sid)
+    if (idx >= 0) students[idx] = { ...students[idx], ...cleanStudent }
+    else students.push(cleanStudent)
+
+    if (cleanStudent.familyId) {
+      const families = this.memory.families || (this.memory.families = [])
+      if (!families.some((f) => String(f.familyId || f.id) === String(cleanStudent.familyId))) {
+        families.push({
+          id: cleanStudent.familyId,
+          familyId: cleanStudent.familyId,
+          fatherName: cleanStudent.fatherName || '',
+          contactNo: '',
+          address: '',
+        })
+      }
+    }
+    if (rawInput && this.memory.settings) {
+      if (rawInput.discountLocked !== undefined) {
+        const set = new Set((this.memory.settings.discountLockedIds || []).map(String))
+        if (rawInput.discountLocked) set.add(sid)
+        else set.delete(sid)
+        this.memory.settings.discountLockedIds = Array.from(set)
+      }
+      if (rawInput.tuitionWaived !== undefined) {
+        const set = new Set((this.memory.settings.tuitionWaivedIds || []).map(String))
+        if (rawInput.tuitionWaived) set.add(sid)
+        else set.delete(sid)
+        this.memory.settings.tuitionWaivedIds = Array.from(set)
+      }
+    }
+    if (Array.isArray(updatedBills)) {
+      updatedBills.forEach((b) => this._upsertBillInMemory(b))
+    }
+    return true
+  }
+
+  async _tryFinishInMemorySync(remoteResult, patchFn) {
+    const prevVer = Number(this._lastWritePrevVersion || 0)
+    const nextVer = Number(remoteResult?.dataVersion || 0)
+    if (!this.isOnline() || !this.memory?.initialized || prevVer <= 0 || nextVer !== prevVer + 1) {
+      this._lastWriteSyncedInMemory = false
+      return false
+    }
+    try {
+      const ok = patchFn()
+      if (ok === false) {
+        this._lastWriteSyncedInMemory = false
+        return false
+      }
+      this.memory.dataVersion = nextVer
+      await this.persist()
+      this._lastWriteSyncedInMemory = true
+      return true
+    } catch {
+      this._lastWriteSyncedInMemory = false
+      return false
+    }
+  }
+
   async request(action, data = {}, token = '', options = {}) {
     const result = await postAction(this.url, action, data, token, options)
     return result.data
   }
 
   async executeWrite(action, data, { retryable = true, fallbackLocal = null, timeoutMs } = {}) {
+    this._lastWriteSyncedInMemory = false
+    const prevVer = Number(this.dataVersion || 0)
+    this._lastWritePrevVersion = prevVer
     const token = this.getToken()
     const payloadData = (
       data
@@ -2281,7 +2416,7 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async saveStudent(student, user = 'Admin', mode = 'update') {
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'saveStudent',
       { student, mode },
       {
@@ -2289,10 +2424,12 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.saveStudent(student, user, mode),
       },
     )
+    await this._tryFinishInMemorySync(res, () => this._upsertStudentInMemory(res, student))
+    return res
   }
 
   async saveMarks(marks, user = 'Admin') {
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'saveMarks',
       { marks },
       {
@@ -2300,10 +2437,17 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.saveMarks(marks, user),
       },
     )
+    const list = Array.isArray(res) ? res : res?.marks
+    await this._tryFinishInMemorySync(res, () => {
+      if (!Array.isArray(list)) return false
+      list.forEach((m) => this._upsertMarkInMemory(m))
+      return true
+    })
+    return res
   }
 
   async setStudentStatus(id, status, reason = '', user = 'Admin', role = 'Admin') {
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'setStatus',
       { studentId: id, status, reason },
       {
@@ -2311,13 +2455,22 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.setStudentStatus(id, status, reason, user, role),
       },
     )
+    await this._tryFinishInMemorySync(res, () => {
+      const sid = String(id || '')
+      const target = (this.memory?.students || []).find((s) => String(s.id) === sid || String(s.regNo) === sid)
+      if (!target) return false
+      target.status = status
+      target.leavingReason = String(reason || '')
+      return true
+    })
+    return res
   }
 
   async readmitStudent(studentIdOrPayload, options = {}) {
     const payload = typeof studentIdOrPayload === 'object' && studentIdOrPayload !== null
       ? studentIdOrPayload
       : { studentId: studentIdOrPayload, ...options }
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'readmitStudent',
       payload,
       {
@@ -2325,11 +2478,13 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.readmitStudent(studentIdOrPayload, options),
       },
     )
+    await this._tryFinishInMemorySync(res, () => this._upsertStudentInMemory(res))
+    return res
   }
 
   async removeStudent(id, user = 'Owner', role = 'Owner') {
     if (role !== 'Owner') throw new Error('Only the Owner can permanently delete a student.')
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'deleteStudent',
       { studentId: id },
       {
@@ -2337,6 +2492,12 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.removeStudent(id, user, role),
       },
     )
+    await this._tryFinishInMemorySync(res, () => {
+      const sid = String(id || '')
+      this.memory.students = (this.memory?.students || []).filter((s) => String(s.id) !== sid && String(s.regNo) !== sid)
+      return true
+    })
+    return res
   }
 
   async generateBills({ month, className = '' }, user = 'Admin') {
@@ -2363,7 +2524,7 @@ export class SheetsAdapter extends LocalAdapter {
     const difference = received - Number(currentBill.received || 0)
     if (!difference) {
       if (!date || date === currentBill.paymentDate) return currentBill
-      return this.executeWrite(
+      const dateRes = await this.executeWrite(
         'updatePaymentDate',
         { studentId: currentBill.studentId, month: currentBill.month, date },
         {
@@ -2383,6 +2544,16 @@ export class SheetsAdapter extends LocalAdapter {
           },
         },
       )
+      await this._tryFinishInMemorySync(dateRes, () => {
+        const nextBill = { ...currentBill, paymentDate: date }
+        this._upsertBillInMemory(nextBill)
+        const payment = [...(this.memory?.payments || [])].reverse().find(
+          (p) => String(p.studentId) === String(currentBill.studentId) && normalizeSheetMonthLabel(p.month) === normalizeSheetMonthLabel(currentBill.month),
+        )
+        if (payment) payment.date = date
+        return true
+      })
+      return dateRes
     }
 
     const matchedStudent = this.memory?.students?.find((s) => String(s.id) === String(currentBill.studentId) || String(s.regNo) === String(currentBill.studentId))
@@ -2393,7 +2564,7 @@ export class SheetsAdapter extends LocalAdapter {
       date: date || new Date().toISOString().slice(0, 10),
       familyId: currentBill.familyId || matchedStudent?.familyId || '',
     }
-    return this.executeWrite(
+    const payRes = await this.executeWrite(
       'recordPayment',
       payload,
       {
@@ -2411,6 +2582,20 @@ export class SheetsAdapter extends LocalAdapter {
         },
       },
     )
+    await this._tryFinishInMemorySync(payRes, () => {
+      if (!payRes || typeof payRes !== 'object') return false
+      if (Array.isArray(payRes.updatedBills)) {
+        payRes.updatedBills.forEach((b) => this._upsertBillInMemory(b))
+      } else if (payRes.bill) {
+        this._upsertBillInMemory(payRes.bill)
+        if (payRes.nextBill) this._upsertBillInMemory(payRes.nextBill)
+      } else {
+        return false
+      }
+      if (payRes.payment) this._upsertPaymentInMemory(payRes.payment)
+      return true
+    })
+    return payRes
   }
 
   async updateSettings(settings, user = 'Owner') {
@@ -2430,10 +2615,11 @@ export class SheetsAdapter extends LocalAdapter {
       { settings: persistedSettings, user },
       { retryable: true },
     )
+    const { dataVersion: remoteVer, ...remoteSettingsOnly } = (remoteResult && typeof remoteResult === 'object') ? remoteResult : {}
     this.memory.settings = {
       ...this.memory.settings,
       ...persistedSettings,
-      ...(remoteResult && typeof remoteResult === 'object' ? remoteResult : {}),
+      ...remoteSettingsOnly,
     }
     if (persistedSettings.subjectsByClass) {
       this.memory.subjects = Object.entries(persistedSettings.subjectsByClass).flatMap(([className, subjects]) =>
@@ -2447,6 +2633,7 @@ export class SheetsAdapter extends LocalAdapter {
         })),
       )
     }
+    await this._tryFinishInMemorySync(remoteResult, () => true)
     await this.persist()
     return structuredClone(this.memory.settings)
   }
@@ -2508,7 +2695,7 @@ export class SheetsAdapter extends LocalAdapter {
       idempotencyKey,
       familyId: familyId || matchedStudent?.familyId || '',
     }
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'recordPayment',
       payload,
       {
@@ -2516,6 +2703,73 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.recordStudentPayment(payload, user),
       },
     )
+    await this._tryFinishInMemorySync(res, () => {
+      if (!res || typeof res !== 'object') return false
+      if (Array.isArray(res.updatedBills)) {
+        res.updatedBills.forEach((b) => this._upsertBillInMemory(b))
+      } else if (res.bill) {
+        this._upsertBillInMemory(res.bill)
+        if (res.nextBill) this._upsertBillInMemory(res.nextBill)
+      } else {
+        return false
+      }
+      if (res.payment) this._upsertPaymentInMemory(res.payment)
+      return true
+    })
+    return res
+  }
+
+  async recordPaymentsBatch({ items = [] }, user = 'Admin') {
+    const todayIso = new Date().toISOString().slice(0, 10)
+    const normalizedItems = (Array.isArray(items) ? items : [])
+      .filter((item) => item && Number(item.amount) > 0)
+      .map((item) => {
+        const matchedStudent = this.memory?.students?.find(
+          (s) => String(s.id) === String(item.studentId) || String(s.regNo) === String(item.studentId),
+        )
+        return {
+          studentId: item.studentId,
+          month: item.month,
+          amount: Number(item.amount),
+          date: item.date || todayIso,
+          idempotencyKey: item.idempotencyKey || '',
+          familyId: item.familyId || matchedStudent?.familyId || '',
+        }
+      })
+    if (!normalizedItems.length) return { count: 0, bills: [], payments: [] }
+
+    try {
+      const res = await this.executeWrite(
+        'recordPaymentsBatch',
+        { items: normalizedItems },
+        {
+          retryable: true,
+          fallbackLocal: () => super.recordPaymentsBatch({ items: normalizedItems }, user),
+        },
+      )
+      await this._tryFinishInMemorySync(res, () => {
+        if (!res || !Array.isArray(res.bills) || !Array.isArray(res.payments)) return false
+        res.bills.forEach((b) => this._upsertBillInMemory(b))
+        res.payments.forEach((p) => this._upsertPaymentInMemory(p))
+        return true
+      })
+      return res
+    } catch (err) {
+      // Graceful fallback if Apps Script deployment is still on v2.2.0 without recordPaymentsBatch
+      if (/Unknown write action/i.test(err?.message || '')) {
+        const billsMap = new Map()
+        const payments = []
+        for (const item of normalizedItems) {
+          const single = await this.recordStudentPayment(item, user)
+          if (single?.bill) billsMap.set(String(single.bill.id), single.bill)
+          else if (single?.id) billsMap.set(String(single.id), single)
+          if (single?.nextBill) billsMap.set(String(single.nextBill.id), single.nextBill)
+          if (single?.payment) payments.push(single.payment)
+        }
+        return { count: payments.length || normalizedItems.length, bills: Array.from(billsMap.values()), payments }
+      }
+      throw err
+    }
   }
 
   async receiveFamilyPayment({ familyId, amount, date, month, user = 'Admin', idempotencyKey = '' }) {
@@ -2527,7 +2781,7 @@ export class SheetsAdapter extends LocalAdapter {
       user,
       idempotencyKey,
     }
-    return this.executeWrite(
+    const res = await this.executeWrite(
       'receiveFamilyPayment',
       payload,
       {
@@ -2535,6 +2789,13 @@ export class SheetsAdapter extends LocalAdapter {
         fallbackLocal: () => super.receiveFamilyPayment(payload),
       },
     )
+    await this._tryFinishInMemorySync(res, () => {
+      if (!res || !Array.isArray(res.bills) || !Array.isArray(res.payments)) return false
+      res.bills.forEach((b) => this._upsertBillInMemory(b))
+      res.payments.forEach((p) => this._upsertPaymentInMemory(p))
+      return true
+    })
+    return res
   }
 
   async deletePayment(paymentId, user = 'Admin', role = 'Admin', reason = '') {

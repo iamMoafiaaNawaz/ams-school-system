@@ -45,10 +45,10 @@ export default function NumberField({
         value={displayValue}
         onChange={handleChange}
         required={required}
-        className={`w-full min-h-[44px] px-3.5 py-2 bg-white text-slate-900 border rounded-xl text-sm transition-colors duration-150 focus:outline-none focus:ring-2 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed ${
+        className={`w-full min-h-[44px] px-3.5 py-2 bg-white text-slate-900 border-2 rounded-xl text-sm font-semibold transition-colors duration-150 focus:outline-none focus:ring-2 hover:border-blue-500 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed ${
           error
-            ? 'border-red-400 focus:ring-red-400 focus:border-red-500'
-            : 'border-slate-300 focus:ring-blue-600 focus:border-transparent'
+            ? 'border-red-500 focus:ring-red-400/30 focus:border-red-600'
+            : 'border-slate-400 focus:ring-blue-500/25 focus:border-blue-600'
         } ${className}`}
       />
       {error && <span className="text-xs text-red-600 font-medium" role="alert">{error}</span>}

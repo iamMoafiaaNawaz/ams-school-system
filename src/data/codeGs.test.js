@@ -219,22 +219,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.2.0 simulation', () => {
+describe('backend/Code.gs v2.3.0 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.2.0', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.2.0', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.3.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -471,6 +471,116 @@ describe('backend/Code.gs v2.2.0 simulation', () => {
     expect(conflictRes.ok).toBe(false)
     expect(conflictRes.code).toBe('CONFLICT')
     expect(conflictRes.error).toMatch(/updated in another tab/i)
+  })
+
+  it('records Student_Name and separate audit columns across sheets, batches payments/marks, and backfills missing names via checkSheet', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    const restoreRes = gas.callPost('restoreBackup', {
+      backup: {
+        settings: {
+          feeRates: { One: 1500, Two: 1600 },
+          paperFundMonths: [],
+          examFeeMonths: [],
+          subjectsByClass: {
+            One: [{ subject: 'English', maxWritten: 100, maxOral: 50 }],
+          },
+        },
+        families: [{ Family_ID: 'F1', Father_Name: 'Tariq Mahmood' }],
+        students: [
+          { id: '26501', regNo: '26501', name: 'Ayesha Tariq', fatherName: 'Tariq Mahmood', familyId: 'F1', className: 'One', sex: 'Female', status: 'Active' },
+          { id: '26502', regNo: '26502', name: 'Bilal Tariq', fatherName: 'Tariq Mahmood', familyId: 'F1', className: 'Two', sex: 'Male', status: 'Active' },
+        ],
+        bills: [
+          { id: '26501-November-2026', studentId: '26501', month: 'November 2026', tuition: 1500, totalPayable: 1500, received: 0, remaining: 1500, paymentStatus: 'Unpaid', receiptNo: 10 },
+          { id: '26501-December-2026', studentId: '26501', month: 'December 2026', tuition: 1500, arrears: 1500, totalPayable: 3000, received: 0, remaining: 3000, paymentStatus: 'Unpaid', receiptNo: 11 },
+          { id: '26502-November-2026', studentId: '26502', month: 'November 2026', tuition: 1600, totalPayable: 1600, received: 0, remaining: 1600, paymentStatus: 'Unpaid', receiptNo: 12 },
+        ],
+        payments: [],
+        marks: [],
+      },
+    }, token)
+    expect(restoreRes.ok).toBe(true)
+
+    // Batch save settings + subject setup for Class One
+    const settingsSave = gas.callPost('saveSettings', {
+      settings: {
+        schoolName: 'AMS Batch Campus',
+        feeRates: { One: 1550, Two: 1600 },
+        subjectsByClass: {
+          One: [{ subject: 'English', maxWritten: 100, maxOral: 50 }],
+        },
+      },
+    }, token)
+    expect(settingsSave.ok).toBe(true)
+
+    const verBeforePay = gas.callGet({ action: 'getVersion', token, callback: 'cbBeforeBatch' }).data.dataVersion
+    const batchPayRes = gas.callPost('recordPaymentsBatch', {
+      items: [
+        { studentId: '26501', month: 'November 2026', amount: 1000, date: '2026-11-15', idempotencyKey: 'batch-1' },
+        { studentId: '26502', month: 'November 2026', amount: 1600, date: '2026-11-15', idempotencyKey: 'batch-2' },
+      ],
+      expectedDataVersion: verBeforePay,
+    }, token)
+    expect(batchPayRes.ok).toBe(true)
+    expect(batchPayRes.data.count).toBe(2)
+    expect(batchPayRes.data.payments).toHaveLength(2)
+    expect(batchPayRes.data.dataVersion).toBe(verBeforePay + 1)
+
+    // Next-month arrears for 26501 December 2026 should have synced down to 500 + 1500 = 2000
+    const updatedDec = batchPayRes.data.bills.find((b) => b.id === '26501-December-2026')
+    expect(updatedDec).toMatchObject({ arrears: 500, totalPayable: 2000, remaining: 2000 })
+
+    // Verify Payments sheet has Student_Name + Updated_By / Updated_Date / Updated_Day / Updated_Time
+    const paymentsSheet = gas.sheets.get('Payments')
+    const payHeaders = paymentsSheet._rows[0]
+    expect(payHeaders).toEqual(expect.arrayContaining(['Student_ID', 'Student_Name', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time']))
+    const payNameIdx = payHeaders.indexOf('Student_Name')
+    const payByIdx = payHeaders.indexOf('Updated_By')
+    const payDayIdx = payHeaders.indexOf('Updated_Day')
+    const payTimeIdx = payHeaders.indexOf('Updated_Time')
+    const ayeshaPayRow = paymentsSheet._rows.slice(1).find((r) => r[payHeaders.indexOf('Student_ID')] === '26501')
+    expect(ayeshaPayRow[payNameIdx]).toBe('Ayesha Tariq')
+    expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
+    expect(ayeshaPayRow[payDayIdx]).toMatch(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/)
+    expect(ayeshaPayRow[payTimeIdx]).toMatch(/\d{1,2}:\d{2}/)
+
+    // Verify saveMarks returns { marks, saved } and writes Student_Name + audit columns
+    const marksRes = gas.callPost('saveMarks', {
+      marks: [
+        { id: '26501-2026-27-Final-English', studentId: '26501', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 82, oral: 41 },
+      ],
+    }, token)
+    expect(marksRes.ok).toBe(true)
+    expect(marksRes.data.saved).toBe(1)
+    expect(marksRes.data.marks[0]).toMatchObject({ id: '26501-2026-27-Final-English', written: 82, oral: 41 })
+
+    const marksSheet = gas.sheets.get('Marks')
+    const marksHeaders = marksSheet._rows[0]
+    const marksRow = marksSheet._rows[1]
+    expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
+    expect(marksRow[marksHeaders.indexOf('Updated_By')]).toContain('Rizwan')
+
+    // Verify Activity_History has Date, Day, Change_Time, Student_Name, User, Time
+    const histSheet = gas.sheets.get('Activity_History')
+    const histHeaders = histSheet._rows[0]
+    expect(histHeaders).toEqual(['Log_ID', 'Time', 'Date', 'Day', 'Change_Time', 'User', 'Action', 'Record', 'Student_Name', 'Old_Value', 'New_Value'])
+    const payLogRow = histSheet._rows.slice(1).find((r) => r[histHeaders.indexOf('Action')] === 'Recorded payment' && r[histHeaders.indexOf('Student_Name')] === 'Ayesha Tariq')
+    expect(payLogRow).toBeDefined()
+    expect(payLogRow[histHeaders.indexOf('Date')]).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(payLogRow[histHeaders.indexOf('Day')]).toMatch(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/)
+    expect(payLogRow[histHeaders.indexOf('Change_Time')]).toMatch(/\d{1,2}:\d{2}/)
+
+    // Blank out Student_Name on a Monthly_Billing row and verify checkSheet() backfills it
+    const billingSheet = gas.sheets.get('Monthly_Billing')
+    const billHeaders = billingSheet._rows[0]
+    const billNameCol = billHeaders.indexOf('Student_Name')
+    billingSheet._rows[1][billNameCol] = ''
+    const checkAfter = gas.api.checkSheet()
+    expect(checkAfter).toHaveProperty('backfilledNames')
+    expect(billingSheet._rows[1][billNameCol]).toBe('Ayesha Tariq')
   })
 })
 

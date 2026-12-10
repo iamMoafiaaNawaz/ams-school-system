@@ -1,18 +1,18 @@
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const BACKUP_FOLDER_NAME = 'AMS School Backups';
 const MAX_DRIVE_BACKUPS = 60;
 const TOKEN_TTL_SECONDS = 21600;
 const HEADERS = {
-  Families: ['Family_ID', 'Father_Name', 'Contact_No', 'Address', 'Created_On'],
-  Students: ['Student_ID', 'Name', 'Sex', 'Family_ID', 'Class', 'Roll_No', 'Admission_Date', 'Exemption_Status', 'Discount_Percent', 'Photo_Link', 'Status', 'Status_Date', 'Leaving_Reason'],
-  Fee_Structure: ['Class', 'Base_Tuition_Fee', 'Paper_Fund_Rate', 'Exam_Fee_Rate'],
-  Settings: ['Key', 'Value'],
-  Monthly_Billing: ['Ledger_ID', 'Student_ID', 'Month_Year', 'Tuition', 'Sibling_Discount', 'Paper_Fund', 'Exam_Fee', 'Other', 'Arrears', 'Total_Payable', 'Received', 'Remaining', 'Payment_Status', 'Receipt_No'],
-  Payments: ['Payment_ID', 'Family_ID', 'Student_ID', 'Month_Year', 'Amount', 'Date', 'Receipt_No'],
-  Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral', 'Order'],
-  Marks: ['Marks_ID', 'Student_ID', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent'],
+  Families: ['Family_ID', 'Father_Name', 'Contact_No', 'Address', 'Created_On', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Students: ['Student_ID', 'Name', 'Sex', 'Family_ID', 'Class', 'Roll_No', 'Admission_Date', 'Exemption_Status', 'Discount_Percent', 'Photo_Link', 'Status', 'Status_Date', 'Leaving_Reason', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Fee_Structure: ['Class', 'Base_Tuition_Fee', 'Paper_Fund_Rate', 'Exam_Fee_Rate', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Settings: ['Key', 'Value', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Monthly_Billing: ['Ledger_ID', 'Student_ID', 'Student_Name', 'Month_Year', 'Tuition', 'Sibling_Discount', 'Paper_Fund', 'Exam_Fee', 'Other', 'Arrears', 'Total_Payable', 'Received', 'Remaining', 'Payment_Status', 'Receipt_No', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Payments: ['Payment_ID', 'Family_ID', 'Student_ID', 'Student_Name', 'Month_Year', 'Amount', 'Date', 'Receipt_No', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Subjects_Config: ['Class', 'Subject', 'Max_Written', 'Max_Oral', 'Order', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
+  Marks: ['Marks_ID', 'Student_ID', 'Student_Name', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'],
   Users: ['User_ID', 'Name', 'Role', 'Password_Hash', 'Active', 'Last_Login'],
-  Activity_History: ['Log_ID', 'Time', 'User', 'Action', 'Record', 'Old_Value', 'New_Value'],
+  Activity_History: ['Log_ID', 'Time', 'Date', 'Day', 'Change_Time', 'User', 'Action', 'Record', 'Student_Name', 'Old_Value', 'New_Value'],
 };
 
 const KEY_HEADER_BY_SHEET = {
@@ -158,9 +158,109 @@ function createConflictError_(message) {
 }
 
 let _ensuredSheets = {};
+let _headersCache = {};
+let _studentNameCache = null;
+
+function resetRequestCaches_() {
+  _ensuredSheets = {};
+  _headersCache = {};
+  _studentNameCache = null;
+}
+
+function getScriptProps_() {
+  try {
+    if (typeof PropertiesService !== 'undefined' && PropertiesService && typeof PropertiesService.getScriptProperties === 'function') {
+      return PropertiesService.getScriptProperties();
+    }
+  } catch (ignored) {}
+  return null;
+}
+
+function formatDayName_(date, timeZone) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: timeZone || getSheetTimeZone_() }).format(date);
+  } catch (ignored) {
+    try { return Utilities.formatDate(date, timeZone || getSheetTimeZone_(), 'EEEE'); } catch (e) { return ''; }
+  }
+}
+
+function formatClockTime_(date, timeZone) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: timeZone || getSheetTimeZone_() }).format(date);
+  } catch (ignored) {
+    try { return Utilities.formatDate(date, timeZone || getSheetTimeZone_(), 'hh:mm:ss a'); } catch (e) { return ''; }
+  }
+}
+
+function formatActorLabel_(identity) {
+  if (!identity || !identity.name) return 'System';
+  return identity.role ? (identity.name + ' (' + identity.role + ')') : String(identity.name);
+}
+
+function getAuditMeta_(identity, tz, nowArg) {
+  const timeZone = tz || getSheetTimeZone_();
+  const now = nowArg || new Date();
+  let dateStr = '';
+  try {
+    dateStr = Utilities.formatDate(now, timeZone, 'yyyy-MM-dd');
+  } catch (ignored) {
+    dateStr = now.toISOString().slice(0, 10);
+  }
+  return {
+    Updated_By: formatActorLabel_(identity),
+    Updated_Date: dateStr,
+    Updated_Day: formatDayName_(now, timeZone),
+    Updated_Time: formatClockTime_(now, timeZone),
+  };
+}
+
+function getStudentNameMap_() {
+  if (_studentNameCache) return _studentNameCache;
+  const map = {};
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss && ss.getSheetByName('Students');
+    if (sheet && sheet.getLastRow() >= 2) {
+      const values = sheet.getDataRange().getValues();
+      const headers = values[0].map(function (h) { return String(h || '').trim(); });
+      const idCol = headers.indexOf('Student_ID');
+      const nameCol = headers.indexOf('Name');
+      if (idCol >= 0 && nameCol >= 0) {
+        for (let i = 1; i < values.length; i += 1) {
+          const sid = String(values[i][idCol] || '').trim();
+          const sname = String(values[i][nameCol] || '').trim();
+          if (sid && sname) map[sid] = sname;
+        }
+      }
+    }
+  } catch (ignored) {}
+  _studentNameCache = map;
+  return map;
+}
+
+function resolveStudentName_(studentId, fallbackName) {
+  const cleanFallback = String(fallbackName || '').trim();
+  if (cleanFallback) return cleanFallback;
+  const sid = String(studentId || '').trim();
+  if (!sid) return '';
+  return getStudentNameMap_()[sid] || '';
+}
+
+function extractStudentNameForLog_(recordStr, explicitName) {
+  if (explicitName) return String(explicitName).trim();
+  const rec = String(recordStr || '').trim();
+  if (!rec) return '';
+  const studentMatch = rec.match(/^Students\/([^/]+)/);
+  if (studentMatch) return resolveStudentName_(studentMatch[1]);
+  const billMatch = rec.match(/^Monthly_Billing\/([^-]+)-/);
+  if (billMatch) return resolveStudentName_(billMatch[1]);
+  const marksMatch = rec.match(/^Marks\/([^-]+)-/);
+  if (marksMatch) return resolveStudentName_(marksMatch[1]);
+  return '';
+}
 
 function doGet(event) {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   const params = (event && event.parameter) || {};
   const action = String(params.action || '');
   const callback = String(params.callback || '');
@@ -186,7 +286,7 @@ function doGet(event) {
 }
 
 function doPost(event) {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   let request;
   try {
     request = JSON.parse((event && event.postData && event.postData.contents) || '{}');
@@ -213,7 +313,7 @@ function doPost(event) {
 }
 
 function setupSchoolSheets() {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   if (!spreadsheet) throw new Error('Open the school Google Sheet before running setupSchoolSheets.');
   Object.keys(HEADERS).forEach(function (name) {
@@ -402,10 +502,22 @@ function getDataVersion_(settingsObj) {
       const v = parseInt(settingsObj.dataVersion, 10);
       return Number.isFinite(v) ? v : 0;
     }
+    const props = getScriptProps_();
+    if (props) {
+      const propVal = props.getProperty('ams_data_version');
+      if (propVal !== null && propVal !== '') {
+        const pv = parseInt(propVal, 10);
+        if (Number.isFinite(pv)) return pv;
+      }
+    }
     const settingsSheet = sheetFor('Settings');
     const found = findLastByKey_(settingsSheet, 'Key', 'dataVersion');
     const parsed = found ? parseInt(found.record.Value, 10) : 0;
-    return Number.isFinite(parsed) ? parsed : 0;
+    const clean = Number.isFinite(parsed) ? parsed : 0;
+    if (props && clean > 0) {
+      try { props.setProperty('ams_data_version', String(clean)); } catch (ignored) {}
+    }
+    return clean;
   } catch (ignored) {
     return 0;
   }
@@ -416,6 +528,10 @@ function bumpDataVersion_() {
     const settingsSheet = sheetFor('Settings');
     const current = getDataVersion_();
     const next = current + 1;
+    const props = getScriptProps_();
+    if (props) {
+      try { props.setProperty('ams_data_version', String(next)); } catch (ignored) {}
+    }
     upsertSetting_(settingsSheet, 'dataVersion', String(next));
     return next;
   } catch (ignored) {
@@ -442,6 +558,24 @@ function getConflictTargets_(action, data, tz) {
         writeKeys.push('Students/' + sid);
       }
       if (cleanMonth) checkKeys.push('Monthly_Billing/' + cleanMonth);
+      break;
+    }
+    case 'recordPaymentsBatch': {
+      const items = Array.isArray(data && data.items) ? data.items : [];
+      items.forEach(function (item) {
+        const itemSid = String((item && item.studentId) || '').trim();
+        const itemMonth = item && item.month ? normalizeMonthLabel_(item.month, tz) : cleanMonth;
+        if (itemSid && itemMonth) {
+          const billKey = 'Monthly_Billing/' + itemSid + '-' + itemMonth.replace(/\s+/g, '-');
+          checkKeys.push(billKey);
+          writeKeys.push(billKey);
+          checkKeys.push('Monthly_Billing/' + itemMonth);
+        }
+        if (itemSid) {
+          checkKeys.push('Students/' + itemSid);
+          writeKeys.push('Students/' + itemSid);
+        }
+      });
       break;
     }
     case 'updatePaymentDate': {
@@ -528,6 +662,25 @@ function checkRecordConflict_(action, data, targets) {
   const conflictExceptions = ['listUsers', 'backupNow', 'exportXlsx', 'enableDailyAutoBackup', 'changePassword'];
   if (conflictExceptions.indexOf(action) >= 0) return;
 
+  const props = getScriptProps_();
+  if (props) {
+    const bulkVer = parseInt(props.getProperty('ams_bulk_version') || '0', 10) || 0;
+    if (bulkVer > expected) {
+      throw createConflictError_('This record was just updated in another tab. Refresh and try again.');
+    }
+    const rvRaw = props.getProperty('ams_record_versions');
+    const rv = rvRaw ? parseJsonSetting(rvRaw, {}) : {};
+    if (rv && typeof rv === 'object') {
+      for (let i = 0; i < targets.checkKeys.length; i += 1) {
+        const key = targets.checkKeys[i];
+        if (rv[key] !== undefined && Number(rv[key]) > expected) {
+          throw createConflictError_('This record was just updated in another tab. Refresh and try again.');
+        }
+      }
+    }
+    return;
+  }
+
   const settingsSheet = sheetFor('Settings');
   const bulkFound = findLastByKey_(settingsSheet, 'Key', 'lastBulkWriteVersion');
   const bulkVer = bulkFound ? (parseInt(bulkFound.record.Value, 10) || 0) : 0;
@@ -549,6 +702,32 @@ function checkRecordConflict_(action, data, targets) {
 
 function recordWriteVersions_(targets, nextVersion) {
   if (!targets || !nextVersion) return;
+  const props = getScriptProps_();
+  if (props) {
+    try {
+      if (targets.isBulkWrite) {
+        props.setProperty('ams_bulk_version', String(nextVersion));
+      }
+      if (targets.writeKeys && targets.writeKeys.length) {
+        const rvRaw = props.getProperty('ams_record_versions');
+        const rv = rvRaw ? parseJsonSetting(rvRaw, {}) : {};
+        const safeRv = rv && typeof rv === 'object' ? rv : {};
+        targets.writeKeys.forEach(function (key) {
+          if (key) safeRv[key] = nextVersion;
+        });
+        const keys = Object.keys(safeRv);
+        if (keys.length > 1500) {
+          keys.sort(function (a, b) { return Number(safeRv[a] || 0) - Number(safeRv[b] || 0); });
+          for (let i = 0; i < keys.length - 1200; i += 1) {
+            delete safeRv[keys[i]];
+          }
+        }
+        props.setProperty('ams_record_versions', JSON.stringify(safeRv));
+      }
+      return;
+    } catch (ignored) {}
+  }
+
   const settingsSheet = sheetFor('Settings');
   if (targets.isBulkWrite) {
     upsertSetting_(settingsSheet, 'lastBulkWriteVersion', String(nextVersion));
@@ -660,6 +839,7 @@ function writeAction(action, data, identity) {
       case 'generateBills': result = generateBills(data, identity); break;
       case 'recalculateBills': result = recalculateBills(data, identity); break;
       case 'recordPayment': result = recordPayment(data, identity); break;
+      case 'recordPaymentsBatch': result = recordPaymentsBatch(data, identity); break;
       case 'receiveFamilyPayment': result = receiveFamilyPayment(data, identity); break;
       case 'carryOverpaymentForward': requireRole(identity, ['Owner']); result = carryOverpaymentForward(data, identity); break;
       case 'deletePayment': requireRole(identity, ['Owner']); result = deletePayment(data, identity); break;
@@ -710,16 +890,30 @@ function updatePaymentDate(data, identity) {
   const date = normalizeIsoDate_(data.date || '', tz);
   if (!studentId || !month || !date) throw new Error('Choose a payment date to save.');
   const sheet = sheetFor('Payments');
-  const matching = records(sheet).filter(function (payment) {
-    return String(payment.Student_ID) === studentId && normalizeMonthLabel_(payment.Month_Year, tz) === month;
-  });
-  if (!matching.length) throw new Error('There is no recorded payment for this bill to update.');
-  const payment = matching[matching.length - 1];
-  const found = findByKey(sheet, 'Payment_ID', payment.Payment_ID);
-  if (!found) throw new Error('Payment row could not be found.');
-  const oldDate = normalizeIsoDate_(payment.Date, tz);
-  setCellByHeader_(sheet, found.row, 'Date', date);
-  logActivity(identity, 'Updated payment date', 'Payments/' + payment.Payment_ID, String(oldDate), date);
+  const headers = sheetHeaders_(sheet);
+  const values = sheet.getDataRange().getValues();
+  const sidCol = headers.indexOf('Student_ID');
+  const monthCol = headers.indexOf('Month_Year');
+  const pidCol = headers.indexOf('Payment_ID');
+  let targetRow = -1;
+  let targetRec = null;
+  for (let i = values.length - 1; i >= 1; i -= 1) {
+    if (String(values[i][sidCol] || '') === studentId && normalizeMonthLabel_(values[i][monthCol] || '', tz) === month) {
+      targetRow = i + 1;
+      targetRec = rowToObject_(headers, values[i]);
+      break;
+    }
+  }
+  if (targetRow < 2 || !targetRec) throw new Error('There is no recorded payment for this bill to update.');
+  const oldDate = normalizeIsoDate_(targetRec.Date, tz);
+  const audit = getAuditMeta_(identity, tz);
+  const studentName = resolveStudentName_(studentId, targetRec.Student_Name);
+  const updatedRow = rowFromRecord_(headers, Object.assign({
+    Date: date,
+    Student_Name: studentName,
+  }, audit), values[targetRow - 1]);
+  sheet.getRange(targetRow, 1, 1, headers.length).setValues([updatedRow]);
+  logActivity(identity, 'Updated payment date', 'Payments/' + (values[targetRow - 1][pidCol] || targetRec.Payment_ID), String(oldDate), date, studentName);
   return { updated: true, date: date };
 }
 
@@ -792,20 +986,21 @@ function saveStudent(student, identity, mode) {
   const existing = findByKey(sheet, 'Student_ID', id);
   if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.');
   const old = existing ? JSON.stringify(existing.record) : '';
+  const audit = getAuditMeta_(identity, tz);
   let familyId = String(student.familyId || student.Family_ID || '').trim();
   if (familyId) {
     const famSheet = sheetFor('Families');
     if (!findByKey(famSheet, 'Family_ID', familyId)) {
-      appendMapped(famSheet, {
+      appendMapped(famSheet, Object.assign({
         Family_ID: familyId,
         Father_Name: fatherName,
         Contact_No: '',
         Address: '',
         Created_On: new Date().toISOString(),
-      });
+      }, audit));
     }
   } else {
-    familyId = findOrCreateFamily(fatherName);
+    familyId = findOrCreateFamily(fatherName, identity, tz);
   }
   const allStudentRows = records(sheet);
   const classRolls = allStudentRows.filter(function (row) {
@@ -819,11 +1014,13 @@ function saveStudent(student, identity, mode) {
   if (student.tuitionWaived !== undefined) {
     updateStudentFlagListSetting_('tuitionWaivedIds', id, Boolean(student.tuitionWaived));
   }
-  const record = mapRecord('Students', Object.assign({}, student, {
+  const record = Object.assign(mapRecord('Students', Object.assign({}, student, {
     id: id, regNo: id, name: name, fatherName: fatherName, className: className,
     sex: sex, familyId: familyId, status: student.status || 'Active', rollNo: rollNo,
-  }));
+  })), audit);
   upsert(sheet, record, null, id, 'Student_ID');
+  if (_studentNameCache) _studentNameCache[id] = name;
+  const updatedBills = [];
   if (existing) {
     const ctx = buildBillingContext_(tz);
     const billing = ctx.billingSheet;
@@ -837,11 +1034,14 @@ function saveStudent(student, identity, mode) {
       const fresh = calculateBillFromContext_(record, cleanMonth, ctx, false);
       fresh.Ledger_ID = billObj.Ledger_ID;
       fresh.Student_ID = id;
+      fresh.Student_Name = name;
       fresh.Month_Year = cleanMonth;
       fresh.Received = 0;
       fresh.Remaining = fresh.Total_Payable;
       fresh.Receipt_No = billObj.Receipt_No || fresh.Receipt_No || allocateReceiptFromContext_(ctx);
+      Object.assign(fresh, audit);
       rows[i] = rowFromRecord_(headers, fresh, rows[i]);
+      updatedBills.push(normalizeBill(fresh, tz));
       changed = true;
     }
     if (changed && rows.length) {
@@ -849,11 +1049,19 @@ function saveStudent(student, identity, mode) {
       flushReceiptCounterIfNeeded_(ctx);
     }
   }
-  logActivity(identity, existing ? 'Updated student' : 'Added student', 'Students/' + id, old, JSON.stringify(record));
-  return normalizeStudent(record, null, null, tz);
+  logActivity(identity, existing ? 'Updated student' : 'Added student', 'Students/' + id, old, JSON.stringify(record), name);
+  const flagSettings = (student.discountLocked !== undefined || student.tuitionWaived !== undefined)
+    ? {
+        discountLockedIds: student.discountLocked ? [id] : [],
+        tuitionWaivedIds: student.tuitionWaived ? [id] : [],
+      }
+    : null;
+  const normalizedOut = normalizeStudent(record, { [familyId]: fatherName }, flagSettings, tz);
+  if (updatedBills.length) normalizedOut.updatedBills = updatedBills;
+  return normalizedOut;
 }
 
-function findOrCreateFamily(fatherName) {
+function findOrCreateFamily(fatherName, identity, tz) {
   if (!fatherName.trim()) throw new Error('Father’s name is required to create a family.');
   const sheet = sheetFor('Families');
   const allFamilies = records(sheet);
@@ -863,13 +1071,14 @@ function findOrCreateFamily(fatherName) {
     return Math.max(maximum, Number(String(family.Family_ID || '').replace(/\D/g, '')) || 0);
   }, 0) + 1;
   const id = formatFamilyId(settingsMap().familyIdFormat || 'F####', nextNumber);
-  appendMapped(sheet, {
+  const audit = identity ? getAuditMeta_(identity, tz || getSheetTimeZone_()) : {};
+  appendMapped(sheet, Object.assign({
     Family_ID: id,
     Father_Name: fatherName,
     Contact_No: '',
     Address: '',
     Created_On: new Date().toISOString(),
-  });
+  }, audit));
   return id;
 }
 
@@ -915,6 +1124,13 @@ function buildBillingContext_(tz) {
   records(settingsSheet).forEach(function (row) { settings[row.Key] = row.Value; });
 
   const allStudents = records(studentsSheet);
+  const studentNameById = {};
+  allStudents.forEach(function (s) {
+    const sid = String(s.Student_ID || '').trim();
+    const sname = String(s.Name || '').trim();
+    if (sid && sname) studentNameById[sid] = sname;
+  });
+  _studentNameCache = Object.assign({}, _studentNameCache || {}, studentNameById);
   const activeStudents = allStudents.filter(function (s) { return s.Status === 'Active'; });
   const activeStudentsByFamily = {};
   activeStudents.forEach(function (item) {
@@ -965,6 +1181,7 @@ function buildBillingContext_(tz) {
     advanceCredits: parseJsonSetting(settings.advanceCredits, []),
     storedRates: storedRates,
     allStudents: allStudents,
+    studentNameById: studentNameById,
     activeStudents: activeStudents,
     activeStudentsByFamily: activeStudentsByFamily,
     billingSheet: billingSheet,
@@ -1084,6 +1301,7 @@ function generateBills(data, identity) {
   const newRows = [];
   const logEntries = [];
   let generated = 0;
+  const audit = getAuditMeta_(identity, ctx.tz);
 
   students.forEach(function (student) {
     const sid = String(student.Student_ID);
@@ -1092,13 +1310,16 @@ function generateBills(data, identity) {
     const row = calculateBillFromContext_(student, month, ctx, true);
     row.Ledger_ID = ledgerId;
     row.Student_ID = sid;
+    row.Student_Name = student.Name || ctx.studentNameById[sid] || '';
     row.Month_Year = month;
+    Object.assign(row, audit);
     newRows.push(rowFromRecord_(ctx.billHeaders, row));
     ctx.billsByLedgerId.set(ledgerId, { rowIndex: -1, record: row });
     ctx.billsByStudentMonth.set(sid + '|' + month, { rowIndex: -1, record: row });
     logEntries.push({
       action: 'Generated bill',
       record: 'Monthly_Billing/' + ledgerId,
+      studentName: row.Student_Name,
       oldValue: '',
       newValue: JSON.stringify(row),
     });
@@ -1155,16 +1376,32 @@ function previousBalance(studentId, month) {
   return bill ? (Number(bill.Remaining || 0) || 0) : 0;
 }
 
-function syncNextMonthArrears_(studentId, fromMonth, preloadedCtx) {
+function writeBillEntryInContext_(ctx, entry, recordObj) {
+  const headers = ctx.billHeaders;
+  if (entry && entry.rowIndex >= 0) {
+    const rowNum = entry.rowIndex + 2;
+    const rowArr = rowFromRecord_(headers, recordObj, ctx.existingBillRows[entry.rowIndex]);
+    ctx.existingBillRows[entry.rowIndex] = rowArr;
+    ctx.billingSheet.getRange(rowNum, 1, 1, headers.length).setValues([rowArr]);
+    return entry.rowIndex;
+  }
+  const rowArr = rowFromRecord_(headers, recordObj);
+  ctx.billingSheet.appendRow(rowArr);
+  const newIndex = ctx.existingBillRows.length;
+  ctx.existingBillRows.push(rowArr);
+  return newIndex;
+}
+
+function syncNextMonthArrears_(studentId, fromMonth, preloadedCtx, identity) {
   const tz = (preloadedCtx && preloadedCtx.tz) || getSheetTimeZone_();
   const cleanFrom = normalizeMonthLabel_(fromMonth, tz);
   const nextMonth = nextMonthLabel_(cleanFrom, tz);
-  if (!nextMonth || nextMonth === cleanFrom) return;
+  if (!nextMonth || nextMonth === cleanFrom) return null;
   const ctx = preloadedCtx || buildBillingContext_(tz);
   const fromBill = findStudentBillInContext_(ctx, studentId, cleanFrom);
   const nextEntry = ctx.billsByLedgerId.get(String(studentId) + '-' + nextMonth.replace(/\s+/g, '-'))
     || ctx.billsByStudentMonth.get(String(studentId) + '|' + nextMonth);
-  if (!fromBill || !nextEntry) return;
+  if (!fromBill || !nextEntry) return null;
   const nextBill = nextEntry.record;
   const nextArrears = Number(fromBill.Remaining || 0) || 0;
   const netTuition = Math.max(0, Number(nextBill.Tuition || 0) - Number(nextBill.Sibling_Discount || 0));
@@ -1181,46 +1418,60 @@ function syncNextMonthArrears_(studentId, fromMonth, preloadedCtx) {
   const nextStatus = nextBill.Payment_Status === 'No Fee'
     ? 'No Fee'
     : (nextRemaining <= 0 ? 'Paid' : nextReceived > 0 ? 'Partial' : 'Unpaid');
+  const audit = getAuditMeta_(identity, tz);
+  const studentName = resolveStudentName_(studentId, nextBill.Student_Name || (ctx.studentNameById && ctx.studentNameById[String(studentId)]));
   const updatedNext = Object.assign({}, nextBill, {
+    Student_Name: studentName,
     Arrears: nextArrears,
     Total_Payable: nextTotalPayable,
     Remaining: nextRemaining,
     Payment_Status: nextStatus,
-  });
-  upsert(ctx.billingSheet, updatedNext, null, nextBill.Ledger_ID, 'Ledger_ID');
+  }, audit);
+  const rowIndex = writeBillEntryInContext_(ctx, nextEntry, updatedNext);
+  ctx.billsByLedgerId.set(String(updatedNext.Ledger_ID), { rowIndex: rowIndex, record: updatedNext });
+  ctx.billsByStudentMonth.set(String(studentId) + '|' + nextMonth, { rowIndex: rowIndex, record: updatedNext });
+  return normalizeBill(updatedNext, tz);
 }
 
-function recordPayment(data, identity) {
-  const idemKey = String(data.idempotencyKey || '').trim();
-  if (idemKey) {
-    const cached = CacheService.getScriptCache().get('ams-idem-' + idemKey);
-    if (cached) return JSON.parse(cached);
-  }
-  const tz = getSheetTimeZone_();
+function recordPaymentInContext_(ctx, data, identity, audit, deferLogsAndFlush) {
+  const tz = ctx.tz;
   const studentId = String(data.studentId || '').trim();
   const amount = Number(data.amount);
   const month = normalizeMonthLabel_(data.month || '', tz);
   if (!studentId || !month || !Number.isFinite(amount) || amount <= 0) throw new Error('Choose a student, month and enter a payment greater than zero.');
   if (amount > 1000000) throw new Error('Payment amount cannot exceed Rs. 1,000,000.');
 
-  const ctx = buildBillingContext_(tz);
   const student = ctx.allStudents.find(function (s) { return String(s.Student_ID) === studentId; });
   if (student && isStudentNoFee_(student, ctx.settings)) {
     throw new Error('Cannot receive payments for No Fee student (' + student.Name + ').');
   }
+  const studentName = (student && student.Name) || (ctx.studentNameById && ctx.studentNameById[studentId]) || resolveStudentName_(studentId);
 
-  const ledger = ctx.billingSheet;
-  let bill = findStudentBillInContext_(ctx, studentId, month);
+  const ledgerIdTarget = studentId + '-' + month.replace(/\s+/g, '-');
+  let billEntry = ctx.billsByLedgerId.get(ledgerIdTarget) || ctx.billsByStudentMonth.get(studentId + '|' + month);
+  let bill = billEntry ? billEntry.record : null;
+  const logEntries = [];
+
   if (!bill) {
     if (!student) throw new Error('Student not found.');
-    const ledgerId = studentId + '-' + month.replace(/\s+/g, '-');
     const created = calculateBillFromContext_(student, month, ctx, true);
-    created.Ledger_ID = ledgerId;
+    created.Ledger_ID = ledgerIdTarget;
     created.Student_ID = studentId;
+    created.Student_Name = studentName;
     created.Month_Year = month;
-    upsert(ledger, created, null, ledgerId, 'Ledger_ID');
-    flushReceiptCounterIfNeeded_(ctx);
-    logActivity(identity, 'Generated bill', 'Monthly_Billing/' + ledgerId, '', JSON.stringify(created));
+    Object.assign(created, audit);
+    const createdIdx = writeBillEntryInContext_(ctx, null, created);
+    billEntry = { rowIndex: createdIdx, record: created };
+    ctx.billsByLedgerId.set(ledgerIdTarget, billEntry);
+    ctx.billsByStudentMonth.set(studentId + '|' + month, billEntry);
+    if (!deferLogsAndFlush) flushReceiptCounterIfNeeded_(ctx);
+    logEntries.push({
+      action: 'Generated bill',
+      record: 'Monthly_Billing/' + ledgerIdTarget,
+      studentName: studentName,
+      oldValue: '',
+      newValue: JSON.stringify(created),
+    });
     bill = created;
   }
 
@@ -1235,40 +1486,71 @@ function recordPayment(data, identity) {
   const remaining = Number(bill.Total_Payable || 0) < 0 ? rawRem : Math.max(0, rawRem);
   const nextStatus = remaining <= 0 ? 'Paid' : (received > 0 ? 'Partial' : 'Unpaid');
   const next = Object.assign({}, bill, {
+    Student_Name: studentName,
     Month_Year: month,
     Received: received,
     Remaining: remaining,
     Payment_Status: nextStatus,
-  });
-  upsert(ledger, next, null, bill.Ledger_ID, 'Ledger_ID');
+  }, audit);
+  const savedIdx = writeBillEntryInContext_(ctx, billEntry, next);
+  const savedEntry = { rowIndex: savedIdx, record: next };
+  ctx.billsByLedgerId.set(String(next.Ledger_ID), savedEntry);
+  ctx.billsByStudentMonth.set(studentId + '|' + month, savedEntry);
 
   const paymentDate = normalizeIsoDate_(data.date || new Date(), tz);
   const familyId = String(data.familyId || (student && student.Family_ID) || '');
-  const payment = {
+  const payment = Object.assign({
     Payment_ID: Utilities.getUuid(),
     Family_ID: familyId,
     Student_ID: studentId,
+    Student_Name: studentName,
     Month_Year: month,
     Amount: amount,
     Date: paymentDate,
     Receipt_No: bill.Receipt_No,
-  };
-  appendMapped(sheetFor('Payments'), payment);
-  ctx.billsByLedgerId.set(String(bill.Ledger_ID), { rowIndex: -1, record: next });
-  ctx.billsByStudentMonth.set(studentId + '|' + month, { rowIndex: -1, record: next });
-  syncNextMonthArrears_(studentId, month, ctx);
-  logActivity(
-    identity,
-    'Recorded payment',
-    'Monthly_Billing/' + bill.Ledger_ID,
-    old,
-    JSON.stringify(Object.assign({}, next, { paidNow: amount, paymentDate: paymentDate, paymentId: payment.Payment_ID }))
-  );
+  }, audit);
+
+  const nextBillNormalized = syncNextMonthArrears_(studentId, month, ctx, identity);
+  logEntries.push({
+    action: 'Recorded payment',
+    record: 'Monthly_Billing/' + bill.Ledger_ID,
+    studentName: studentName,
+    oldValue: old,
+    newValue: JSON.stringify(Object.assign({}, next, { paidNow: amount, paymentDate: paymentDate, paymentId: payment.Payment_ID })),
+  });
 
   const normalizedBill = Object.assign(normalizeBill(next, tz), { paymentDate: paymentDate });
-  const response = Object.assign({}, normalizedBill, {
-    payment: normalizePayment(payment, tz),
-    bill: normalizedBill,
+  const normalizedPayment = normalizePayment(payment, tz);
+  return {
+    paymentRecord: payment,
+    normalizedPayment: normalizedPayment,
+    normalizedBill: normalizedBill,
+    nextBillNormalized: nextBillNormalized,
+    logEntries: logEntries,
+  };
+}
+
+function recordPayment(data, identity) {
+  const idemKey = String(data.idempotencyKey || '').trim();
+  if (idemKey) {
+    const cached = CacheService.getScriptCache().get('ams-idem-' + idemKey);
+    if (cached) return JSON.parse(cached);
+  }
+  const tz = getSheetTimeZone_();
+  const ctx = buildBillingContext_(tz);
+  const audit = getAuditMeta_(identity, tz);
+  const res = recordPaymentInContext_(ctx, data, identity, audit, false);
+
+  appendMapped(sheetFor('Payments'), res.paymentRecord);
+  appendLogsBatch_(identity, res.logEntries);
+
+  const updatedBills = [res.normalizedBill];
+  if (res.nextBillNormalized) updatedBills.push(res.nextBillNormalized);
+  const response = Object.assign({}, res.normalizedBill, {
+    payment: res.normalizedPayment,
+    bill: res.normalizedBill,
+    ...(res.nextBillNormalized ? { nextBill: res.nextBillNormalized } : {}),
+    updatedBills: updatedBills,
   });
   if (idemKey) {
     try { CacheService.getScriptCache().put('ams-idem-' + idemKey, JSON.stringify(response), TOKEN_TTL_SECONDS); } catch (ignored) {}
@@ -1276,13 +1558,71 @@ function recordPayment(data, identity) {
   return response;
 }
 
+function recordPaymentsBatch(data, identity) {
+  const items = Array.isArray(data && data.items) ? data.items : [];
+  if (!items.length) throw new Error('Enter at least one payment amount greater than zero.');
+  const tz = getSheetTimeZone_();
+  const ctx = buildBillingContext_(tz);
+  const audit = getAuditMeta_(identity, tz);
+  const paymentsSheet = sheetFor('Payments');
+  const paymentHeaders = sheetHeaders_(paymentsSheet);
+  const paymentRows = [];
+  const normalizedPayments = [];
+  const updatedBillsMap = new Map();
+  const allLogs = [];
+
+  items.forEach(function (item) {
+    const idemKey = String((item && item.idempotencyKey) || '').trim();
+    if (idemKey) {
+      const cached = CacheService.getScriptCache().get('ams-idem-' + idemKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed.bill) updatedBillsMap.set(String(parsed.bill.id), parsed.bill);
+        if (parsed.nextBill) updatedBillsMap.set(String(parsed.nextBill.id), parsed.nextBill);
+        if (parsed.payment) normalizedPayments.push(parsed.payment);
+        return;
+      }
+    }
+    const res = recordPaymentInContext_(ctx, item, identity, audit, true);
+    paymentRows.push(rowFromRecord_(paymentHeaders, res.paymentRecord));
+    normalizedPayments.push(res.normalizedPayment);
+    updatedBillsMap.set(String(res.normalizedBill.id), res.normalizedBill);
+    if (res.nextBillNormalized) updatedBillsMap.set(String(res.nextBillNormalized.id), res.nextBillNormalized);
+    res.logEntries.forEach(function (entry) { allLogs.push(entry); });
+    if (idemKey) {
+      const singleResp = Object.assign({}, res.normalizedBill, {
+        payment: res.normalizedPayment,
+        bill: res.normalizedBill,
+        ...(res.nextBillNormalized ? { nextBill: res.nextBillNormalized } : {}),
+      });
+      try { CacheService.getScriptCache().put('ams-idem-' + idemKey, JSON.stringify(singleResp), TOKEN_TTL_SECONDS); } catch (ignored) {}
+    }
+  });
+
+  if (paymentRows.length) {
+    paymentsSheet.getRange(paymentsSheet.getLastRow() + 1, 1, paymentRows.length, paymentHeaders.length).setValues(paymentRows);
+  }
+  flushReceiptCounterIfNeeded_(ctx);
+  if (allLogs.length) appendLogsBatch_(identity, allLogs);
+
+  return {
+    count: normalizedPayments.length,
+    bills: Array.from(updatedBillsMap.values()),
+    payments: normalizedPayments,
+  };
+}
+
 function saveMarks(data, identity) {
   const marks = Array.isArray(data.marks) ? data.marks : [data.record || data];
   if (!marks.length) throw new Error('There are no marks to save.');
+  const tz = getSheetTimeZone_();
+  const audit = getAuditMeta_(identity, tz);
   const settings = settingsMap();
   const oralByClass = parseJsonSetting(settings.oralMarksEnabledByClass, {});
   const subjectRows = records(sheetFor('Subjects_Config'));
   const normalizedSettings = normalizeSettings(settings);
+  const studentNames = getStudentNameMap_();
+
   const prepared = marks.map(function (source) {
     const mark = Object.assign({}, source);
     const written = Number(mark.written || 0);
@@ -1310,12 +1650,64 @@ function saveMarks(data, identity) {
     mark.written = mark.absent ? 0 : written;
     mark.oral = (mark.absent || !oralEnabled) ? 0 : oral;
     mark.total = mark.written + mark.oral;
+    mark.studentName = resolveStudentName_(mark.studentId, mark.studentName || studentNames[String(mark.studentId || '')]);
     return mark;
   });
+
   const marksSheet = sheetFor('Marks');
-  return prepared.map(function (mark) {
-    return upsert(marksSheet, mapRecord('Marks', mark), identity, mark.id, 'Marks_ID');
+  const values = marksSheet.getDataRange().getValues();
+  const headers = values.length ? values[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Marks.slice();
+  const existingData = values.length > 1 ? values.slice(1) : [];
+  const idCol = Math.max(0, headers.indexOf('Marks_ID'));
+  const rowIndexById = new Map();
+  existingData.forEach(function (row, idx) {
+    const id = String(row[idCol] || '');
+    if (id) rowIndexById.set(id, idx);
   });
+
+  const newRows = [];
+  const logEntries = [];
+  const savedNormalized = [];
+  let updatedExisting = false;
+
+  prepared.forEach(function (mark) {
+    const mapped = Object.assign(mapRecord('Marks', mark), audit);
+    const id = String(mapped.Marks_ID || mark.id || '');
+    if (rowIndexById.has(id)) {
+      const idx = rowIndexById.get(id);
+      const oldObj = rowToObject_(headers, existingData[idx]);
+      existingData[idx] = rowFromRecord_(headers, mapped, existingData[idx]);
+      updatedExisting = true;
+      logEntries.push({
+        action: 'Updated record',
+        record: 'Marks/' + id,
+        studentName: mapped.Student_Name,
+        oldValue: JSON.stringify(oldObj),
+        newValue: JSON.stringify(mapped),
+      });
+    } else {
+      rowIndexById.set(id, existingData.length + newRows.length);
+      newRows.push(rowFromRecord_(headers, mapped));
+      logEntries.push({
+        action: 'Created record',
+        record: 'Marks/' + id,
+        studentName: mapped.Student_Name,
+        oldValue: '',
+        newValue: JSON.stringify(mapped),
+      });
+    }
+    savedNormalized.push(normalizeMark(mapped));
+  });
+
+  if (updatedExisting && existingData.length) {
+    marksSheet.getRange(2, 1, existingData.length, headers.length).setValues(existingData);
+  }
+  if (newRows.length) {
+    marksSheet.getRange(marksSheet.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
+  }
+  if (logEntries.length) appendLogsBatch_(identity, logEntries);
+
+  return { marks: savedNormalized, saved: savedNormalized.length };
 }
 
 function importResults(data, identity) {
@@ -1334,6 +1726,7 @@ function importResults(data, identity) {
   });
 
   const newRows = [];
+  const audit = getAuditMeta_(identity, getSheetTimeZone_());
   let updatedExisting = false;
   marks.forEach(function (source) {
     const mark = Object.assign({}, source, { term: source.term || term });
@@ -1341,7 +1734,7 @@ function importResults(data, identity) {
     mark.written = mark.absent ? 0 : Number(mark.written || 0);
     mark.oral = mark.absent ? 0 : Number(mark.oral || 0);
     mark.total = mark.written + mark.oral;
-    const mapped = mapRecord('Marks', mark);
+    const mapped = Object.assign(mapRecord('Marks', mark), audit);
     if (rowIndexById.has(mark.id)) {
       const idx = rowIndexById.get(mark.id);
       existingData[idx] = rowFromRecord_(headers, mapped, existingData[idx]);
@@ -1484,32 +1877,40 @@ function receiveFamilyPayment(data, identity) {
   const paymentsSheet = sheetFor('Payments');
   const paymentHeaders = sheetHeaders_(paymentsSheet);
   const paymentDate = normalizeIsoDate_(data.date || new Date(), tz);
+  const audit = getAuditMeta_(identity, tz);
   let remainingToAllocate = amount;
   const newPaymentRecords = [];
   const newPaymentRows = [];
+  const updatedBillsMap = new Map();
   const logEntries = [];
   let billsUpdated = 0;
 
   students.forEach(function (student) {
     if (remainingToAllocate <= 0) return;
     const sid = String(student.Student_ID);
-    let bill = findStudentBillInContext_(ctx, sid, month);
+    const studentName = student.Name || (ctx.studentNameById && ctx.studentNameById[sid]) || '';
+    const ledgerId = sid + '-' + month.replace(/\s+/g, '-');
+    let billEntry = ctx.billsByLedgerId.get(ledgerId) || ctx.billsByStudentMonth.get(sid + '|' + month);
+    let bill = billEntry ? billEntry.record : null;
     if (!bill) {
-      const ledgerId = sid + '-' + month.replace(/\s+/g, '-');
       const created = calculateBillFromContext_(student, month, ctx, true);
       created.Ledger_ID = ledgerId;
       created.Student_ID = sid;
+      created.Student_Name = studentName;
       created.Month_Year = month;
-      upsert(ctx.billingSheet, created, null, ledgerId, 'Ledger_ID');
+      Object.assign(created, audit);
+      const createdIdx = writeBillEntryInContext_(ctx, null, created);
+      billEntry = { rowIndex: createdIdx, record: created };
       logEntries.push({
         action: 'Generated bill',
         record: 'Monthly_Billing/' + ledgerId,
+        studentName: studentName,
         oldValue: '',
         newValue: JSON.stringify(created),
       });
       bill = created;
-      ctx.billsByLedgerId.set(ledgerId, { rowIndex: -1, record: bill });
-      ctx.billsByStudentMonth.set(sid + '|' + month, { rowIndex: -1, record: bill });
+      ctx.billsByLedgerId.set(ledgerId, billEntry);
+      ctx.billsByStudentMonth.set(sid + '|' + month, billEntry);
     }
     const due = Math.max(0, Number(bill.Total_Payable || 0) - Number(bill.Received || 0));
     if (due <= 0) return;
@@ -1520,33 +1921,41 @@ function receiveFamilyPayment(data, identity) {
     const remaining = Number(bill.Total_Payable || 0) < 0 ? rawRem : Math.max(0, rawRem);
     const nextStatus = remaining <= 0 ? 'Paid' : (received > 0 ? 'Partial' : 'Unpaid');
     const nextBill = Object.assign({}, bill, {
+      Student_Name: studentName,
       Month_Year: month,
       Received: received,
       Remaining: remaining,
       Payment_Status: nextStatus,
-    });
-    upsert(ctx.billingSheet, nextBill, null, bill.Ledger_ID, 'Ledger_ID');
-    ctx.billsByLedgerId.set(String(bill.Ledger_ID), { rowIndex: -1, record: nextBill });
-    ctx.billsByStudentMonth.set(sid + '|' + month, { rowIndex: -1, record: nextBill });
+    }, audit);
+    const savedIdx = writeBillEntryInContext_(ctx, billEntry, nextBill);
+    const savedEntry = { rowIndex: savedIdx, record: nextBill };
+    ctx.billsByLedgerId.set(String(nextBill.Ledger_ID), savedEntry);
+    ctx.billsByStudentMonth.set(sid + '|' + month, savedEntry);
 
-    const payment = {
+    const normalizedBill = Object.assign(normalizeBill(nextBill, tz), { paymentDate: paymentDate });
+    updatedBillsMap.set(String(normalizedBill.id), normalizedBill);
+
+    const payment = Object.assign({
       Payment_ID: Utilities.getUuid(),
       Family_ID: familyId,
       Student_ID: sid,
+      Student_Name: studentName,
       Month_Year: month,
       Amount: pay,
       Date: paymentDate,
       Receipt_No: bill.Receipt_No,
-    };
+    }, audit);
     newPaymentRecords.push(normalizePayment(payment, tz));
     newPaymentRows.push(rowFromRecord_(paymentHeaders, payment));
     logEntries.push({
       action: 'Recorded payment',
       record: 'Monthly_Billing/' + bill.Ledger_ID,
+      studentName: studentName,
       oldValue: oldStr,
       newValue: JSON.stringify(Object.assign({}, nextBill, { paidNow: pay, paymentDate: paymentDate, paymentId: payment.Payment_ID })),
     });
-    syncNextMonthArrears_(sid, month, ctx);
+    const nextMonthBill = syncNextMonthArrears_(sid, month, ctx, identity);
+    if (nextMonthBill) updatedBillsMap.set(String(nextMonthBill.id), nextMonthBill);
     remainingToAllocate -= pay;
     billsUpdated += 1;
   });
@@ -1565,7 +1974,12 @@ function receiveFamilyPayment(data, identity) {
   });
   appendLogsBatch_(identity, logEntries);
 
-  const res = { allocated: allocated, billsUpdated: billsUpdated, payments: newPaymentRecords };
+  const res = {
+    allocated: allocated,
+    billsUpdated: billsUpdated,
+    bills: Array.from(updatedBillsMap.values()),
+    payments: newPaymentRecords,
+  };
   if (idemKey) {
     try { CacheService.getScriptCache().put('ams-idem-' + idemKey, JSON.stringify(res), TOKEN_TTL_SECONDS); } catch (ignored) {}
   }
@@ -1614,6 +2028,7 @@ function recalculateBills(data, identity) {
   const rows = ctx.existingBillRows;
   let updatedCount = 0;
 
+  const audit = getAuditMeta_(identity, ctx.tz);
   ctx.activeStudents.forEach(function (student) {
     const sid = String(student.Student_ID);
     const targetLid = sid + '-' + month.replace(/\s+/g, '-');
@@ -1627,6 +2042,7 @@ function recalculateBills(data, identity) {
     const remaining = isNoFee ? 0 : (fresh.Total_Payable < 0 ? rawRem : Math.max(0, rawRem));
     fresh.Ledger_ID = existing.Ledger_ID;
     fresh.Student_ID = sid;
+    fresh.Student_Name = student.Name || ctx.studentNameById[sid] || '';
     fresh.Month_Year = month;
     fresh.Received = received;
     fresh.Remaining = remaining;
@@ -1634,6 +2050,7 @@ function recalculateBills(data, identity) {
       ? 'No Fee'
       : (remaining <= 0 ? 'Paid' : received > 0 ? 'Partial' : 'Unpaid');
     fresh.Receipt_No = existing.Receipt_No || allocateReceiptFromContext_(ctx);
+    Object.assign(fresh, audit);
     rows[entry.rowIndex] = rowFromRecord_(headers, fresh, rows[entry.rowIndex]);
     updatedCount += 1;
   });
@@ -1653,19 +2070,21 @@ function deletePayment(data, identity) {
   const found = findByKey(sheet, 'Payment_ID', paymentId);
   if (!found) throw new Error('Payment record not found.');
   const rec = found.record;
+  const studentName = resolveStudentName_(rec.Student_ID, rec.Student_Name);
   sheet.deleteRow(found.row);
   const ledger = sheetFor('Monthly_Billing');
   const recMonth = normalizeMonthLabel_(rec.Month_Year, tz);
   const b = findStudentBill_(records(ledger), rec.Student_ID, recMonth, tz);
+  const audit = getAuditMeta_(identity, tz);
   if (b) {
     const nextRecv = Math.max(0, Number(b.Received || 0) - Number(rec.Amount || 0));
     const totalPayable = Number(b.Total_Payable || 0);
     const nextRem = totalPayable < 0 ? (totalPayable - nextRecv) : Math.max(0, totalPayable - nextRecv);
     const status = nextRem <= 0 && totalPayable !== 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
-    upsert(ledger, Object.assign({}, b, { Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID, 'Ledger_ID');
-    syncNextMonthArrears_(rec.Student_ID, recMonth);
+    upsert(ledger, Object.assign({}, b, { Student_Name: studentName, Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }, audit), null, b.Ledger_ID, 'Ledger_ID');
+    syncNextMonthArrears_(rec.Student_ID, recMonth, null, identity);
   }
-  logActivity(identity, 'Deleted payment', 'Payments/' + paymentId, JSON.stringify(rec), String(data.reason || ''));
+  logActivity(identity, 'Deleted payment', 'Payments/' + paymentId, JSON.stringify(rec), String(data.reason || ''), studentName);
   return { deleted: paymentId };
 }
 
@@ -1678,12 +2097,15 @@ function editPayment(data, identity) {
   const found = findByKey(sheet, 'Payment_ID', paymentId);
   if (!found) throw new Error('Payment record not found.');
   const oldRec = found.record;
+  const studentName = resolveStudentName_(oldRec.Student_ID, oldRec.Student_Name);
   const diff = newAmount - Number(oldRec.Amount || 0);
   const headers = sheetHeaders_(sheet);
-  const updatedRow = rowFromRecord_(headers, {
+  const audit = getAuditMeta_(identity, tz);
+  const updatedRow = rowFromRecord_(headers, Object.assign({
+    Student_Name: studentName,
     Amount: newAmount,
     Date: newDate || normalizeIsoDate_(oldRec.Date, tz),
-  }, found.rawRow);
+  }, audit), found.rawRow);
   sheet.getRange(found.row, 1, 1, headers.length).setValues([updatedRow]);
 
   const ledger = sheetFor('Monthly_Billing');
@@ -1694,10 +2116,10 @@ function editPayment(data, identity) {
     const totalPayable = Number(b.Total_Payable || 0);
     const nextRem = totalPayable < 0 ? (totalPayable - nextRecv) : Math.max(0, totalPayable - nextRecv);
     const status = nextRem <= 0 && totalPayable !== 0 ? 'Paid' : nextRecv > 0 ? 'Partial' : 'Unpaid';
-    upsert(ledger, Object.assign({}, b, { Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }), null, b.Ledger_ID, 'Ledger_ID');
-    syncNextMonthArrears_(oldRec.Student_ID, recMonth);
+    upsert(ledger, Object.assign({}, b, { Student_Name: studentName, Month_Year: recMonth, Received: nextRecv, Remaining: nextRem, Payment_Status: status }, audit), null, b.Ledger_ID, 'Ledger_ID');
+    syncNextMonthArrears_(oldRec.Student_ID, recMonth, null, identity);
   }
-  logActivity(identity, 'Edited payment', 'Payments/' + paymentId, JSON.stringify(oldRec), JSON.stringify({ amount: newAmount, date: newDate }));
+  logActivity(identity, 'Edited payment', 'Payments/' + paymentId, JSON.stringify(oldRec), JSON.stringify({ amount: newAmount, date: newDate }), studentName);
   return { updated: paymentId };
 }
 
@@ -1707,14 +2129,15 @@ function readmitStudent(data, identity) {
   const sheet = sheetFor('Students');
   const found = findByKey(sheet, 'Student_ID', studentId);
   if (!found) throw new Error('Student not found.');
+  const audit = getAuditMeta_(identity, tz);
   const next = Object.assign({}, found.record, {
     Status: 'Active',
     Class: data.className || found.record.Class,
     Roll_No: data.rollNo !== undefined ? data.rollNo : found.record.Roll_No,
     Leaving_Reason: '',
-  });
+  }, audit);
   upsert(sheet, next, null, studentId, 'Student_ID');
-  logActivity(identity, 'Student Re-admitted', 'Students/' + studentId, JSON.stringify(found.record), JSON.stringify(next));
+  logActivity(identity, 'Student Re-admitted', 'Students/' + studentId, JSON.stringify(found.record), JSON.stringify(next), next.Name);
   return normalizeStudent(next, null, null, tz);
 }
 
@@ -1728,34 +2151,111 @@ function saveSettings(data, identity) {
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return adminAllowed.indexOf(key) < 0; })) {
     throw new Error('This setting is not available to Admin.');
   }
-  const sheet = sheetFor('Settings');
+  const tz = getSheetTimeZone_();
+  const audit = getAuditMeta_(identity, tz);
+  const logEntries = [];
+
   if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass }, identity);
   if (settings.feeRates || settings.paperFundRates || settings.examFeeRates) {
     const feeSheet = sheetFor('Fee_Structure');
-    const existingFeeRows = records(feeSheet);
-    const feeMap = {};
-    existingFeeRows.forEach(function (row) { feeMap[row.Class] = row; });
-    const classKeys = Object.keys(Object.assign({}, feeMap, settings.feeRates || {}, settings.paperFundRates || {}, settings.examFeeRates || {}));
+    const feeValues = feeSheet.getDataRange().getValues();
+    const feeHeaders = feeValues.length ? feeValues[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Fee_Structure.slice();
+    const existingFeeData = feeValues.length > 1 ? feeValues.slice(1) : [];
+    const clsCol = Math.max(0, feeHeaders.indexOf('Class'));
+    const feeRowByClass = {};
+    existingFeeData.forEach(function (rowArr, idx) {
+      const cls = String(rowArr[clsCol] || '').trim();
+      if (cls) feeRowByClass[cls] = { idx: idx, rec: rowToObject_(feeHeaders, rowArr) };
+    });
+
+    const classKeys = Object.keys(Object.assign({}, feeRowByClass, settings.feeRates || {}, settings.paperFundRates || {}, settings.examFeeRates || {}));
+    const newFeeRows = [];
+    let updatedExistingFees = false;
     classKeys.forEach(function (className) {
       if (!className) return;
-      const cur = feeMap[className] || {};
+      const existingEntry = feeRowByClass[className];
+      const cur = existingEntry ? existingEntry.rec : {};
       const nextBase = settings.feeRates && settings.feeRates[className] !== undefined ? Number(settings.feeRates[className]) : Number(cur.Base_Tuition_Fee || 0);
       const nextPaper = settings.paperFundRates && settings.paperFundRates[className] !== undefined ? Number(settings.paperFundRates[className]) : Number(cur.Paper_Fund_Rate ?? settings.paperFundRate ?? 500);
       const nextExam = settings.examFeeRates && settings.examFeeRates[className] !== undefined ? Number(settings.examFeeRates[className]) : Number(cur.Exam_Fee_Rate ?? settings.examFeeRate ?? 0);
-      upsert(feeSheet, {
+      const nextRec = Object.assign({
         Class: className,
         Base_Tuition_Fee: nextBase,
         Paper_Fund_Rate: nextPaper,
         Exam_Fee_Rate: nextExam,
-      }, identity, className, 'Class');
+      }, audit);
+      if (existingEntry) {
+        existingFeeData[existingEntry.idx] = rowFromRecord_(feeHeaders, nextRec, existingFeeData[existingEntry.idx]);
+        updatedExistingFees = true;
+      } else {
+        newFeeRows.push(rowFromRecord_(feeHeaders, nextRec));
+      }
+      logEntries.push({
+        action: existingEntry ? 'Updated record' : 'Created record',
+        record: 'Fee_Structure/' + className,
+        oldValue: existingEntry ? JSON.stringify(cur) : '',
+        newValue: JSON.stringify(nextRec),
+      });
     });
+    if (updatedExistingFees && existingFeeData.length) {
+      feeSheet.getRange(2, 1, existingFeeData.length, feeHeaders.length).setValues(existingFeeData);
+    }
+    if (newFeeRows.length) {
+      feeSheet.getRange(feeSheet.getLastRow() + 1, 1, newFeeRows.length, feeHeaders.length).setValues(newFeeRows);
+    }
   }
+
+  const sheet = sheetFor('Settings');
+  const sValues = sheet.getDataRange().getValues();
+  const sHeaders = sValues.length ? sValues[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Settings.slice();
+  const existingSData = sValues.length > 1 ? sValues.slice(1) : [];
+  const keyCol = Math.max(0, sHeaders.indexOf('Key'));
+  const valCol = Math.max(1, sHeaders.indexOf('Value'));
+  const rowIndicesByKey = {};
+  for (let i = 0; i < existingSData.length; i += 1) {
+    const k = String(existingSData[i][keyCol] || '');
+    if (!k) continue;
+    if (!rowIndicesByKey[k]) rowIndicesByKey[k] = [];
+    rowIndicesByKey[k].push(i);
+  }
+
+  const newSettingsRows = [];
+  let updatedSettingsSheet = false;
+  const rowsToDelete = [];
   Object.keys(settings).forEach(function (key) {
     if (key === 'dailyAutoBackupEnabled' || key === 'backupFolderName') return;
     const value = typeof settings[key] === 'string' ? settings[key] : JSON.stringify(settings[key]);
-    const old = upsertSetting_(sheet, key, value);
-    logActivity(identity, 'Updated setting', 'Settings/' + key, old, value);
+    const matches = rowIndicesByKey[key] || [];
+    const old = matches.length ? String(existingSData[matches[matches.length - 1]][valCol] ?? '') : '';
+    const recordObj = Object.assign({ Key: key, Value: value }, audit);
+    if (matches.length) {
+      const targetIdx = matches[0];
+      existingSData[targetIdx] = rowFromRecord_(sHeaders, recordObj, existingSData[targetIdx]);
+      updatedSettingsSheet = true;
+      for (let d = 1; d < matches.length; d += 1) {
+        rowsToDelete.push(matches[d] + 2);
+      }
+    } else {
+      newSettingsRows.push(rowFromRecord_(sHeaders, recordObj));
+    }
+    logEntries.push({
+      action: 'Updated setting',
+      record: 'Settings/' + key,
+      oldValue: old,
+      newValue: value,
+    });
   });
+
+  if (updatedSettingsSheet && existingSData.length) {
+    sheet.getRange(2, 1, existingSData.length, sHeaders.length).setValues(existingSData);
+  }
+  if (rowsToDelete.length) {
+    rowsToDelete.sort(function (a, b) { return b - a; }).forEach(function (r) { sheet.deleteRow(r); });
+  }
+  if (newSettingsRows.length) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, newSettingsRows.length, sHeaders.length).setValues(newSettingsRows);
+  }
+  if (logEntries.length) appendLogsBatch_(identity, logEntries);
   SpreadsheetApp.flush();
   return settings;
 }
@@ -1764,6 +2264,7 @@ function saveSubjectsConfig(data, identity) {
   const config = data.subjectsByClass || {};
   const sheet = sheetFor('Subjects_Config');
   const headers = sheetHeaders_(sheet);
+  const audit = getAuditMeta_(identity, getSheetTimeZone_());
   const rows = [];
   Object.keys(config).forEach(function (className) {
     const subjects = config[className];
@@ -1777,13 +2278,13 @@ function saveSubjectsConfig(data, identity) {
       if (!name || names[key]) throw new Error(className + ' needs unique, non-empty subject names.');
       if (!Number.isFinite(written) || written < 0 || !Number.isFinite(oral) || oral < 0) throw new Error(className + ' subject maximums must be zero or greater.');
       names[key] = true;
-      rows.push(rowFromRecord_(headers, {
+      rows.push(rowFromRecord_(headers, Object.assign({
         Class: className,
         Subject: name,
         Max_Written: written,
         Max_Oral: oral,
         Order: index + 1,
-      }));
+      }, audit)));
     });
   });
   const oldValue = JSON.stringify(records(sheet));
@@ -1791,8 +2292,11 @@ function saveSubjectsConfig(data, identity) {
   if (rows.length) sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
   const settings = sheetFor('Settings');
   const initialized = findByKey(settings, 'Key', 'Subjects_Config_Initialized');
-  if (initialized) setCellByHeader_(settings, initialized.row, 'Value', 'true');
-  else appendMapped(settings, { Key: 'Subjects_Config_Initialized', Value: 'true' });
+  if (!initialized) {
+    appendMapped(settings, { Key: 'Subjects_Config_Initialized', Value: 'true' });
+  } else if (String(initialized.record.Value || '') !== 'true') {
+    setCellByHeader_(settings, initialized.row, 'Value', 'true');
+  }
   logActivity(identity, 'Updated class subjects', 'Subjects_Config', oldValue, JSON.stringify(rows));
   return { saved: rows.length };
 }
@@ -1806,7 +2310,7 @@ function promoteClass(data, identity) {
   const headers = sheetHeaders_(sheet);
   const values = sheet.getDataRange().getValues();
   const dataRows = values.length > 1 ? values.slice(1) : [];
-  const colMap = headerIndexMap_(headers);
+  const audit = getAuditMeta_(identity, getSheetTimeZone_());
   const promoted = [];
   const logEntries = [];
   let changed = false;
@@ -1815,12 +2319,13 @@ function promoteClass(data, identity) {
     const obj = rowToObject_(headers, dataRows[i]);
     if (obj.Class === source && obj.Status === 'Active' && held.indexOf(String(obj.Student_ID)) < 0) {
       const old = JSON.stringify(obj);
-      const next = Object.assign({}, obj, { Class: target, Roll_No: '' });
+      const next = Object.assign({}, obj, { Class: target, Roll_No: '' }, audit);
       dataRows[i] = rowFromRecord_(headers, next, dataRows[i]);
       promoted.push(next);
       logEntries.push({
         action: 'Promoted student',
         record: 'Students/' + obj.Student_ID,
+        studentName: obj.Name || '',
         oldValue: old,
         newValue: JSON.stringify(next),
       });
@@ -1841,9 +2346,10 @@ function setStatus(data, identity) {
   const sheet = sheetFor('Students');
   const found = findByKey(sheet, 'Student_ID', String(data.studentId || ''));
   if (!found) throw new Error('Student not found.');
-  const next = Object.assign({}, found.record, { Status: status, Status_Date: new Date().toISOString(), Leaving_Reason: String(data.reason || '') });
+  const audit = getAuditMeta_(identity, getSheetTimeZone_());
+  const next = Object.assign({}, found.record, { Status: status, Status_Date: new Date().toISOString(), Leaving_Reason: String(data.reason || '') }, audit);
   upsert(sheet, next, null, next.Student_ID, 'Student_ID');
-  logActivity(identity, 'Changed student status', 'Students/' + next.Student_ID, JSON.stringify(found.record), JSON.stringify(next));
+  logActivity(identity, 'Changed student status', 'Students/' + next.Student_ID, JSON.stringify(found.record), JSON.stringify(next), next.Name);
   return next;
 }
 
@@ -1853,7 +2359,7 @@ function deleteStudent(data, identity) {
   const found = findByKey(sheet, 'Student_ID', String(data.studentId || ''));
   if (!found) throw new Error('Student not found.');
   sheet.deleteRow(found.row);
-  logActivity(identity, 'Deleted student', 'Students/' + data.studentId, JSON.stringify(found.record), '');
+  logActivity(identity, 'Deleted student', 'Students/' + data.studentId, JSON.stringify(found.record), '', found.record.Name || '');
   return { deleted: String(data.studentId) };
 }
 
@@ -2243,6 +2749,13 @@ function restoreBackup(backup, identity) {
   if (Array.isArray(backup.advanceCredits)) {
     settings.advanceCredits = backup.advanceCredits;
   }
+  const restoredNameMap = {};
+  backup.students.forEach(function (st) {
+    const sid = String(st.regNo || st.Student_ID || st.id || '').trim();
+    const sname = String(st.name || st.Name || '').trim();
+    if (sid && sname) restoredNameMap[sid] = sname;
+  });
+  _studentNameCache = restoredNameMap;
   replaceBackupRows('Students', backup.students.map(function (row) { return mapRecord('Students', row); }));
   const families = backup.families && backup.families.length
     ? backup.families
@@ -2276,18 +2789,33 @@ function restoreBackup(backup, identity) {
     };
   });
   replaceBackupRows('Settings', settingsRows);
+  const tz = getSheetTimeZone_();
   const historyRows = (backup.history || []).map(function (entry) {
+    const entryDate = entry.time ? new Date(entry.time) : new Date();
+    const audit = getAuditMeta_({ name: entry.user || 'Owner' }, tz, isNaN(entryDate.getTime()) ? new Date() : entryDate);
     return {
       Log_ID: entry.id || Utilities.getUuid(),
       Time: entry.time || new Date().toISOString(),
+      Date: audit.Updated_Date,
+      Day: audit.Updated_Day,
+      Change_Time: audit.Updated_Time,
       User: entry.user || 'Owner',
       Action: entry.action || '',
       Record: entry.record || '',
+      Student_Name: extractStudentNameForLog_(entry.record || '', entry.studentName),
       Old_Value: JSON.stringify(entry.oldValue ?? ''),
       New_Value: JSON.stringify(entry.newValue ?? ''),
     };
   });
   replaceBackupRows('Activity_History', historyRows);
+  const props = getScriptProps_();
+  if (props) {
+    try {
+      props.setProperty('ams_data_version', String(settings.dataVersion || '1'));
+      props.deleteProperty('ams_record_versions');
+      props.deleteProperty('ams_bulk_version');
+    } catch (ignored) {}
+  }
   SpreadsheetApp.flush();
   logActivity(identity, 'Restored backup', 'School data', '', String(backup.students.length) + ' students');
   return { restored: true, students: backup.students.length, families: families.length, bills: (backup.bills || []).length };
@@ -2396,7 +2924,7 @@ function exportXlsx(identity) {
 }
 
 function lockSheetAppOnly() {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('Open the school Google Sheet before locking.');
   const dataTabs = Object.keys(HEADERS);
@@ -2440,12 +2968,40 @@ function lockSheetAppOnly() {
   return { lockedTabs: lockedCount, sheetLocked: true, lockedAt: nowIso };
 }
 
+function backfillMissingStudentNames_(sheet, nameMap) {
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) return 0;
+  const headers = values[0].map(function (h) { return String(h || '').trim(); });
+  const idCol = headers.indexOf('Student_ID');
+  const nameCol = headers.indexOf('Student_Name');
+  if (idCol < 0 || nameCol < 0) return 0;
+  let updated = 0;
+  for (let i = 1; i < values.length; i += 1) {
+    const sid = String(values[i][idCol] || '').trim();
+    const curName = String(values[i][nameCol] || '').trim();
+    if (sid && !curName && nameMap[sid]) {
+      values[i][nameCol] = nameMap[sid];
+      updated += 1;
+    }
+  }
+  if (updated > 0) {
+    sheet.getRange(2, 1, values.length - 1, headers.length).setValues(values.slice(1));
+  }
+  return updated;
+}
+
 function checkSheet() {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   const tz = getSheetTimeZone_();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('The school spreadsheet is not available.');
   const students = records(sheetFor('Students'));
+  const nameMap = getStudentNameMap_();
+  let backfilledNames = 0;
+  backfilledNames += backfillMissingStudentNames_(sheetFor('Monthly_Billing'), nameMap);
+  backfilledNames += backfillMissingStudentNames_(sheetFor('Payments'), nameMap);
+  backfilledNames += backfillMissingStudentNames_(sheetFor('Marks'), nameMap);
   const families = records(sheetFor('Families'));
   const feeRows = records(sheetFor('Fee_Structure'));
   const bills = records(sheetFor('Monthly_Billing'));
@@ -2548,17 +3104,17 @@ function checkSheet() {
     const outRows = issues.map(function (item) { return rowFromRecord_(checkHeaders, item); });
     checkSheetObj.getRange(2, 1, outRows.length, checkHeaders.length).setValues(outRows);
   }
-  logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Checked Sheet integrity', 'Sheet_Check', '', issues.length + ' issues found');
+  logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Checked Sheet integrity', 'Sheet_Check', '', issues.length + ' issues found; ' + backfilledNames + ' student names filled');
   SpreadsheetApp.flush();
   try {
     const ui = SpreadsheetApp.getUi();
     ui.alert('Sheet Integrity Check Complete', issues.length ? (issues.length + ' issue(s) written to the Sheet_Check tab.') : 'All checks passed! Zero issues found.', ui.ButtonSet.OK);
   } catch (ignored) {}
-  return { issueCount: issues.length, issues: issues, checkedAt: checkedAt };
+  return { issueCount: issues.length, issues: issues, checkedAt: checkedAt, backfilledNames: backfilledNames };
 }
 
 function repairBillsFromPayments(monthArg) {
-  _ensuredSheets = {};
+  resetRequestCaches_();
   const tz = getSheetTimeZone_();
   let targetMonth = monthArg ? normalizeMonthLabel_(monthArg, tz) : '';
   if (!targetMonth) {
@@ -2788,11 +3344,15 @@ function normalizePayment(row, tz) {
 }
 
 function mapRecord(sheetName, record) {
+  const sid = record.Student_ID || record.studentId || record.regNo || record.id;
+  const studentName = (sheetName === 'Monthly_Billing' || sheetName === 'Payments' || sheetName === 'Marks')
+    ? resolveStudentName_(sid, record.Student_Name || record.studentName || record.name)
+    : '';
   const mapping = {
     Students: { Student_ID: record.Student_ID || record.regNo || record.id, Name: record.Name || record.name, Sex: record.Sex || record.sex, Family_ID: record.Family_ID || record.familyId, Class: record.Class || record.className, Roll_No: record.Roll_No || record.rollNo, Admission_Date: record.Admission_Date || record.admissionDate, Exemption_Status: record.Exemption_Status || record.exemptionStatus, Discount_Percent: record.Discount_Percent ?? record.discountPercent ?? 0, Photo_Link: record.Photo_Link || record.photoLink, Status: record.Status || record.status || 'Active', Status_Date: record.Status_Date || record.statusDate, Leaving_Reason: record.Leaving_Reason || record.leavingReason },
-    Monthly_Billing: { Ledger_ID: record.Ledger_ID || record.id, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Tuition: record.Tuition ?? record.tuition ?? 0, Sibling_Discount: record.Sibling_Discount ?? record.siblingDiscount ?? 0, Paper_Fund: record.Paper_Fund ?? record.paperFund ?? 0, Exam_Fee: record.Exam_Fee ?? record.examFee ?? 0, Other: record.Other ?? record.other ?? 0, Arrears: record.Arrears ?? record.arrears ?? record.previousRemaining ?? 0, Total_Payable: record.Total_Payable ?? record.totalPayable ?? 0, Received: record.Received ?? record.received ?? 0, Remaining: record.Remaining ?? record.remaining ?? 0, Payment_Status: record.Payment_Status || record.paymentStatus || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
-    Marks: { Marks_ID: record.Marks_ID || record.id, Student_ID: record.Student_ID || record.studentId, Class: record.Class || record.className, Session: record.Session || record.session || String(new Date().getFullYear()), Term_Type: record.Term_Type || record.term, Subject: record.Subject || record.subject, Written: record.Written ?? record.written ?? 0, Oral: record.Oral ?? record.oral ?? 0, Total: record.Total ?? record.total ?? 0, Position: record.Position ?? record.position ?? 0, Absent: record.Absent ?? record.absent ?? false, Whole_Term_Absent: record.Whole_Term_Absent ?? record.wholeTermAbsent ?? false },
-    Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Receipt_No: record.Receipt_No || record.receiptNo || '' },
+    Monthly_Billing: { Ledger_ID: record.Ledger_ID || record.id, Student_ID: record.Student_ID || record.studentId, Student_Name: studentName, Month_Year: record.Month_Year || record.month, Tuition: record.Tuition ?? record.tuition ?? 0, Sibling_Discount: record.Sibling_Discount ?? record.siblingDiscount ?? 0, Paper_Fund: record.Paper_Fund ?? record.paperFund ?? 0, Exam_Fee: record.Exam_Fee ?? record.examFee ?? 0, Other: record.Other ?? record.other ?? 0, Arrears: record.Arrears ?? record.arrears ?? record.previousRemaining ?? 0, Total_Payable: record.Total_Payable ?? record.totalPayable ?? 0, Received: record.Received ?? record.received ?? 0, Remaining: record.Remaining ?? record.remaining ?? 0, Payment_Status: record.Payment_Status || record.paymentStatus || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
+    Marks: { Marks_ID: record.Marks_ID || record.id, Student_ID: record.Student_ID || record.studentId, Student_Name: studentName, Class: record.Class || record.className, Session: record.Session || record.session || String(new Date().getFullYear()), Term_Type: record.Term_Type || record.term, Subject: record.Subject || record.subject, Written: record.Written ?? record.written ?? 0, Oral: record.Oral ?? record.oral ?? 0, Total: record.Total ?? record.total ?? 0, Position: record.Position ?? record.position ?? 0, Absent: record.Absent ?? record.absent ?? false, Whole_Term_Absent: record.Whole_Term_Absent ?? record.wholeTermAbsent ?? false },
+    Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Student_Name: studentName, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Families: { Family_ID: record.Family_ID || record.familyId || record.id, Father_Name: record.Father_Name || record.fatherName, Contact_No: record.Contact_No || record.contactNo, Address: record.Address || record.address, Created_On: record.Created_On || record.createdOn || new Date().toISOString() },
     Fee_Structure: { Class: record.Class || record.className, Base_Tuition_Fee: record.Base_Tuition_Fee ?? record.baseTuitionFee ?? 0, Paper_Fund_Rate: record.Paper_Fund_Rate ?? record.paperFundRate ?? 0, Exam_Fee_Rate: record.Exam_Fee_Rate ?? record.examFeeRate ?? 0 },
     Subjects_Config: { Class: record.Class || record.className, Subject: record.Subject || record.subject, Max_Written: record.Max_Written ?? record.maxWritten ?? 100, Max_Oral: record.Max_Oral ?? record.maxOral ?? 50, Order: record.Order ?? record.order ?? 1 },
@@ -2801,12 +3361,19 @@ function mapRecord(sheetName, record) {
 }
 
 function sheetHeaders_(sheet) {
+  const sheetName = sheet.getName();
+  if (_headersCache[sheetName]) return _headersCache[sheetName];
   const lastCol = Math.max(sheet.getLastColumn(), 1);
   if (sheet.getLastRow() >= 1) {
     const row = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
-    if (row.some(Boolean)) return row;
+    if (row.some(Boolean)) {
+      _headersCache[sheetName] = row;
+      return row;
+    }
   }
-  return (HEADERS[sheet.getName()] || []).slice();
+  const fallback = (HEADERS[sheetName] || []).slice();
+  _headersCache[sheetName] = fallback;
+  return fallback;
 }
 
 function headerIndexMap_(headers) {
@@ -2855,20 +3422,28 @@ function upsert(sheet, record, identity, key, keyHeaderArg) {
   const found = findByKey(sheet, keyHeader, keyValue);
   const old = found ? JSON.stringify(found.record) : '';
   const headers = sheetHeaders_(sheet);
-  const values = rowFromRecord_(headers, record, found ? found.rawRow : null);
+  const payload = identity ? Object.assign({}, record, getAuditMeta_(identity, getSheetTimeZone_())) : record;
+  const values = rowFromRecord_(headers, payload, found ? found.rawRow : null);
   if (found) sheet.getRange(found.row, 1, 1, values.length).setValues([values]);
   else sheet.appendRow(values);
-  if (identity) logActivity(identity, found ? 'Updated record' : 'Created record', sheetName + '/' + keyValue, old, JSON.stringify(record));
-  return record;
+  if (identity) logActivity(identity, found ? 'Updated record' : 'Created record', sheetName + '/' + keyValue, old, JSON.stringify(payload), payload.Student_Name || payload.Name);
+  return payload;
 }
 
-function logActivity(identity, action, record, oldValue, newValue) {
+function logActivity(identity, action, record, oldValue, newValue, studentName) {
+  const tz = getSheetTimeZone_();
+  const now = new Date();
+  const audit = getAuditMeta_(identity, tz, now);
   appendMapped(sheetFor('Activity_History'), {
     Log_ID: Utilities.getUuid(),
-    Time: new Date().toISOString(),
-    User: (identity && identity.name) || 'System',
+    Time: now.toISOString(),
+    Date: audit.Updated_Date,
+    Day: audit.Updated_Day,
+    Change_Time: audit.Updated_Time,
+    User: audit.Updated_By,
     Action: action,
     Record: record,
+    Student_Name: extractStudentNameForLog_(record, studentName),
     Old_Value: oldValue,
     New_Value: newValue,
   });
@@ -2878,15 +3453,21 @@ function appendLogsBatch_(identity, entries) {
   if (!entries || !entries.length) return;
   const sheet = sheetFor('Activity_History');
   const headers = sheetHeaders_(sheet);
-  const nowIso = new Date().toISOString();
-  const actor = (identity && identity.name) || 'System';
+  const tz = getSheetTimeZone_();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const audit = getAuditMeta_(identity, tz, now);
   const rows = entries.map(function (entry) {
     return rowFromRecord_(headers, {
       Log_ID: Utilities.getUuid(),
       Time: nowIso,
-      User: actor,
+      Date: audit.Updated_Date,
+      Day: audit.Updated_Day,
+      Change_Time: audit.Updated_Time,
+      User: audit.Updated_By,
       Action: entry.action,
       Record: entry.record,
+      Student_Name: extractStudentNameForLog_(entry.record, entry.studentName),
       Old_Value: entry.oldValue ?? '',
       New_Value: entry.newValue ?? '',
     });
@@ -2923,14 +3504,17 @@ function sheetFor(name) {
 
 function ensureHeader(sheet, expectedHeaders) {
   if (!expectedHeaders || !expectedHeaders.length) return;
+  const sheetName = sheet.getName();
   const lastCol = sheet.getLastColumn();
   if (sheet.getLastRow() === 0 || lastCol === 0) {
     sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    _headersCache[sheetName] = expectedHeaders.slice();
     return;
   }
   const current = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
   if (!current.some(Boolean)) {
     sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    _headersCache[sheetName] = expectedHeaders.slice();
     return;
   }
   // Preserve existing column order and custom extra columns; only append missing expected headers at the end
@@ -2938,6 +3522,9 @@ function ensureHeader(sheet, expectedHeaders) {
   const missing = expectedHeaders.filter(function (h) { return !existingSet.has(h); });
   if (missing.length) {
     sheet.getRange(1, current.length + 1, 1, missing.length).setValues([missing]);
+    _headersCache[sheetName] = current.concat(missing);
+  } else {
+    _headersCache[sheetName] = current;
   }
 }
 
