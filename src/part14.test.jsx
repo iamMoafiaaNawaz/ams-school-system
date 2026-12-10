@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { FeeRegister, Login, PrintPreview, ResultsPage, SettingsPage } from './App.jsx'
+import App, { FeeRegister, Login, PrintPreview, ResultsPage, SettingsPage } from './App.jsx'
 import { dataAdapter } from './data/adapter.js'
 import {
   DEFAULT_SETTINGS,
@@ -10,6 +10,7 @@ import {
   isNoFeeStudent,
   resolveStudentMonthAccount,
 } from './lib/fees.js'
+import { setActiveSession } from './lib/auth.js'
 
 afterEach(() => {
   cleanup()
@@ -239,6 +240,110 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       })
     })
   })
+
+  describe('14.5 Live Sync Guards: Login Sheet Load Order, Clear Stuck Queue & Outdated Backend Handling', () => {
+    afterEach(() => {
+      setActiveSession(null)
+      localStorage.clear()
+      sessionStorage.clear()
+      delete dataAdapter.getVersion
+      delete dataAdapter.clearQueue
+      delete dataAdapter.getPendingCount
+      delete dataAdapter.getLastSyncedAt
+      delete dataAdapter.getDataVersion
+    })
+
+    it('keeps user on Login if initial Google Sheet getAllData fails during sign-in instead of showing a 0-student Dashboard', async () => {
+      localStorage.clear()
+      sessionStorage.clear()
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+
+      vi.spyOn(dataAdapter, 'checkConnection').mockResolvedValue({
+        connected: true, urlValid: true, version: '2.2.0', sheetsReady: true,
+        get: { ok: true, version: '2.2.0', latencyMs: 50 },
+        post: { ok: true, version: '2.2.0', latencyMs: 60 },
+        message: '',
+      })
+      vi.spyOn(dataAdapter, 'initialize').mockResolvedValue({
+        students: [], families: [], bills: [], payments: [], marks: [], history: [], settings: DEFAULT_SETTINGS,
+      })
+      vi.spyOn(dataAdapter, 'login').mockImplementation(async () => {
+        localStorage.setItem('ams-sheets-token', 'tok-temp')
+        localStorage.setItem('ams-sheets-user', JSON.stringify({ role: 'Admin', name: 'Admin User' }))
+        return { token: 'tok-temp', role: 'Admin', name: 'Admin User' }
+      })
+      vi.spyOn(dataAdapter, 'getState').mockRejectedValue(new Error('Google Sheet read timed out after 60 seconds.'))
+
+      render(<App />)
+
+      await waitFor(() => expect(screen.getByText(/Open school office/i)).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: /Admin/i }))
+      fireEvent.change(screen.getByPlaceholderText(/Enter Admin name/i), { target: { value: 'Admin User' } })
+      fireEvent.change(screen.getByPlaceholderText(/Enter password/i), { target: { value: 'secret123' } })
+      fireEvent.click(screen.getByRole('button', { name: /Open school office/i }))
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent).toMatch(/could not load school data from Google Sheet/i)
+      })
+      expect(screen.queryByText(/Active students/i)).toBeNull()
+      expect(localStorage.getItem('ams-sheets-token')).toBeNull()
+    })
+
+    it('clears stuck pending writes with Clear button and handles Unknown read action cleanly without spamming Sync error', async () => {
+      localStorage.clear()
+      sessionStorage.clear()
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+
+      localStorage.setItem('ams-sheets-token', 'tok-owner')
+      setActiveSession({ role: 'Owner', username: 'Owner User' })
+      localStorage.setItem('ams-pending-writes', JSON.stringify([
+        { id: 'q1', action: 'saveStudent', data: {} },
+        { id: 'q2', action: 'recordPayment', data: {} },
+      ]))
+
+      vi.spyOn(dataAdapter, 'getState').mockResolvedValue({
+        students: [{ id: '26001', regNo: '26001', name: 'Pupil One', fatherName: 'Parent', className: 'One', status: 'Active' }],
+        families: [{ id: 'F0001', familyId: 'F0001', fatherName: 'Parent' }],
+        bills: [],
+        payments: [],
+        marks: [],
+        history: [],
+        settings: DEFAULT_SETTINGS,
+      })
+      dataAdapter.getVersion = vi.fn().mockRejectedValue(new Error('Unknown read action.'))
+      dataAdapter.clearQueue = vi.fn(() => {
+        localStorage.setItem('ams-pending-writes', '[]')
+      })
+      dataAdapter.getPendingCount = vi.fn(() => JSON.parse(localStorage.getItem('ams-pending-writes') || '[]').length)
+      dataAdapter.getLastSyncedAt = vi.fn(() => new Date().toISOString())
+      dataAdapter.getDataVersion = vi.fn(() => 1)
+
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByText(/2 changes not saved yet/i)).toBeTruthy()
+      })
+
+      // Trigger visibilitychange so checkVersion runs immediately
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      fireEvent(document, new Event('visibilitychange'))
+
+      await waitFor(() => {
+        expect(screen.getByText(/Google Apps Script is still on v2\.0\.0/i)).toBeTruthy()
+      })
+      expect(screen.queryByText(/^Unknown read action\.$/i)).toBeNull()
+
+      // Clicking Clear dismisses the stuck pending-writes banner
+      fireEvent.click(screen.getByRole('button', { name: /^Clear$/i }))
+      await waitFor(() => {
+        expect(screen.queryByText(/changes not saved yet/i)).toBeNull()
+      })
+      expect(dataAdapter.clearQueue).toHaveBeenCalledTimes(1)
+    })
+  })
 })
+
 
 

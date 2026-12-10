@@ -929,5 +929,64 @@ describe('student persistence', () => {
       new SheetsAdapter('https://script.google.com/macros/s/test/exec').login('Owner', 'secret12', 'Owner')
     ).rejects.toThrow(/Anyone/i)
   })
+
+  it('flags outdated v2.0.0 Apps Script, skips queuing online write failures, clears queue, and normalizes legacy month formats', async () => {
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      const cbName = new URL(script.src).searchParams.get('callback')
+      setTimeout(() => window[cbName]({ ok: true, version: '2.0.0' }), 0)
+      return script
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://script.google.com/macros/s/test/exec',
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ ok: false, error: 'Sign in to the school office to continue.' }),
+    }))
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    const diag = await sheets.checkConnection()
+    expect(diag.connected).toBe(false)
+    expect(diag.outdatedBackend).toBe(true)
+    expect(diag.message).toMatch(/v2\.0\.0/i)
+    expect(diag.message).toMatch(/New version/i)
+
+    // Online write error must reject immediately and NOT stack into ams-pending-writes
+    vi.stubGlobal('navigator', { onLine: true })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    sheets.clearQueue()
+    await expect(
+      sheets.saveStudent({ regNo: '26001', name: 'Test', fatherName: 'Parent', className: 'One', sex: 'Male' }, 'Owner', 'update')
+    ).rejects.toThrow(/Cannot reach Google Apps Script/i)
+    expect(sheets.getPendingCount()).toBe(0)
+
+    // Offline write DOES enqueue and clearQueue() clears it
+    vi.stubGlobal('navigator', { onLine: false })
+    await sheets.updateSettings({ schoolName: 'Offline Campus' }, 'Owner')
+    expect(sheets.getPendingCount()).toBe(1)
+    sheets.clearQueue()
+    expect(sheets.getPendingCount()).toBe(0)
+
+    // Month normalization for v2.0.0 Date ISO strings and short/hyphenated month labels
+    const { migrateAndValidateState } = await import('./adapter.js')
+    const migrated = migrateAndValidateState({
+      bills: [
+        { id: 'b1', month: '2026-11-30T19:00:00.000Z' },
+        { id: 'b2', month: 'Dec 2026' },
+        { id: 'b3', month: '2026-12' },
+        { id: 'b4', month: 'December-2026' },
+      ],
+      payments: [
+        { id: 'p1', month: '2026-12-01' },
+      ],
+    })
+    expect(migrated.bills.map((b) => b.month)).toEqual([
+      'December 2026',
+      'December 2026',
+      'December 2026',
+      'December 2026',
+    ])
+    expect(migrated.payments[0].month).toBe('December 2026')
+  })
 })
+
 

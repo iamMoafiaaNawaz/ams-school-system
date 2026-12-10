@@ -77,6 +77,18 @@ function normalizeMonthLabel_(value, tz) {
     const d = new Date(text);
     if (!isNaN(d.getTime())) return Utilities.formatDate(d, timeZone, 'MMMM yyyy');
   }
+  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const shortMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const isoYm = text.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+  if (isoYm) {
+    const mIdx = Number(isoYm[2]) - 1;
+    if (mIdx >= 0 && mIdx < 12) return monthNames[mIdx] + ' ' + isoYm[1];
+  }
+  const wordYm = text.match(/^([A-Za-z]+)[\s-]+(\d{4})$/);
+  if (wordYm) {
+    const idx = shortMonths.indexOf(wordYm[1].slice(0, 3).toLowerCase());
+    if (idx >= 0) return monthNames[idx] + ' ' + wordYm[2];
+  }
   return text;
 }
 
@@ -145,7 +157,10 @@ function createConflictError_(message) {
   return err;
 }
 
+let _ensuredSheets = {};
+
 function doGet(event) {
+  _ensuredSheets = {};
   const params = (event && event.parameter) || {};
   const action = String(params.action || '');
   const callback = String(params.callback || '');
@@ -171,6 +186,7 @@ function doGet(event) {
 }
 
 function doPost(event) {
+  _ensuredSheets = {};
   let request;
   try {
     request = JSON.parse((event && event.postData && event.postData.contents) || '{}');
@@ -197,6 +213,7 @@ function doPost(event) {
 }
 
 function setupSchoolSheets() {
+  _ensuredSheets = {};
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   if (!spreadsheet) throw new Error('Open the school Google Sheet before running setupSchoolSheets.');
   Object.keys(HEADERS).forEach(function (name) {
@@ -2379,6 +2396,7 @@ function exportXlsx(identity) {
 }
 
 function lockSheetAppOnly() {
+  _ensuredSheets = {};
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('Open the school Google Sheet before locking.');
   const dataTabs = Object.keys(HEADERS);
@@ -2423,6 +2441,7 @@ function lockSheetAppOnly() {
 }
 
 function checkSheet() {
+  _ensuredSheets = {};
   const tz = getSheetTimeZone_();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('The school spreadsheet is not available.');
@@ -2539,6 +2558,7 @@ function checkSheet() {
 }
 
 function repairBillsFromPayments(monthArg) {
+  _ensuredSheets = {};
   const tz = getSheetTimeZone_();
   let targetMonth = monthArg ? normalizeMonthLabel_(monthArg, tz) : '';
   if (!targetMonth) {
@@ -2890,9 +2910,14 @@ function sheetFor(name) {
   if (!sheet && HEADERS[name]) {
     sheet = spreadsheet.insertSheet(name);
     ensureHeader(sheet, HEADERS[name]);
+    _ensuredSheets[name] = true;
+    return sheet;
   }
   if (!sheet) throw new Error('The school sheet “' + name + '” could not be found.');
-  ensureHeader(sheet, HEADERS[name] || []);
+  if (!_ensuredSheets[name]) {
+    ensureHeader(sheet, HEADERS[name] || []);
+    _ensuredSheets[name] = true;
+  }
   return sheet;
 }
 

@@ -26,6 +26,7 @@ import {
 } from '../lib/auth.js'
 import { getNamespacedKey } from '../lib/storage.js'
 import {
+  clearPendingWrites,
   enqueuePendingWrite,
   getAllData,
   getPendingWrites,
@@ -182,8 +183,37 @@ export function migrateAndValidateState(raw) {
     term: String(m.term || 'Final'),
   }))
 
-  state.bills = Array.isArray(state.bills) ? state.bills : []
-  state.payments = Array.isArray(state.payments) ? state.payments : []
+  const monthNamesFull = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  const shortMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+  const normalizeMonthStr = (val) => {
+    if (val === null || val === undefined || val === '') return ''
+    const text = String(val).trim()
+    if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+      const parsed = new Date(text)
+      if (!Number.isNaN(parsed.getTime())) {
+        const shifted = new Date(parsed.getTime() + (parsed.getUTCHours() >= 12 ? 12 * 3600 * 1000 : 0))
+        return `${monthNamesFull[shifted.getUTCMonth()]} ${shifted.getUTCFullYear()}`
+      }
+    }
+    const isoYm = text.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/)
+    if (isoYm) {
+      const idx = Number(isoYm[2]) - 1
+      if (idx >= 0 && idx < 12) return `${monthNamesFull[idx]} ${isoYm[1]}`
+    }
+    const wordYm = text.match(/^([A-Za-z]+)[\s-]+(\d{4})$/)
+    if (wordYm) {
+      const idx = shortMonths.indexOf(wordYm[1].slice(0, 3).toLowerCase())
+      if (idx >= 0) return `${monthNamesFull[idx]} ${wordYm[2]}`
+    }
+    return text
+  }
+
+  state.bills = (Array.isArray(state.bills) ? state.bills : []).map((b) => (
+    b && b.month ? { ...b, month: normalizeMonthStr(b.month) } : b
+  ))
+  state.payments = (Array.isArray(state.payments) ? state.payments : []).map((p) => (
+    p && p.month ? { ...p, month: normalizeMonthStr(p.month) } : p
+  ))
   state.advanceCredits = Array.isArray(state.advanceCredits) && state.advanceCredits.length > 0
     ? state.advanceCredits
     : (Array.isArray(state.settings?.advanceCreditsSeed) ? structuredClone(state.settings.advanceCreditsSeed) : [])
@@ -2114,13 +2144,17 @@ export class SheetsAdapter extends LocalAdapter {
     ])
 
     const connected = Boolean(getPing.ok && postPing.ok)
+    const isOutdatedBackend = getPing.ok && /^2\.0\./.test(getPing.version || '')
     const message = connected
       ? ''
-      : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
+      : isOutdatedBackend
+        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.2.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
 
     return {
       connected,
       accessError: !connected,
+      outdatedBackend: isOutdatedBackend,
       urlValid: true,
       host: check.host,
       version: getPing.version || postPing.version || '',
@@ -2168,7 +2202,8 @@ export class SheetsAdapter extends LocalAdapter {
       if (err?.code === 'CONFLICT') {
         throw err
       }
-      if (retryable && ['NETWORK_ERROR', 'TIMEOUT', 'HTTP_ERROR'].includes(err?.code)) {
+      // Only queue offline writes; online failures must fail immediately instead of stacking phantom pending writes
+      if (retryable && !this.isOnline() && ['NETWORK_ERROR', 'TIMEOUT', 'HTTP_ERROR'].includes(err?.code)) {
         this.enqueue(action, payloadData, err.message)
       }
       throw err
@@ -2650,6 +2685,10 @@ export class SheetsAdapter extends LocalAdapter {
 
   getPendingCount() {
     return getPendingWrites().length
+  }
+
+  clearQueue() {
+    clearPendingWrites()
   }
 
   async syncQueue() {

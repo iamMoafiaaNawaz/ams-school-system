@@ -8,7 +8,7 @@ import {
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { dataAdapter } from './data/adapter.js'
-import { setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
+import { clearPendingWrites, setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -170,8 +170,12 @@ function AppContent() {
   const [lastSyncedAt, setLastSyncedAt] = useState(() => (typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : null))
   const [syncError, setSyncError] = useState('')
   const [hasRemoteUpdates, setHasRemoteUpdates] = useState(false)
+  const [backendOutdated, setBackendOutdated] = useState(false)
   const [sessionBanner, setSessionBanner] = useState('')
   const [retryingQueue, setRetryingQueue] = useState(false)
+  const syncStatusRef = useRef(syncStatus)
+  syncStatusRef.current = syncStatus
+  const backendOutdatedRef = useRef(false)
 
   const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
@@ -227,7 +231,7 @@ function AppContent() {
       if (hasSheetsSession) setSyncStatus('syncing')
       const initPromise = hasSheetsSession ? dataAdapter.getState() : dataAdapter.initialize()
 
-      const timeoutMs = hasSheetsSession ? 25000 : 10000
+      const timeoutMs = hasSheetsSession ? 65000 : 10000
       const timeoutPromise = new Promise((_, reject) => {
         timeoutId = window.setTimeout(() => reject(new Error('App load timed out. Storage or connection may be stale.')), timeoutMs)
       })
@@ -345,6 +349,8 @@ function AppContent() {
 
   const refresh = useCallback(async () => {
     const isSheets = import.meta.env.VITE_DATA_MODE === 'sheets'
+    backendOutdatedRef.current = false
+    setBackendOutdated(false)
     if (isSheets) setSyncStatus('syncing')
     try {
       const next = await dataAdapter.getState()
@@ -371,8 +377,11 @@ function AppContent() {
 
     const checkVersion = async () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      if (syncStatusRef.current === 'syncing' || backendOutdatedRef.current) return
       try {
         const res = await dataAdapter.getVersion()
+        backendOutdatedRef.current = false
+        setBackendOutdated(false)
         const remoteVersion = Number(res?.dataVersion ?? 0)
         const localVersion = Number(typeof dataAdapter.getDataVersion === 'function' ? dataAdapter.getDataVersion() : 0)
         if (Number.isFinite(remoteVersion) && remoteVersion > 0 && remoteVersion !== localVersion) {
@@ -383,6 +392,13 @@ function AppContent() {
           setSyncError('')
         }
       } catch (err) {
+        if (/unknown read action/i.test(err?.message || '')) {
+          backendOutdatedRef.current = true
+          setBackendOutdated(true)
+          setSyncStatus((prev) => (prev === 'error' ? 'synced' : prev))
+          setSyncError((prev) => (/unknown read action/i.test(prev) ? '' : prev))
+          return
+        }
         setSyncStatus('error')
         setSyncError(err?.message || 'Could not check Google Sheet version.')
       }
@@ -806,13 +822,23 @@ function AppContent() {
             const account = await dataAdapter.login(name, password, selectedRole)
             const effectiveRole = account.role || selectedRole
             const effectiveName = account.name || name
+            if (import.meta.env.VITE_DATA_MODE === 'sheets') {
+              try {
+                await refresh()
+              } catch (loadErr) {
+                try {
+                  localStorage.removeItem('ams-sheets-token')
+                  localStorage.removeItem('ams-sheets-user')
+                } catch {}
+                throw new Error(
+                  `Signed in, but could not load school data from Google Sheet: ${loadErr?.message || 'Connection failed'}`
+                )
+              }
+            }
             setRole(effectiveRole)
             setUsername(effectiveName)
             setSessionBanner('')
             setActiveSession({ role: effectiveRole, username: effectiveName })
-            if (import.meta.env.VITE_DATA_MODE === 'sheets') {
-              await refresh()
-            }
           } catch (error) {
             throw new Error(error.message)
           }
@@ -1017,6 +1043,8 @@ function AppContent() {
                     flash('All pending changes saved to Google Sheet.')
                   } else if (res?.error) {
                     flash(`Sync retry failed: ${res.error}`, 'error')
+                  } else if (res?.remaining > 0) {
+                    flash('Pending changes could not be saved yet. Sign in again or click Clear.', 'warning')
                   }
                 } finally {
                   setRetryingQueue(false)
@@ -1025,6 +1053,41 @@ function AppContent() {
               className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold whitespace-nowrap"
             >
               {retryingQueue ? 'Retrying…' : 'Retry now'}
+            </button>
+            <button
+              type="button"
+              disabled={retryingQueue}
+              onClick={() => {
+                if (typeof dataAdapter.clearQueue === 'function') dataAdapter.clearQueue()
+                else clearPendingWrites()
+                setQueuedWrites(0)
+                flash('Cleared pending unsaved changes from this browser.')
+                refresh().catch(() => {})
+              }}
+              className="px-3 py-1 rounded-lg bg-white border border-amber-400 hover:bg-amber-100 text-amber-900 text-xs font-bold whitespace-nowrap"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+        {!offline && backendOutdated && (
+          <div
+            role="status"
+            className="px-4 py-2.5 bg-amber-50 border-b border-amber-300 text-amber-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
+          >
+            <AlertTriangle size={16} className="text-amber-700 shrink-0" />
+            <span>
+              {role === 'Owner'
+                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.2.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
+            </span>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => refresh().catch(() => {})}
+              className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold whitespace-nowrap"
+            >
+              {syncStatus === 'syncing' ? 'Checking…' : 'Refresh'}
             </button>
           </div>
         )}
