@@ -219,22 +219,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.3.1 simulation', () => {
+describe('backend/Code.gs v2.4.0 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.3.1', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.4.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -533,21 +533,50 @@ describe('backend/Code.gs v2.3.1 simulation', () => {
     const updatedDec = batchPayRes.data.bills.find((b) => b.id === '26501-December-2026')
     expect(updatedDec).toMatchObject({ arrears: 500, totalPayable: 2000, remaining: 2000 })
 
-    // Verify Payments sheet has Student_Name + Updated_By / Updated_Date / Updated_Day / Updated_Time
+    // Verify Payments sheet has clean Date / Time / Received_By + Student_Name (no Updated_* clutter)
     const paymentsSheet = gas.sheets.get('Payments')
     const payHeaders = paymentsSheet._rows[0]
-    expect(payHeaders).toEqual(expect.arrayContaining(['Student_ID', 'Student_Name', 'Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time']))
+    expect(payHeaders).toEqual(expect.arrayContaining(['Student_ID', 'Student_Name', 'Date', 'Time', 'Received_By']))
+    expect(payHeaders).not.toContain('Updated_By')
+    expect(payHeaders).not.toContain('Updated_Date')
+    expect(payHeaders).not.toContain('Updated_Day')
+    expect(payHeaders).not.toContain('Updated_Time')
     const payNameIdx = payHeaders.indexOf('Student_Name')
-    const payByIdx = payHeaders.indexOf('Updated_By')
-    const payDayIdx = payHeaders.indexOf('Updated_Day')
-    const payTimeIdx = payHeaders.indexOf('Updated_Time')
+    const payDateIdx = payHeaders.indexOf('Date')
+    const payTimeIdx = payHeaders.indexOf('Time')
+    const payByIdx = payHeaders.indexOf('Received_By')
     const ayeshaPayRow = paymentsSheet._rows.slice(1).find((r) => r[payHeaders.indexOf('Student_ID')] === '26501')
     expect(ayeshaPayRow[payNameIdx]).toBe('Ayesha Tariq')
-    expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
-    expect(ayeshaPayRow[payDayIdx]).toMatch(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/)
+    expect(ayeshaPayRow[payDateIdx]).toBe('2026-11-15')
     expect(ayeshaPayRow[payTimeIdx]).toMatch(/\d{1,2}:\d{2}/)
+    expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
 
-    // Verify saveMarks returns { marks, saved } and writes Student_Name + audit columns
+    // Verify 2026 & 2027 horizontal visual Fee Register sheets exist in advance and synced incrementally
+    const sheet2026 = gas.sheets.get('2026')
+    const sheet2027 = gas.sheets.get('2027')
+    expect(sheet2026).toBeDefined()
+    expect(sheet2027).toBeDefined()
+    expect(sheet2026._rows[0]).toHaveLength(115)
+    expect(sheet2026._rows[1][8]).toBe('JANUARY')
+    expect(String(sheet2026._rows[2][8])).toMatch(/^=SUM\(/)
+    const ayeshaRow2026 = sheet2026._rows.slice(4).find((r) => r[1] === '26501')
+    const bilalRow2026 = sheet2026._rows.slice(4).find((r) => r[1] === '26502')
+    expect(ayeshaRow2026).toBeDefined()
+    // NOV block starts at col 108 (1-based) -> 0-based index 107? Let's locate by header label:
+    const novRcvCol = sheet2026._rows[0].indexOf('NOV Rcv')
+    const novBalCol = sheet2026._rows[0].indexOf('NOV Bal')
+    const novDateCol = sheet2026._rows[0].indexOf('NOV Date')
+    const novByCol = sheet2026._rows[0].indexOf('NOV Received By')
+    const decArrsCol = sheet2026._rows[0].indexOf('DEC Arrs')
+    expect(ayeshaRow2026[novRcvCol]).toBe(1000)
+    expect(ayeshaRow2026[novBalCol]).toBe(500)
+    expect(ayeshaRow2026[novDateCol]).toBe('2026-11-15')
+    expect(ayeshaRow2026[novByCol]).toContain('Rizwan')
+    expect(ayeshaRow2026[decArrsCol]).toBe(500)
+    expect(bilalRow2026[novRcvCol]).toBe(1600)
+    expect(bilalRow2026[novBalCol]).toBe(0)
+
+    // Verify saveMarks keeps clean headers (no Updated_* columns) and writes Student_Name
     const marksRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26501-2026-27-Final-English', studentId: '26501', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 82, oral: 41 },
@@ -560,8 +589,12 @@ describe('backend/Code.gs v2.3.1 simulation', () => {
     const marksSheet = gas.sheets.get('Marks')
     const marksHeaders = marksSheet._rows[0]
     const marksRow = marksSheet._rows[1]
+    expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
-    expect(marksRow[marksHeaders.indexOf('Updated_By')]).toContain('Rizwan')
+
+    // Verify Students and Monthly_Billing have clean headers too
+    expect(gas.sheets.get('Students')._rows[0]).not.toContain('Updated_By')
+    expect(gas.sheets.get('Monthly_Billing')._rows[0]).not.toContain('Updated_By')
 
     // Verify Activity_History has Date, Day, Change_Time, Student_Name, User, Time
     const histSheet = gas.sheets.get('Activity_History')
@@ -581,6 +614,16 @@ describe('backend/Code.gs v2.3.1 simulation', () => {
     const checkAfter = gas.api.checkSheet()
     expect(checkAfter).toHaveProperty('backfilledNames')
     expect(billingSheet._rows[1][billNameCol]).toBe('Ayesha Tariq')
+
+    // Active-year filtering in getAllData (Dec prev + active + next included; older archived year excluded unless allYears=1)
+    billingSheet.appendRow(['26501-January-2024', '26501', 'Ayesha Tariq', 'January 2024', 1000, 0, 0, 0, 0, 0, 1000, 1000, 0, 'Paid', 1])
+    billingSheet.appendRow(['26501-December-2025', '26501', 'Ayesha Tariq', 'December 2025', 1000, 0, 0, 0, 0, 0, 1000, 1000, 0, 'Paid', 2])
+    const activeWindowData = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbWin' }).data
+    expect(activeWindowData.activeYear).toBe(2026)
+    expect(activeWindowData.bills.some((b) => b.month === 'December 2025')).toBe(true)
+    expect(activeWindowData.bills.some((b) => b.month === 'January 2024')).toBe(false)
+    const allYearsData = gas.callGet({ action: 'getAllData', year: '2026', allYears: '1', token, callback: 'cbAllYr' }).data
+    expect(allYearsData.bills.some((b) => b.month === 'January 2024')).toBe(true)
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
@@ -595,7 +638,7 @@ describe('backend/Code.gs v2.3.1 simulation', () => {
     }
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     expect(propsStore.get('ams_data_version')).toBe('1')
-    expect(gas.cache.get('ams-hdr-2.3.1-Students')).toBe('1')
+    expect(gas.cache.get('ams-hdr-2.4.0-Students')).toBe('1')
 
     const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
     const flushesBeforeWrite = gas.getFlushCount()

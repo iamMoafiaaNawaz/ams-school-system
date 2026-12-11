@@ -173,9 +173,11 @@ function AppContent() {
   const [backendOutdated, setBackendOutdated] = useState(false)
   const [sessionBanner, setSessionBanner] = useState('')
   const [retryingQueue, setRetryingQueue] = useState(false)
+  const [loadingFullHistory, setLoadingFullHistory] = useState(false)
   const syncStatusRef = useRef(syncStatus)
   syncStatusRef.current = syncStatus
   const backendOutdatedRef = useRef(false)
+  const fetchingAllYearsRef = useRef(false)
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
 
@@ -473,7 +475,40 @@ function AppContent() {
     }
   }, [role, offline, flash])
 
+  const handleLoadFullHistory = useCallback(async () => {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return
+    setLoadingFullHistory(true)
+    try {
+      const next = await dataAdapter.getState({ allYears: true, fullHistory: true })
+      setState(next)
+      setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+    } catch (err) {
+      flash(err?.message || 'Could not load complete history from Google Sheet.', 'error')
+    } finally {
+      setLoadingFullHistory(false)
+    }
+  }, [flash])
+
   const hasUnsavedDrafts = isDirty()
+  useEffect(() => {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return
+    if (!role || offline || !state?.activeYear || dataAdapter.loadedAllYears || fetchingAllYearsRef.current) return
+    const selectedDate = parseMonthYear(month)
+    const selYear = selectedDate.getFullYear()
+    const selMonthIdx = selectedDate.getMonth()
+    const activeYr = Number(state.activeYear)
+    const inActiveWindow = selYear === activeYr || selYear === activeYr + 1 || (selYear === activeYr - 1 && selMonthIdx === 11)
+    if (inActiveWindow) return
+    fetchingAllYearsRef.current = true
+    void dataAdapter.getState({ allYears: true, fullHistory: true })
+      .then((next) => {
+        setState(next)
+        setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+      })
+      .catch(() => {})
+      .finally(() => { fetchingAllYearsRef.current = false })
+  }, [month, role, offline, state?.activeYear])
+
   useEffect(() => {
     if (import.meta.env.VITE_DATA_MODE !== 'sheets') return
     if (!hasRemoteUpdates || offline || !role || hasUnsavedDrafts || syncStatusRef.current === 'syncing') return
@@ -1143,7 +1178,7 @@ function AppContent() {
             <AlertTriangle size={16} className="text-amber-700 shrink-0" />
             <span>
               {role === 'Owner'
-                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.3.1), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.4.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
                 : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
             </span>
             <button
@@ -1200,7 +1235,15 @@ function AppContent() {
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} role={role} onDeleteAllMarks={deleteAllWrongMarks} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
-            {page === 'History' && role === 'Owner' && <HistoryPage history={state.history || []} />}
+            {page === 'History' && role === 'Owner' && (
+              <HistoryPage
+                history={state.history || []}
+                historyTrimmed={Boolean(state.historyTrimmed)}
+                totalHistoryCount={state.totalHistoryCount || (state.history || []).length}
+                loadingFullHistory={loadingFullHistory}
+                onLoadFullHistory={handleLoadFullHistory}
+              />
+            )}
             {page === 'Settings' && <SettingsPage state={state} refresh={refresh} flash={flash} role={role} username={username} onDirtyChange={setSettingsDirty} initialSection={settingsInitialSection} />}
           </ErrorBoundary>
           <button className="help-button no-print" title={`Help for ${page}`} onClick={() => flash(`${PAGE_DESCRIPTIONS[page] || 'Choose a school task from the menu.'} If you need help, contact the school Owner.`)}> ? <span>Help</span></button>
@@ -8591,7 +8634,7 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
   )
 }
 
-export function HistoryPage({ history }) {
+export function HistoryPage({ history, historyTrimmed = false, totalHistoryCount = history.length, loadingFullHistory = false, onLoadFullHistory = null }) {
   const [userFilter, setUserFilter] = useState('')
   const [actionFilter, setActionFilter] = useState('')
   const [fromDate, setFromDate] = useState('')
@@ -8620,7 +8663,25 @@ export function HistoryPage({ history }) {
         breadcrumbs={[{ label: 'Dashboard' }, { label: 'History' }]}
       />
       <section className="panel grid-panel">
-        <div className="panel-heading"><div><h3>Office activity log</h3><p>Chronological record of school events and office modifications.</p></div><span className="status-chip status-no-fee"><Shield size={13} />Owner only</span></div>
+        <div className="panel-heading">
+          <div>
+            <h3>Office activity log</h3>
+            <p>{historyTrimmed ? `Showing latest ${history.length} of ${totalHistoryCount} activity records for fast loading.` : 'Chronological record of school events and office modifications.'}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {historyTrimmed && onLoadFullHistory && (
+              <button
+                type="button"
+                disabled={loadingFullHistory}
+                onClick={onLoadFullHistory}
+                className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-300 hover:bg-blue-100 text-blue-800 text-xs font-bold transition-colors"
+              >
+                {loadingFullHistory ? 'Loading full log…' : `Load all ${totalHistoryCount} records`}
+              </button>
+            )}
+            <span className="status-chip status-no-fee"><Shield size={13} />Owner only</span>
+          </div>
+        </div>
         <div className="history-filters">
           <label>From<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
           <label>To<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>

@@ -2112,6 +2112,8 @@ export class SheetsAdapter extends LocalAdapter {
     this._lastWritePrevVersion = 0
     this._lastWriteSyncedInMemory = false
     this._needsBackgroundRefresh = false
+    this.loadedAllYears = false
+    this.loadedActiveYear = new Date().getFullYear()
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this._onlineHandler = () => {
         this.syncQueue().catch(() => {})
@@ -2166,7 +2168,7 @@ export class SheetsAdapter extends LocalAdapter {
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.3.1), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.4.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
@@ -2389,7 +2391,7 @@ export class SheetsAdapter extends LocalAdapter {
     return res
   }
 
-  async getState() {
+  async getState(options = {}) {
     if (!this.isOnline()) {
       if (!this.memory) await this.initialize()
       const hasCached = typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(this.getStorageKey()))
@@ -2399,7 +2401,16 @@ export class SheetsAdapter extends LocalAdapter {
       return structuredClone(this.memory)
     }
 
-    const result = await getAllData(this.url, this.getToken())
+    const targetYear = Number(options?.year || this.loadedActiveYear || new Date().getFullYear())
+    const allYears = Boolean(options?.allYears ?? this.loadedAllYears)
+    const fullHistory = Boolean(options?.fullHistory ?? (this.loadedAllYears && !this.memory?.historyTrimmed))
+    const result = await getAllData(this.url, this.getToken(), {
+      year: targetYear,
+      allYears,
+      fullHistory,
+    })
+    this.loadedAllYears = allYears
+    this.loadedActiveYear = Number(result?.activeYear || targetYear)
     this.memory = migrateAndValidateState({
       ...initialState(),
       ...result,

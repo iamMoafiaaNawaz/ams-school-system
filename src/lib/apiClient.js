@@ -348,13 +348,17 @@ export async function testPingPost(rawUrl) {
   }
 }
 
-export async function getAllData(rawUrl, token) {
+export async function getAllData(rawUrl, token, options = {}) {
   if (!token) {
     const err = createApiError('Your session expired. Please sign in again.', 'SESSION_EXPIRED')
     notifyIfSessionExpired(err, null)
     throw err
   }
-  const payload = await jsonpGet(rawUrl, { action: 'getAllData', token })
+  const params = { action: 'getAllData', token }
+  if (options?.year && Number(options.year) > 2000) params.year = String(Number(options.year))
+  if (options?.allYears) params.allYears = '1'
+  if (options?.fullHistory) params.fullHistory = '1'
+  const payload = await jsonpGet(rawUrl, params)
   return payload.data
 }
 
