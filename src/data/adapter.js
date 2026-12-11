@@ -69,6 +69,15 @@ export function normalizeSheetMonthLabel(val) {
   return text
 }
 
+function monthSortKey(val) {
+  const clean = normalizeSheetMonthLabel(val)
+  const m = clean.match(/^([A-Za-z]+)\s+(\d{4})$/)
+  if (!m) return ''
+  const idx = SHORT_MONTHS.indexOf(m[1].slice(0, 3).toLowerCase())
+  if (idx < 0) return ''
+  return `${m[2]}-${String(idx + 1).padStart(2, '0')}`
+}
+
 export const initialState = () => ({
   _schemaVersion: CURRENT_SCHEMA_VERSION,
   dataVersion: 0,
@@ -651,29 +660,48 @@ export class LocalAdapter {
     return savedStudent
   }
 
+  _resolvePriorRemaining(student, targetMonth) {
+    const sid = String(student?.id || '')
+    const sreg = String(student?.regNo || sid)
+    const cleanTarget = normalizeSheetMonthLabel(targetMonth)
+    const prevMonth = previousMonthName(cleanTarget)
+    const bills = this.memory?.bills || []
+    let priorBill = bills.find(
+      (b) => (String(b.studentId) === sid || String(b.studentId) === sreg || String(b.regNo || '') === sreg)
+        && normalizeSheetMonthLabel(b.month) === prevMonth,
+    )
+    if (!priorBill) {
+      const targetKey = monthSortKey(cleanTarget)
+      let bestKey = ''
+      for (const b of bills) {
+        if (String(b.studentId) !== sid && String(b.studentId) !== sreg && String(b.regNo || '') !== sreg) continue
+        const bk = monthSortKey(b.month)
+        if (bk && targetKey && bk < targetKey && (!priorBill || bk > bestKey)) {
+          priorBill = b
+          bestKey = bk
+        }
+      }
+    }
+    if (priorBill) {
+      return resolveStudentMonthAccount({
+        student,
+        bill: priorBill,
+        payments: this.memory.payments || [],
+        settings: { ...DEFAULT_SETTINGS, ...(this.memory.settings || {}) },
+        month: normalizeSheetMonthLabel(priorBill.month),
+        advanceCredits: this.memory.advanceCredits || [],
+      }).remaining
+    }
+    return Number(student?.previousYearArrears ?? student?.previousRemaining ?? 0) || 0
+  }
+
   async generateBills({ month, className = '' }, user = 'Admin') {
     if (!this.memory) await this.initialize()
-    const previousMonth = previousMonthName(month)
     const activeStudents = this.memory.students.filter((student) => (student.status || 'Active') === 'Active')
     const settings = { ...DEFAULT_SETTINGS, ...this.memory.settings }
 
     const previousRemainingByStudent = Object.fromEntries(
-      activeStudents.map((student) => {
-        const lastMonthBill = this.memory.bills.find((b) =>
-          (String(b.studentId) === String(student.id) || String(b.studentId) === String(student.regNo)) && b.month === previousMonth
-        )
-        const prevAccount = lastMonthBill
-          ? resolveStudentMonthAccount({
-              student,
-              bill: lastMonthBill,
-              payments: this.memory.payments,
-              settings,
-              month: previousMonth,
-              advanceCredits: this.memory.advanceCredits,
-            })
-          : { remaining: 0 }
-        return [String(student.id), prevAccount.remaining]
-      })
+      activeStudents.map((student) => [String(student.id), this._resolvePriorRemaining(student, month)])
     )
 
     const advanceCreditByStudent = Object.fromEntries(
@@ -784,20 +812,7 @@ export class LocalAdapter {
     }
 
     if (!currentBill && student) {
-      const lastMonthName = previousMonthName(month)
-      const lastMonthBill = this.memory.bills.find((b) =>
-        (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === lastMonthName
-      )
-      const previousRemaining = lastMonthBill
-        ? resolveStudentMonthAccount({
-            student,
-            bill: lastMonthBill,
-            payments: this.memory.payments,
-            settings: this.memory.settings,
-            month: lastMonthName,
-            advanceCredits: this.memory.advanceCredits,
-          }).remaining
-        : 0
+      const previousRemaining = this._resolvePriorRemaining(student, month)
 
       const advanceCredit = (this.memory.advanceCredits || [])
         .filter((c) => (String(c.studentId || '') === actualStudentId || String(c.regNo || '') === actualRegNo) && c.toMonth === month)
@@ -931,8 +946,9 @@ export class LocalAdapter {
 
   syncNextMonthArrears(studentId, fromMonth) {
     if (!this.memory || !fromMonth) return
-    const nextMonth = nextMonthName(fromMonth)
-    if (!nextMonth || nextMonth === fromMonth) return
+    const cleanFrom = normalizeSheetMonthLabel(fromMonth)
+    const fromKey = monthSortKey(cleanFrom)
+    if (!fromKey) return
     const student = (this.memory.students || []).find(
       (s) => String(s.id) === String(studentId) || String(s.regNo) === String(studentId)
     )
@@ -940,42 +956,54 @@ export class LocalAdapter {
     const sid = String(student.id)
     const sreg = String(student.regNo || student.id)
     const fromBill = (this.memory.bills || []).find(
-      (b) => (String(b.studentId) === sid || String(b.regNo || '') === sreg) && b.month === fromMonth
+      (b) => (String(b.studentId) === sid || String(b.regNo || '') === sreg) && normalizeSheetMonthLabel(b.month) === cleanFrom
     )
-    const nextBill = (this.memory.bills || []).find(
-      (b) => (String(b.studentId) === sid || String(b.regNo || '') === sreg) && b.month === nextMonth
-    )
-    if (!fromBill || !nextBill) return
-    const prevAcc = resolveStudentMonthAccount({
+    if (!fromBill) return
+
+    const subsequentBills = (this.memory.bills || [])
+      .filter((b) => String(b.studentId) === sid || String(b.regNo || '') === sreg)
+      .map((b) => ({ bill: b, mk: monthSortKey(b.month), month: normalizeSheetMonthLabel(b.month) }))
+      .filter((item) => item.mk && item.mk > fromKey)
+      .sort((a, b) => (a.mk < b.mk ? -1 : (a.mk > b.mk ? 1 : 0)))
+    if (!subsequentBills.length) return
+
+    let carryRemaining = resolveStudentMonthAccount({
       student,
       bill: fromBill,
       payments: this.memory.payments || [],
       settings: this.memory.settings,
-      month: fromMonth,
+      month: cleanFrom,
       advanceCredits: this.memory.advanceCredits || [],
-    })
-    const charges = Number(
-      nextBill.charges ??
-      Math.max(0, Number(nextBill.tuition || 0) - Number(nextBill.siblingDiscount ?? nextBill.discountAmount ?? 0)) +
-        Number(nextBill.paperFund || 0) +
-        Number(nextBill.examFee || 0) +
-        Number(nextBill.other || 0)
-    )
-    const advCredit = Number(nextBill.advanceCreditApplied ?? nextBill.advanceCredit ?? 0)
-    nextBill.arrears = prevAcc.remaining
-    const netGross = charges + prevAcc.remaining
-    nextBill.totalPayable = netGross > 0 ? Math.max(0, netGross - advCredit) : netGross
-    const nextAcc = resolveStudentMonthAccount({
-      student,
-      bill: nextBill,
-      payments: this.memory.payments || [],
-      settings: this.memory.settings,
-      month: nextMonth,
-      advanceCredits: this.memory.advanceCredits || [],
-    })
-    nextBill.received = nextAcc.alreadyReceived
-    nextBill.remaining = nextAcc.remaining
-    nextBill.paymentStatus = nextAcc.status
+    }).remaining
+
+    for (const item of subsequentBills) {
+      const nextBill = item.bill
+      const nextMonth = item.month
+      if (isNoFeeStudent(student, this.memory.settings) || String(nextBill.paymentStatus || '') === 'No Fee') continue
+      const charges = Number(
+        nextBill.charges ??
+        Math.max(0, Number(nextBill.tuition || 0) - Number(nextBill.siblingDiscount ?? nextBill.discountAmount ?? 0)) +
+          Number(nextBill.paperFund || 0) +
+          Number(nextBill.examFee || 0) +
+          Number(nextBill.other || 0)
+      )
+      const advCredit = Number(nextBill.advanceCreditApplied ?? nextBill.advanceCredit ?? 0)
+      nextBill.arrears = carryRemaining
+      const netGross = charges + carryRemaining
+      nextBill.totalPayable = netGross > 0 ? Math.max(0, netGross - advCredit) : netGross
+      const nextAcc = resolveStudentMonthAccount({
+        student,
+        bill: nextBill,
+        payments: this.memory.payments || [],
+        settings: this.memory.settings,
+        month: nextMonth,
+        advanceCredits: this.memory.advanceCredits || [],
+      })
+      nextBill.received = nextAcc.alreadyReceived
+      nextBill.remaining = nextAcc.remaining
+      nextBill.paymentStatus = nextAcc.status
+      carryRemaining = nextAcc.remaining
+    }
   }
 
   async recordStudentPayment({ studentId, month, amount, date, idempotencyKey = '' }, user = 'Admin') {
@@ -1004,20 +1032,7 @@ export class LocalAdapter {
       (b) => (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === month
     )
     if (!currentBill) {
-      const lastMonthName = previousMonthName(month)
-      const lastMonthBill = this.memory.bills.find((b) =>
-        (String(b.studentId) === actualStudentId || String(b.studentId) === actualRegNo) && b.month === lastMonthName
-      )
-      const previousRemaining = lastMonthBill
-        ? resolveStudentMonthAccount({
-            student,
-            bill: lastMonthBill,
-            payments: this.memory.payments,
-            settings: this.memory.settings,
-            month: lastMonthName,
-            advanceCredits: this.memory.advanceCredits,
-          }).remaining
-        : 0
+      const previousRemaining = this._resolvePriorRemaining(student, month)
       const advanceCredit = (this.memory.advanceCredits || [])
         .filter((c) => (String(c.studentId || '') === actualStudentId || String(c.regNo || '') === actualRegNo) && c.toMonth === month)
         .reduce((s, c) => s + Number(c.amount || 0), 0)
@@ -1260,10 +1275,12 @@ export class LocalAdapter {
         (b) => (String(b.studentId) === sid || String(b.studentId) === sreg) && b.month === targetMonth
       )
       if (!bill) {
+        const previousRemaining = this._resolvePriorRemaining(s, targetMonth)
         bill = calculateStudentBill(s, {
           month: targetMonth,
           feeRates: this.memory.settings?.feeRates || DEFAULT_FEE_RATES,
           settings: { ...DEFAULT_SETTINGS, ...this.memory.settings },
+          previousRemaining,
         })
         this.memory.bills.push(bill)
       }

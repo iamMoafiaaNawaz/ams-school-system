@@ -576,21 +576,42 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(bilalRow2026[novRcvCol]).toBe(1600)
     expect(bilalRow2026[novBalCol]).toBe(0)
 
-    // Verify saveMarks keeps clean headers (no Updated_* columns) and writes Student_Name
+    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Result_Register
     const marksRes = gas.callPost('saveMarks', {
       marks: [
+        { id: '26501-2026-27-1st-English', studentId: '26501', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 70, oral: 35 },
         { id: '26501-2026-27-Final-English', studentId: '26501', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 82, oral: 41 },
       ],
     }, token)
     expect(marksRes.ok).toBe(true)
-    expect(marksRes.data.saved).toBe(1)
-    expect(marksRes.data.marks[0]).toMatchObject({ id: '26501-2026-27-Final-English', written: 82, oral: 41 })
+    expect(marksRes.data.saved).toBe(2)
+    expect(marksRes.data.marks[1]).toMatchObject({ id: '26501-2026-27-Final-English', written: 82, oral: 41 })
 
     const marksSheet = gas.sheets.get('Marks')
     const marksHeaders = marksSheet._rows[0]
     const marksRow = marksSheet._rows[1]
     expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
+
+    // Verify horizontal Result_Register sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result
+    const resRegSheet = gas.sheets.get('Result_Register')
+    expect(resRegSheet).toBeDefined()
+    expect(resRegSheet._rows[1]).toContain('1ST TERM')
+    expect(resRegSheet._rows[1]).toContain('2ND TERM')
+    expect(resRegSheet._rows[1]).toContain('FINAL TERM')
+    expect(String(resRegSheet._rows[2][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
+    const ayeshaResRow = resRegSheet._rows.slice(4).find((r) => r[1] === '26501')
+    expect(ayeshaResRow).toBeDefined()
+    const firstEngCol = resRegSheet._rows[0].indexOf('English')
+    const firstObtCol = resRegSheet._rows[0].indexOf('Obt.')
+    const firstResCol = resRegSheet._rows[0].indexOf('Result')
+    expect(ayeshaResRow[firstEngCol]).toBe(105)
+    expect(ayeshaResRow[firstObtCol]).toBe(105)
+    expect(ayeshaResRow[firstResCol]).toBe('PASS')
+    const finalEngCol = resRegSheet._rows[0].lastIndexOf('English')
+    const finalResCol = resRegSheet._rows[0].lastIndexOf('Result')
+    expect(ayeshaResRow[finalEngCol]).toBe(123)
+    expect(ayeshaResRow[finalResCol]).toBe('PASS')
 
     // Verify Students and Monthly_Billing have clean headers too
     expect(gas.sheets.get('Students')._rows[0]).not.toContain('Updated_By')
@@ -624,6 +645,70 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(activeWindowData.bills.some((b) => b.month === 'January 2024')).toBe(false)
     const allYearsData = gas.callGet({ action: 'getAllData', year: '2026', allYears: '1', token, callback: 'cbAllYr' }).data
     expect(allYearsData.bills.some((b) => b.month === 'January 2024')).toBe(true)
+  })
+
+  it('carries arrears forward across year boundaries and skipped months in bills, cascading payments, getAllData, and 2027 Fee Register', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    const restoreRes = gas.callPost('restoreBackup', {
+      backup: {
+        settings: { feeRates: { One: 1500 }, paperFundMonths: [], examFeeMonths: [] },
+        families: [{ Family_ID: 'F9', Father_Name: 'Saeed Ahmad' }],
+        students: [
+          { id: '26801', regNo: '26801', name: 'Zain Saeed', fatherName: 'Saeed Ahmad', familyId: 'F9', className: 'One', sex: 'Male', status: 'Active' },
+        ],
+        // Note: November 2026 has Rs. 900 unpaid, and December 2026 is intentionally skipped!
+        bills: [
+          { id: '26801-November-2026', studentId: '26801', month: 'November 2026', tuition: 1500, totalPayable: 1500, received: 600, remaining: 900, paymentStatus: 'Partial', receiptNo: 1 },
+        ],
+        payments: [
+          { id: 'p-26801-nov', studentId: '26801', familyId: 'F9', month: 'November 2026', amount: 600, date: '2026-11-10' },
+        ],
+        marks: [],
+      },
+    }, token)
+    expect(restoreRes.ok).toBe(true)
+
+    // 1. Even before January 2027 bills are generated, sheet '2027' JAN Arrs previews the closing 2026 arrears (900)
+    const sheet2027Before = gas.sheets.get('2027')
+    const janArrsCol = sheet2027Before._rows[0].indexOf('JAN Arrs')
+    const janBalCol = sheet2027Before._rows[0].indexOf('JAN Bal')
+    const zainRowBefore = sheet2027Before._rows.slice(4).find((r) => r[1] === '26801')
+    expect(zainRowBefore[janArrsCol]).toBe(900)
+    expect(zainRowBefore[janBalCol]).toBe(900)
+
+    // 2. getAllData(year=2027) must preserve Zain's latest closing 2026 bill (Nov 2026) even though Dec 2026 was skipped
+    const data2027 = gas.callGet({ action: 'getAllData', year: '2027', token, callback: 'cb2027' }).data
+    expect(data2027.bills.some((b) => b.studentId === '26801' && b.month === 'November 2026' && b.remaining === 900)).toBe(true)
+
+    // 3. Generating January 2027 & February 2027 bills must carry forward Nov 2026 remaining (900) across the skipped December!
+    const genJan = gas.callPost('generateBills', { month: 'January 2027' }, token)
+    expect(genJan.ok).toBe(true)
+    const genFeb = gas.callPost('generateBills', { month: 'February 2027' }, token)
+    expect(genFeb.ok).toBe(true)
+
+    const afterGen = gas.callGet({ action: 'getAllData', year: '2027', token, callback: 'cbAfterGen' }).data
+    const janBill = afterGen.bills.find((b) => b.month === 'January 2027')
+    const febBill = afterGen.bills.find((b) => b.month === 'February 2027')
+    expect(janBill).toMatchObject({ arrears: 900, totalPayable: 2400, remaining: 2400 })
+    expect(febBill).toMatchObject({ arrears: 2400, totalPayable: 3900, remaining: 3900 })
+
+    // 4. Paying Rs. 400 on November 2026 must cascade across BOTH January 2027 and February 2027!
+    const cascadePay = gas.callPost('recordPayment', { studentId: '26801', month: 'November 2026', amount: 400, date: '2026-11-25' }, token)
+    expect(cascadePay.ok).toBe(true)
+    expect(cascadePay.data.updatedBills).toEqual(expect.arrayContaining([
+      expect.objectContaining({ month: 'November 2026', remaining: 500 }),
+      expect.objectContaining({ month: 'January 2027', arrears: 500, totalPayable: 2000, remaining: 2000 }),
+      expect.objectContaining({ month: 'February 2027', arrears: 2000, totalPayable: 3500, remaining: 3500 }),
+    ]))
+
+    // 5. Refresh visual sheets returns Result_Register alongside 2026 & 2027
+    const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
+    expect(refreshRes.refreshed).toBe(true)
+    expect(refreshRes.resultRegister).toBe('Result_Register')
+    expect(gas.sheets.get('Result_Register')).toBeDefined()
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
