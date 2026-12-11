@@ -176,6 +176,8 @@ function AppContent() {
   const syncStatusRef = useRef(syncStatus)
   syncStatusRef.current = syncStatus
   const backendOutdatedRef = useRef(false)
+  const isDirtyRef = useRef(isDirty)
+  isDirtyRef.current = isDirty
 
   const flash = useCallback((message, type = 'success') => {
     const id = crypto.randomUUID()
@@ -351,12 +353,26 @@ function AppContent() {
     const isSheets = import.meta.env.VITE_DATA_MODE === 'sheets'
     if (afterWrite && isSheets && typeof dataAdapter.consumeInMemorySyncedState === 'function') {
       const syncedState = dataAdapter.consumeInMemorySyncedState()
+      const needsBgRefresh = typeof dataAdapter.consumeNeedsBackgroundRefresh === 'function'
+        ? dataAdapter.consumeNeedsBackgroundRefresh()
+        : false
       if (syncedState) {
         setState(syncedState)
         setHasRemoteUpdates(false)
         setSyncStatus('synced')
         setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
         setSyncError('')
+        if (needsBgRefresh) {
+          void dataAdapter.getState().then((fresh) => {
+            if (!isDirtyRef.current()) {
+              setState(fresh)
+              setHasRemoteUpdates(false)
+              setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+            } else {
+              setHasRemoteUpdates(true)
+            }
+          }).catch(() => {})
+        }
         return syncedState
       }
     }
@@ -382,13 +398,19 @@ function AppContent() {
     }
   }, [])
 
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+
   useEffect(() => {
     if (import.meta.env.VITE_DATA_MODE !== 'sheets') return undefined
     if (!role || offline || typeof dataAdapter.getVersion !== 'function') return undefined
 
+    let checking = false
     const checkVersion = async () => {
+      if (checking) return
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       if (syncStatusRef.current === 'syncing' || backendOutdatedRef.current) return
+      checking = true
       try {
         const res = await dataAdapter.getVersion()
         backendOutdatedRef.current = false
@@ -396,7 +418,12 @@ function AppContent() {
         const remoteVersion = Number(res?.dataVersion ?? 0)
         const localVersion = Number(typeof dataAdapter.getDataVersion === 'function' ? dataAdapter.getDataVersion() : 0)
         if (Number.isFinite(remoteVersion) && remoteVersion > 0 && remoteVersion !== localVersion) {
-          setHasRemoteUpdates(true)
+          if (!isDirtyRef.current() && syncStatusRef.current !== 'syncing') {
+            await refreshRef.current()
+            flash('School records synced with latest changes from Google Sheet.')
+          } else {
+            setHasRemoteUpdates(true)
+          }
         } else {
           setHasRemoteUpdates(false)
           setSyncStatus((prev) => (prev === 'error' ? 'synced' : prev))
@@ -412,21 +439,48 @@ function AppContent() {
         }
         setSyncStatus('error')
         setSyncError(err?.message || 'Could not check Google Sheet version.')
+      } finally {
+        checking = false
       }
     }
 
-    const timer = window.setInterval(checkVersion, 30000)
+    const timer = window.setInterval(checkVersion, 12000)
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        checkVersion()
+        void checkVersion()
+      }
+    }
+    const onFocusOrPageShow = () => {
+      void checkVersion()
+    }
+    const onBackOnline = () => {
+      if (typeof dataAdapter.syncQueue === 'function') {
+        void dataAdapter.syncQueue().then(() => checkVersion()).catch(() => {})
+      } else {
+        void checkVersion()
       }
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onFocusOrPageShow)
+    window.addEventListener('pageshow', onFocusOrPageShow)
+    window.addEventListener('online', onBackOnline)
     return () => {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onFocusOrPageShow)
+      window.removeEventListener('pageshow', onFocusOrPageShow)
+      window.removeEventListener('online', onBackOnline)
     }
-  }, [role, offline])
+  }, [role, offline, flash])
+
+  const hasUnsavedDrafts = isDirty()
+  useEffect(() => {
+    if (import.meta.env.VITE_DATA_MODE !== 'sheets') return
+    if (!hasRemoteUpdates || offline || !role || hasUnsavedDrafts || syncStatusRef.current === 'syncing') return
+    refreshRef.current()
+      .then(() => flash('School records updated with latest changes from Google Sheet.'))
+      .catch(() => {})
+  }, [hasRemoteUpdates, hasUnsavedDrafts, offline, role, flash])
   const allStudents = useMemo(() => state?.students || [], [state?.students])
   const activeStudents = useMemo(() => allStudents.filter((student) => (student.status || 'Active') === 'Active'), [allStudents])
   const classes = useMemo(() => {
@@ -1089,7 +1143,7 @@ function AppContent() {
             <AlertTriangle size={16} className="text-amber-700 shrink-0" />
             <span>
               {role === 'Owner'
-                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.3.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.3.1), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
                 : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
             </span>
             <button

@@ -2111,6 +2111,7 @@ export class SheetsAdapter extends LocalAdapter {
     this.dataVersion = 0
     this._lastWritePrevVersion = 0
     this._lastWriteSyncedInMemory = false
+    this._needsBackgroundRefresh = false
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this._onlineHandler = () => {
         this.syncQueue().catch(() => {})
@@ -2165,7 +2166,7 @@ export class SheetsAdapter extends LocalAdapter {
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.3.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.3.1), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
@@ -2190,6 +2191,12 @@ export class SheetsAdapter extends LocalAdapter {
     if (!this._lastWriteSyncedInMemory || !this.memory) return null
     this._lastWriteSyncedInMemory = false
     return structuredClone(this.memory)
+  }
+
+  consumeNeedsBackgroundRefresh() {
+    const needed = Boolean(this._needsBackgroundRefresh)
+    this._needsBackgroundRefresh = false
+    return needed
   }
 
   _upsertBillInMemory(billObj) {
@@ -2281,7 +2288,7 @@ export class SheetsAdapter extends LocalAdapter {
   async _tryFinishInMemorySync(remoteResult, patchFn) {
     const prevVer = Number(this._lastWritePrevVersion || 0)
     const nextVer = Number(remoteResult?.dataVersion || 0)
-    if (!this.isOnline() || !this.memory?.initialized || prevVer <= 0 || nextVer !== prevVer + 1) {
+    if (!this.isOnline() || !this.memory?.initialized || nextVer <= 0) {
       this._lastWriteSyncedInMemory = false
       return false
     }
@@ -2294,6 +2301,9 @@ export class SheetsAdapter extends LocalAdapter {
       this.memory.dataVersion = nextVer
       await this.persist()
       this._lastWriteSyncedInMemory = true
+      if (prevVer > 0 && nextVer !== prevVer + 1) {
+        this._needsBackgroundRefresh = true
+      }
       return true
     } catch {
       this._lastWriteSyncedInMemory = false
@@ -2405,11 +2415,10 @@ export class SheetsAdapter extends LocalAdapter {
     if (collection === 'settings') {
       return this.updateSettings(record, user)
     }
-    const action = collection === 'payments' ? 'recordPayment' : 'saveRecord'
-    const data = collection === 'payments'
-      ? { studentId: record.studentId, month: record.month, amount: record.amount, date: record.date, familyId: record.familyId }
-      : { collection, record, user }
-    return this.executeWrite(action, data, {
+    if (collection === 'payments') {
+      return this.recordStudentPayment(record, user)
+    }
+    return this.executeWrite('saveRecord', { collection, record, user }, {
       retryable: true,
       fallbackLocal: () => super.save(collection, record, user),
     })

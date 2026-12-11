@@ -15,7 +15,20 @@ createRoot(document.getElementById('root')).render(
 if ('serviceWorker' in navigator) {
   if (import.meta.env.PROD) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch((error) => {
+      const hadController = Boolean(navigator.serviceWorker.controller)
+      let reloaded = false
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return
+        try {
+          if (sessionStorage.getItem('ams-sw-reloaded') === '1') return
+          sessionStorage.setItem('ams-sw-reloaded', '1')
+        } catch {}
+        reloaded = true
+        window.location.reload()
+      })
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((registration) => {
+        try { registration.update() } catch {}
+      }).catch((error) => {
         console.error('AMS offline support could not be started.', error)
       })
     })

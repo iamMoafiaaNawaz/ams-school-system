@@ -1122,9 +1122,13 @@ describe('student persistence', () => {
     expect(stateAfterSettings.settings.schoolName).toBe('AMS Updated Fast')
     expect(sheets.getDataVersion()).toBe(8)
 
-    // 4. Version jump (8 -> 12) must return null so App forces a full remote getAllData sync
+    // 4. Version jump (8 -> 12) still updates UI immediately AND flags background full refresh
     await sheets.saveStudent({ id: '26001', regNo: '26001', name: 'Ayesha Khan', fatherName: 'Tariq', className: 'One', sex: 'Female' }, 'Owner', 'update')
-    expect(sheets.consumeInMemorySyncedState()).toBeNull()
+    const stateAfterJump = sheets.consumeInMemorySyncedState()
+    expect(stateAfterJump).not.toBeNull()
+    expect(stateAfterJump.students.find((s) => s.id === '26001').name).toBe('Ayesha Khan')
+    expect(sheets.consumeNeedsBackgroundRefresh()).toBe(true)
+    expect(sheets.consumeNeedsBackgroundRefresh()).toBe(false) // one-shot flag
     expect(sheets.getDataVersion()).toBe(12)
   })
 

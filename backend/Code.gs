@@ -1,4 +1,4 @@
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const BACKUP_FOLDER_NAME = 'AMS School Backups';
 const MAX_DRIVE_BACKUPS = 60;
 const TOKEN_TTL_SECONDS = 21600;
@@ -337,6 +337,10 @@ function setupSchoolSheets() {
   });
   seedFeeStructure();
   seedSubjectsConfig();
+  const props = getScriptProps_();
+  if (props && !props.getProperty('ams_data_version')) {
+    try { props.setProperty('ams_data_version', '1'); } catch (ignored) {}
+  }
   SpreadsheetApp.flush();
 }
 
@@ -525,13 +529,16 @@ function getDataVersion_(settingsObj) {
 
 function bumpDataVersion_() {
   try {
-    const settingsSheet = sheetFor('Settings');
     const current = getDataVersion_();
     const next = current + 1;
     const props = getScriptProps_();
     if (props) {
-      try { props.setProperty('ams_data_version', String(next)); } catch (ignored) {}
+      try {
+        props.setProperty('ams_data_version', String(next));
+        return next;
+      } catch (ignored) {}
     }
+    const settingsSheet = sheetFor('Settings');
     upsertSetting_(settingsSheet, 'dataVersion', String(next));
     return next;
   } catch (ignored) {
@@ -786,7 +793,7 @@ function readAction(action, params, identity) {
   }).map(normalizeMark);
   const result = {};
   Object.keys(COLLECTIONS).forEach(function (collection) {
-    if (collection === 'users' || (collection === 'history' && identity.role !== 'Owner')) return;
+    if (collection === 'users' || collection === 'families' || (collection === 'history' && identity.role !== 'Owner')) return;
     result[collection] = records(sheetFor(COLLECTIONS[collection]));
   });
   const rawSettings = {};
@@ -875,7 +882,6 @@ function writeAction(action, data, identity) {
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         result.dataVersion = nextVer;
       }
-      SpreadsheetApp.flush();
     }
     return result;
   } finally {
@@ -962,16 +968,42 @@ function saveRecord(data, identity) {
   return upsert(sheetFor(sheetName), mapRecord(sheetName, data.record || {}), identity);
 }
 
-function updateStudentFlagListSetting_(key, studentId, flagValue) {
+function updateStudentFlagListSettings_(studentId, flags) {
+  const keys = Object.keys(flags || {}).filter(function (k) { return flags[k] !== undefined; });
+  if (!keys.length) return false;
   const settingsSheet = sheetFor('Settings');
-  const existing = findByKey(settingsSheet, 'Key', key);
-  const currentList = existing ? parseJsonSetting(existing.record.Value, []) : [];
-  const nextSet = new Set(Array.isArray(currentList) ? currentList.map(String) : []);
-  if (flagValue) nextSet.add(String(studentId));
-  else nextSet.delete(String(studentId));
-  const encoded = JSON.stringify(Array.from(nextSet));
-  if (existing) setCellByHeader_(settingsSheet, existing.row, 'Value', encoded);
-  else appendMapped(settingsSheet, { Key: key, Value: encoded });
+  const values = settingsSheet.getDataRange().getValues();
+  const headers = values.length ? values[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Settings.slice();
+  if (headers.some(Boolean)) _headersCache['Settings'] = headers;
+  const keyCol = Math.max(0, headers.indexOf('Key'));
+  const valCol = Math.max(1, headers.indexOf('Value'));
+  const rowByKey = {};
+  for (let i = 1; i < values.length; i += 1) {
+    const k = String(values[i][keyCol] || '');
+    if (k && rowByKey[k] === undefined) rowByKey[k] = i + 1;
+  }
+  let anyChanged = false;
+  const sidStr = String(studentId);
+  keys.forEach(function (key) {
+    const rowNum = rowByKey[key];
+    const currentRaw = rowNum ? values[rowNum - 1][valCol] : '[]';
+    const currentList = parseJsonSetting(currentRaw, []);
+    const nextSet = new Set(Array.isArray(currentList) ? currentList.map(String) : []);
+    const hadBefore = nextSet.has(sidStr);
+    const desired = Boolean(flags[key]);
+    if (desired) nextSet.add(sidStr);
+    else nextSet.delete(sidStr);
+    if (hadBefore !== desired) anyChanged = true;
+    const encoded = JSON.stringify(Array.from(nextSet));
+    if (rowNum) {
+      if (String(currentRaw || '') !== encoded) {
+        settingsSheet.getRange(rowNum, valCol + 1).setValue(encoded);
+      }
+    } else {
+      appendMapped(settingsSheet, { Key: key, Value: encoded });
+    }
+  });
+  return anyChanged;
 }
 
 function saveStudent(student, identity, mode) {
@@ -983,7 +1015,25 @@ function saveStudent(student, identity, mode) {
   const sex = String(student.sex || student.Sex || '').trim();
   if (!name || !id || !fatherName || !className || !sex) throw new Error('Enter the student name, Reg. No., father’s name, class and sex.');
   const sheet = sheetFor('Students');
-  const existing = findByKey(sheet, 'Student_ID', id);
+  const values = sheet.getDataRange().getValues();
+  const headers = values.length ? values[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Students.slice();
+  if (headers.some(Boolean)) _headersCache['Students'] = headers;
+  const colMap = headerIndexMap_(headers);
+  const idCol = colMap.Student_ID !== undefined ? colMap.Student_ID : 0;
+  let existing = null;
+  const classRolls = [];
+  for (let i = 1; i < values.length; i += 1) {
+    const rowArr = values[i];
+    if (!rowArr.some(function (v) { return v !== ''; })) continue;
+    const rec = rowToObject_(headers, rowArr);
+    const sid = String(rowArr[idCol] || '').trim();
+    if (sid === id && !existing) {
+      existing = { row: i + 1, rawRow: rowArr, record: rec };
+    }
+    if (rec.Class === className && sid !== id) {
+      classRolls.push(Number(rec.Roll_No) || 0);
+    }
+  }
   if (existing && mode === 'create') throw new Error('That Reg. No. is already in use. Please choose a unique number.');
   const old = existing ? JSON.stringify(existing.record) : '';
   const audit = getAuditMeta_(identity, tz);
@@ -1002,33 +1052,39 @@ function saveStudent(student, identity, mode) {
   } else {
     familyId = findOrCreateFamily(fatherName, identity, tz);
   }
-  const allStudentRows = records(sheet);
-  const classRolls = allStudentRows.filter(function (row) {
-    return row.Class === className && String(row.Student_ID) !== id;
-  }).map(function (row) { return Number(row.Roll_No) || 0; });
   const rollNo = student.rollNo || (existing && existing.record.Class === className && existing.record.Roll_No)
     || String(Math.max(0, ...classRolls) + 1);
-  if (student.discountLocked !== undefined) {
-    updateStudentFlagListSetting_('discountLockedIds', id, Boolean(student.discountLocked));
-  }
-  if (student.tuitionWaived !== undefined) {
-    updateStudentFlagListSetting_('tuitionWaivedIds', id, Boolean(student.tuitionWaived));
-  }
+  const flagsChanged = updateStudentFlagListSettings_(id, {
+    discountLockedIds: student.discountLocked,
+    tuitionWaivedIds: student.tuitionWaived,
+  });
   const record = Object.assign(mapRecord('Students', Object.assign({}, student, {
     id: id, regNo: id, name: name, fatherName: fatherName, className: className,
     sex: sex, familyId: familyId, status: student.status || 'Active', rollNo: rollNo,
   })), audit);
-  upsert(sheet, record, null, id, 'Student_ID');
+  const nextRowArr = rowFromRecord_(headers, record, existing ? existing.rawRow : null);
+  if (existing) sheet.getRange(existing.row, 1, 1, nextRowArr.length).setValues([nextRowArr]);
+  else sheet.appendRow(nextRowArr);
   if (_studentNameCache) _studentNameCache[id] = name;
+
   const updatedBills = [];
-  if (existing) {
+  const shouldSyncBills = Boolean(existing) && (
+    flagsChanged
+    || String(existing.record.Name || '') !== name
+    || String(existing.record.Class || '') !== className
+    || String(existing.record.Family_ID || '') !== familyId
+    || String(existing.record.Exemption_Status || '') !== String(record.Exemption_Status || '')
+    || Number(existing.record.Discount_Percent || 0) !== Number(record.Discount_Percent || 0)
+    || String(existing.record.Status || 'Active') !== String(record.Status || 'Active')
+  );
+  if (shouldSyncBills) {
     const ctx = buildBillingContext_(tz);
     const billing = ctx.billingSheet;
-    const headers = ctx.billHeaders;
+    const bHeaders = ctx.billHeaders;
     const rows = ctx.existingBillRows;
     let changed = false;
     for (let i = 0; i < rows.length; i += 1) {
-      const billObj = rowToObject_(headers, rows[i]);
+      const billObj = rowToObject_(bHeaders, rows[i]);
       if (String(billObj.Student_ID) !== id || Number(billObj.Received || 0) > 0) continue;
       const cleanMonth = normalizeMonthLabel_(billObj.Month_Year, tz);
       const fresh = calculateBillFromContext_(record, cleanMonth, ctx, false);
@@ -1040,12 +1096,12 @@ function saveStudent(student, identity, mode) {
       fresh.Remaining = fresh.Total_Payable;
       fresh.Receipt_No = billObj.Receipt_No || fresh.Receipt_No || allocateReceiptFromContext_(ctx);
       Object.assign(fresh, audit);
-      rows[i] = rowFromRecord_(headers, fresh, rows[i]);
+      rows[i] = rowFromRecord_(bHeaders, fresh, rows[i]);
       updatedBills.push(normalizeBill(fresh, tz));
       changed = true;
     }
     if (changed && rows.length) {
-      billing.getRange(2, 1, rows.length, headers.length).setValues(rows);
+      billing.getRange(2, 1, rows.length, bHeaders.length).setValues(rows);
       flushReceiptCounterIfNeeded_(ctx);
     }
   }
@@ -1620,7 +1676,7 @@ function saveMarks(data, identity) {
   const settings = settingsMap();
   const oralByClass = parseJsonSetting(settings.oralMarksEnabledByClass, {});
   const subjectRows = records(sheetFor('Subjects_Config'));
-  const normalizedSettings = normalizeSettings(settings);
+  const subjectsInitialized = settings.Subjects_Config_Initialized === 'true' || settings.Subjects_Config_Initialized === true;
   const studentNames = getStudentNameMap_();
 
   const prepared = marks.map(function (source) {
@@ -1631,8 +1687,8 @@ function saveMarks(data, identity) {
       return String(item.Class || '') === String(mark.className || '')
         && String(item.Subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
     });
-    if (!subject && normalizedSettings.subjectsByClass && Array.isArray(normalizedSettings.subjectsByClass[mark.className])) {
-      const cfg = normalizedSettings.subjectsByClass[mark.className].find(function (s) {
+    if (!subject && !subjectRows.length && !subjectsInitialized) {
+      const cfg = DEFAULT_SUBJECTS.find(function (s) {
         return String(s.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
       });
       if (cfg) {
@@ -3477,8 +3533,10 @@ function appendLogsBatch_(identity, entries) {
 
 function records(sheet) {
   const values = sheet.getDataRange().getValues();
-  if (values.length < 2) return [];
+  if (!values.length) return [];
   const headers = values[0].map(function (h) { return String(h || '').trim(); });
+  if (headers.some(Boolean)) _headersCache[sheet.getName()] = headers;
+  if (values.length < 2) return [];
   return values.slice(1).filter(function (row) { return row.some(function (value) { return value !== ''; }); }).map(function (row) {
     return rowToObject_(headers, row);
   });
@@ -3496,8 +3554,14 @@ function sheetFor(name) {
   }
   if (!sheet) throw new Error('The school sheet “' + name + '” could not be found.');
   if (!_ensuredSheets[name]) {
-    ensureHeader(sheet, HEADERS[name] || []);
-    _ensuredSheets[name] = true;
+    let cached = null;
+    try { cached = CacheService.getScriptCache().get('ams-hdr-' + VERSION + '-' + name); } catch (ignored) {}
+    if (cached === '1') {
+      _ensuredSheets[name] = true;
+    } else {
+      ensureHeader(sheet, HEADERS[name] || []);
+      _ensuredSheets[name] = true;
+    }
   }
   return sheet;
 }
@@ -3509,12 +3573,14 @@ function ensureHeader(sheet, expectedHeaders) {
   if (sheet.getLastRow() === 0 || lastCol === 0) {
     sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
     _headersCache[sheetName] = expectedHeaders.slice();
+    try { CacheService.getScriptCache().put('ams-hdr-' + VERSION + '-' + sheetName, '1', TOKEN_TTL_SECONDS); } catch (ignored) {}
     return;
   }
   const current = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
   if (!current.some(Boolean)) {
     sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
     _headersCache[sheetName] = expectedHeaders.slice();
+    try { CacheService.getScriptCache().put('ams-hdr-' + VERSION + '-' + sheetName, '1', TOKEN_TTL_SECONDS); } catch (ignored) {}
     return;
   }
   // Preserve existing column order and custom extra columns; only append missing expected headers at the end
@@ -3526,6 +3592,7 @@ function ensureHeader(sheet, expectedHeaders) {
   } else {
     _headersCache[sheetName] = current;
   }
+  try { CacheService.getScriptCache().put('ams-hdr-' + VERSION + '-' + sheetName, '1', TOKEN_TTL_SECONDS); } catch (ignored) {}
 }
 
 function settingsMap() {
@@ -3538,6 +3605,7 @@ function findLastByKey_(sheet, keyColOrHeader, value) {
   const values = sheet.getDataRange().getValues();
   if (!values.length) return null;
   const headers = values[0].map(function (h) { return String(h || '').trim(); });
+  if (headers.some(Boolean)) _headersCache[sheet.getName()] = headers;
   let colIdx = 0;
   if (typeof keyColOrHeader === 'number') {
     colIdx = Math.max(0, keyColOrHeader - 1);
@@ -3603,6 +3671,7 @@ function findByKey(sheet, keyColOrHeader, value) {
   const values = sheet.getDataRange().getValues();
   if (!values.length) return null;
   const headers = values[0].map(function (h) { return String(h || '').trim(); });
+  if (headers.some(Boolean)) _headersCache[sheet.getName()] = headers;
   let colIdx = 0;
   if (typeof keyColOrHeader === 'number') {
     colIdx = Math.max(0, keyColOrHeader - 1);

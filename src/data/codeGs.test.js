@@ -219,22 +219,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.3.0 simulation', () => {
+describe('backend/Code.gs v2.3.1 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.3.0', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.3.0', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.3.1', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.3.1', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -581,6 +581,39 @@ describe('backend/Code.gs v2.3.0 simulation', () => {
     const checkAfter = gas.api.checkSheet()
     expect(checkAfter).toHaveProperty('backfilledNames')
     expect(billingSheet._rows[1][billNameCol]).toBe('Ayesha Tariq')
+  })
+
+  it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
+    const gas = createAppsScriptHarness()
+    const propsStore = new Map()
+    gas.api.PropertiesService = {
+      getScriptProperties: () => ({
+        getProperty: (k) => (propsStore.has(k) ? propsStore.get(k) : null),
+        setProperty: (k, v) => propsStore.set(k, String(v)),
+        deleteProperty: (k) => propsStore.delete(k),
+      }),
+    }
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    expect(propsStore.get('ams_data_version')).toBe('1')
+    expect(gas.cache.get('ams-hdr-2.3.1-Students')).toBe('1')
+
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+    const flushesBeforeWrite = gas.getFlushCount()
+
+    const addRes = gas.callPost('saveStudent', {
+      mode: 'create',
+      student: { id: '26901', regNo: '26901', name: 'Fast Pupil', fatherName: 'Parent F', className: 'One', sex: 'Male', tuitionWaived: false, discountLocked: true },
+    }, token)
+    expect(addRes.ok).toBe(true)
+    expect(addRes.data.dataVersion).toBe(2)
+    expect(propsStore.get('ams_data_version')).toBe('2')
+    // Incremental daily write must not trigger a blocking SpreadsheetApp.flush()
+    expect(gas.getFlushCount()).toBe(flushesBeforeWrite)
+    // Settings sheet should NOT have been re-written with dataVersion='2' when PropertiesService handled it
+    const settingsRows = gas.sheets.get('Settings')._rows
+    const dvRow = settingsRows.find((r) => r[0] === 'dataVersion')
+    expect(dvRow?.[1]).toBe('1')
+    expect(gas.callGet({ action: 'getVersion', token, callback: 'cbFastVer' }).data.dataVersion).toBe(2)
   })
 })
 
