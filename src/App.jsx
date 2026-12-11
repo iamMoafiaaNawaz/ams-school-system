@@ -444,7 +444,7 @@ function AppContent() {
       }
     }
 
-    const timer = window.setInterval(checkVersion, 12000)
+    const timer = window.setInterval(checkVersion, 25000)
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         void checkVersion()
