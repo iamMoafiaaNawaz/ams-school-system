@@ -208,4 +208,57 @@ describe('apiClient — URL validation, JSONP reads, session expiry & failed-wri
     expect(failed.error).toMatch(/Cannot reach Google Apps Script/i)
     expect(failed.error).toMatch(/CORS blocked/)
   })
+
+  it('falls back to POST for getAllData and getVersion on JSONP_LOAD_ERROR/TIMEOUT, but never on SESSION_EXPIRED', async () => {
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      setTimeout(() => {
+        script.onerror?.(new Event('error'))
+      }, 0)
+      return script
+    })
+
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.action === 'getAllData') {
+        return {
+          ok: true,
+          url: VALID_URL,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ ok: true, data: { students: [{ id: '26001' }], dataVersion: 4 } }),
+        }
+      }
+      if (body.action === 'getVersion') {
+        return {
+          ok: true,
+          url: VALID_URL,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ ok: true, data: { dataVersion: 4, serverTime: '2026-12-14T10:00:00Z' } }),
+        }
+      }
+      throw new Error('Unexpected action')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const allData = await getAllData(VALID_URL, 'tok-live', { year: 2026 })
+    expect(allData.students).toHaveLength(1)
+    expect(allData.dataVersion).toBe(4)
+
+    const ver = await getVersion(VALID_URL, 'tok-live')
+    expect(ver.dataVersion).toBe(4)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // When JSONP returns SESSION_EXPIRED, getAllData must fail immediately without calling POST fallback
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      const cbName = new URL(script.src).searchParams.get('callback')
+      setTimeout(() => {
+        window[cbName]({ ok: false, code: 'SESSION_EXPIRED', error: 'Your session expired.' })
+      }, 0)
+      return script
+    })
+    const postSpy = vi.fn()
+    vi.stubGlobal('fetch', postSpy)
+    await expect(getAllData(VALID_URL, 'expired-tok')).rejects.toThrow(/session expired/i)
+    expect(postSpy).not.toHaveBeenCalled()
+  })
 })
+

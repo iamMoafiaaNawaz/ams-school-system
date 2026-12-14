@@ -2129,6 +2129,7 @@ export class SheetsAdapter extends LocalAdapter {
     this._lastWritePrevVersion = 0
     this._lastWriteSyncedInMemory = false
     this._needsBackgroundRefresh = false
+    this._preloadedLoginState = null
     this.loadedAllYears = false
     this.loadedActiveYear = new Date().getFullYear()
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -2204,6 +2205,13 @@ export class SheetsAdapter extends LocalAdapter {
       post: postPing,
       message,
     }
+  }
+
+  consumePreloadedLoginState() {
+    if (!this._preloadedLoginState) return null
+    const copy = structuredClone(this._preloadedLoginState)
+    this._preloadedLoginState = null
+    return copy
   }
 
   consumeInMemorySyncedState() {
@@ -2379,10 +2387,33 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async login(name, password, role) {
-    const user = await this.request('login', { name, password, role })
-    if (typeof localStorage !== 'undefined') {
+    const targetYear = Number(this.loadedActiveYear || new Date().getFullYear())
+    const res = await this.request('login', {
+      name,
+      password,
+      role,
+      includeInitialData: true,
+      year: targetYear,
+    })
+    const { initialData, ...user } = (res && typeof res === 'object') ? res : {}
+    if (typeof localStorage !== 'undefined' && user?.token) {
       localStorage.setItem('ams-sheets-token', user.token)
       localStorage.setItem('ams-sheets-user', JSON.stringify(user))
+    }
+    if (initialData && typeof initialData === 'object') {
+      this.loadedAllYears = false
+      this.loadedActiveYear = Number(initialData.activeYear || targetYear)
+      this.memory = migrateAndValidateState({
+        ...initialState(),
+        ...initialData,
+        initialized: true,
+      })
+      this.lastSyncedAt = new Date().toISOString()
+      this.dataVersion = Number(initialData.dataVersion ?? initialData.settings?.dataVersion ?? 0)
+      this._preloadedLoginState = structuredClone(this.memory)
+      await this.persist()
+    } else {
+      this._preloadedLoginState = null
     }
     return user
   }

@@ -743,5 +743,114 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(dvRow?.[1]).toBe('1')
     expect(gas.callGet({ action: 'getVersion', token, callback: 'cbFastVer' }).data.dataVersion).toBe(2)
   })
+
+  it('supports login includeInitialData, respects oralMarksEnabledByClass in saveMarks, handles promoteClass graduation, and syncs yearly horizontal Marks 2026 & 2027 with Prev Yr % link', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+
+    // 1. Login with includeInitialData updates Last_Login and embeds initialData
+    const loginRes = gas.callPost('login', {
+      name: 'Rizwan',
+      password: 'owner@1234',
+      role: 'Owner',
+      includeInitialData: true,
+      year: 2026,
+    })
+    expect(loginRes.ok).toBe(true)
+    const token = loginRes.data.token
+    expect(loginRes.data.initialData).toBeDefined()
+    expect(loginRes.data.initialData.activeYear).toBe(2026)
+    const usersSheet = gas.sheets.get('Users')
+    const lastLoginIdx = usersSheet._rows[0].indexOf('Last_Login')
+    expect(usersSheet._rows[1][lastLoginIdx]).toBeTruthy()
+
+    // Seed students in Class One, Eight, Ten and subjects with oralMarksEnabledByClass: { One: false }
+    const restoreRes = gas.callPost('restoreBackup', {
+      backup: {
+        settings: {
+          sessionLabel: '2026-27',
+          feeRates: { One: 1500, Eight: 1800, Nine: 2000, Ten: 2200 },
+          paperFundMonths: [],
+          examFeeMonths: [],
+          oralMarksEnabledByClass: { One: false, Nine: false, Ten: true },
+          subjectsByClass: {
+            One: [{ subject: 'English', maxWritten: 100, maxOral: 50 }],
+            Two: [{ subject: 'English', maxWritten: 100, maxOral: 50 }],
+            Nine: [{ subject: 'English', maxWritten: 100, maxOral: 50 }],
+          },
+        },
+        families: [
+          { Family_ID: 'F1', Father_Name: 'Akram Khan' },
+          { Family_ID: 'F2', Father_Name: 'Saleem Raza' },
+        ],
+        students: [
+          { id: '26911', regNo: '26911', name: 'Hina Akram', fatherName: 'Akram Khan', familyId: 'F1', className: 'One', rollNo: '1', sex: 'Female', status: 'Active' },
+          { id: '26912', regNo: '26912', name: 'Usman Saleem', fatherName: 'Saleem Raza', familyId: 'F2', className: 'Eight', rollNo: '1', sex: 'Male', status: 'Active' },
+          { id: '26913', regNo: '26913', name: 'Bilal Raza', fatherName: 'Saleem Raza', familyId: 'F2', className: 'Ten', rollNo: '1', sex: 'Male', status: 'Active' },
+        ],
+        bills: [],
+        payments: [],
+        marks: [],
+      },
+    }, token)
+    expect(restoreRes.ok).toBe(true)
+
+    // 2. saveMarks honors oralMarksEnabledByClass: { One: false } even when Subjects_Config has Max_Oral = 50
+    const marksOneRes = gas.callPost('saveMarks', {
+      marks: [
+        { id: '26911-2026-27-1st-English', studentId: '26911', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 80, oral: 20 },
+        { id: '26911-2026-27-2nd-English', studentId: '26911', className: 'One', session: '2026-27', term: '2nd', subject: 'English', written: 70, oral: 0 },
+        { id: '26911-2026-27-Final-English', studentId: '26911', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 90, oral: 0 },
+      ],
+    }, token)
+    expect(marksOneRes.ok).toBe(true)
+    expect(marksOneRes.data.marks[0]).toMatchObject({ written: 80, oral: 0, total: 80 })
+
+    // Verify Marks 2026 horizontal register: One uses 100 max per term (300 Annual Max), obt = 80+70+90 = 240, Annual % = 80.0
+    const marks2026 = gas.sheets.get('Marks 2026')
+    expect(marks2026).toBeDefined()
+    expect(marks2026._rows[1]).toContain('1ST TERM')
+    expect(marks2026._rows[1]).toContain('2ND TERM')
+    expect(marks2026._rows[1]).toContain('FINAL TERM')
+    expect(marks2026._rows[1].some((cell) => String(cell).startsWith('ANNUAL LINK'))).toBe(true)
+    const hina2026Row = marks2026._rows.slice(4).find((r) => r[1] === '26911')
+    expect(hina2026Row).toBeDefined()
+    const hdr2026 = marks2026._rows[0]
+    expect(hina2026Row[hdr2026.indexOf('Annual Obt.')]).toBe(240)
+    expect(hina2026Row[hdr2026.indexOf('Annual Max')]).toBe(300)
+    expect(hina2026Row[hdr2026.indexOf('Annual %')]).toBe(80)
+    expect(hina2026Row[hdr2026.indexOf('Annual Status')]).toBe('PASS')
+
+    // Also save 2027-28 marks for student 26911 (in Two, oral disabled by fallback or enabled by explicit/positive oral) -> check Marks 2027 links Prev Yr % = 80
+    const marks2027Save = gas.callPost('saveMarks', {
+      marks: [
+        { id: '26911-2027-28-1st-English', studentId: '26911', className: 'Two', session: '2027-28', term: '1st', subject: 'English', written: 85, oral: 0 },
+      ],
+    }, token)
+    expect(marks2027Save.ok).toBe(true)
+    const marks2027 = gas.sheets.get('Marks 2027')
+    expect(marks2027).toBeDefined()
+    const hdr2027 = marks2027._rows[0]
+    const hina2027Row = marks2027._rows.slice(4).find((r) => r[1] === '26911')
+    expect(hina2027Row[hdr2027.indexOf('Prev Yr %')]).toBe(80)
+
+    // 3. promoteClass handles normal promotion (Eight -> Nine) and graduation (Ten -> Passed Out)
+    const promoNormal = gas.callPost('promoteClass', { fromClass: 'Eight', toClass: 'Nine', holdStudentIds: [] }, token)
+    expect(promoNormal.ok).toBe(true)
+    expect(promoNormal.data).toHaveLength(1)
+    expect(promoNormal.data[0]).toMatchObject({ Student_ID: '26912', Class: 'Nine', Roll_No: '1', Status: 'Active' })
+
+    const promoGrad = gas.callPost('promoteClass', { fromClass: 'Ten', toClass: 'Passed Out', holdStudentIds: [] }, token)
+    expect(promoGrad.ok).toBe(true)
+    expect(promoGrad.data[0]).toMatchObject({ Student_ID: '26913', Class: 'Ten', Status: 'Passed Out' })
+
+    const afterPromoData = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbPromo' }).data
+    expect(afterPromoData.settings.classAcademicYears.Eight).toBe('2027-28')
+    expect(afterPromoData.settings.classPromotions.Ten.count).toBe(1)
+
+    const refreshAll = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
+    expect(refreshAll.marksYears).toEqual(expect.arrayContaining([2026, 2027]))
+  })
 })
+
 

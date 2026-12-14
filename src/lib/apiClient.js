@@ -1,6 +1,7 @@
 export const APPS_SCRIPT_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/
 export const PENDING_WRITES_KEY = 'ams-pending-writes'
 export const DEFAULT_TIMEOUT_MS = 60000
+export const PING_TIMEOUT_MS = 12000
 
 let sessionExpiredHandler = null
 
@@ -264,7 +265,7 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
   return result
 }
 
-export async function testPingGet(rawUrl) {
+export async function testPingGet(rawUrl, options = {}) {
   const check = validateAppsScriptUrl(rawUrl)
   const started = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
   if (!check.valid) {
@@ -277,8 +278,9 @@ export async function testPingGet(rawUrl) {
       error: check.error,
     }
   }
+  const timeoutMs = Number(options.timeoutMs || PING_TIMEOUT_MS)
   try {
-    const payload = await jsonpGet(check.url, { action: 'ping' })
+    const payload = await jsonpGet(check.url, { action: 'ping' }, { timeoutMs })
     const ended = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
     return {
       ok: Boolean(payload?.ok),
@@ -301,7 +303,7 @@ export async function testPingGet(rawUrl) {
   }
 }
 
-export async function testPingPost(rawUrl) {
+export async function testPingPost(rawUrl, options = {}) {
   const check = validateAppsScriptUrl(rawUrl)
   const started = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
   if (!check.valid) {
@@ -314,14 +316,15 @@ export async function testPingPost(rawUrl) {
       error: check.error,
     }
   }
+  const timeoutMs = Number(options.timeoutMs || PING_TIMEOUT_MS)
   try {
     let payload
     try {
-      payload = await postAction(check.url, 'ping', {}, '')
+      payload = await postAction(check.url, 'ping', {}, '', { timeoutMs })
     } catch (firstErr) {
       if (firstErr?.code === 'NETWORK_ERROR') {
-        await new Promise((resolve) => setTimeout(resolve, 400))
-        payload = await postAction(check.url, 'ping', {}, '')
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        payload = await postAction(check.url, 'ping', {}, '', { timeoutMs })
       } else {
         throw firstErr
       }
@@ -355,20 +358,48 @@ export async function getAllData(rawUrl, token, options = {}) {
     throw err
   }
   const params = { action: 'getAllData', token }
-  if (options?.year && Number(options.year) > 2000) params.year = String(Number(options.year))
-  if (options?.allYears) params.allYears = '1'
-  if (options?.fullHistory) params.fullHistory = '1'
-  const payload = await jsonpGet(rawUrl, params)
-  return payload.data
+  const postData = {}
+  if (options?.year && Number(options.year) > 2000) {
+    params.year = String(Number(options.year))
+    postData.year = Number(options.year)
+  }
+  if (options?.allYears) {
+    params.allYears = '1'
+    postData.allYears = '1'
+  }
+  if (options?.fullHistory) {
+    params.fullHistory = '1'
+    postData.fullHistory = '1'
+  }
+  try {
+    const payload = await jsonpGet(rawUrl, params, options)
+    return payload.data
+  } catch (err) {
+    if (err?.code === 'JSONP_LOAD_ERROR' || err?.code === 'TIMEOUT') {
+      const postPayload = await postAction(rawUrl, 'getAllData', postData, token, options)
+      return postPayload.data
+    }
+    throw err
+  }
 }
 
-export async function getVersion(rawUrl, token) {
+export async function getVersion(rawUrl, token, options = {}) {
   if (!token) {
     const err = createApiError('Your session expired. Please sign in again.', 'SESSION_EXPIRED')
     notifyIfSessionExpired(err, null)
     throw err
   }
-  const payload = await jsonpGet(rawUrl, { action: 'getVersion', token })
+  const timeoutMs = Number(options.timeoutMs || PING_TIMEOUT_MS)
+  let payload
+  try {
+    payload = await jsonpGet(rawUrl, { action: 'getVersion', token }, { timeoutMs })
+  } catch (err) {
+    if (err?.code === 'JSONP_LOAD_ERROR' || err?.code === 'TIMEOUT') {
+      payload = await postAction(rawUrl, 'getVersion', {}, token, { timeoutMs })
+    } else {
+      throw err
+    }
+  }
   return {
     dataVersion: Number(payload?.data?.dataVersion ?? payload?.dataVersion ?? 0),
     serverTime: payload?.data?.serverTime || payload?.serverTime || '',

@@ -923,16 +923,27 @@ function AppContent() {
             const effectiveRole = account.role || selectedRole
             const effectiveName = account.name || name
             if (import.meta.env.VITE_DATA_MODE === 'sheets') {
-              try {
-                await refresh()
-              } catch (loadErr) {
+              const preloaded = typeof dataAdapter.consumePreloadedLoginState === 'function'
+                ? dataAdapter.consumePreloadedLoginState()
+                : null
+              if (preloaded) {
+                setState(preloaded)
+                setHasRemoteUpdates(false)
+                setSyncStatus('synced')
+                setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
+                setSyncError('')
+              } else {
                 try {
-                  localStorage.removeItem('ams-sheets-token')
-                  localStorage.removeItem('ams-sheets-user')
-                } catch {}
-                throw new Error(
-                  `Signed in, but could not load school data from Google Sheet: ${loadErr?.message || 'Connection failed'}`
-                )
+                  await refresh()
+                } catch (loadErr) {
+                  try {
+                    localStorage.removeItem('ams-sheets-token')
+                    localStorage.removeItem('ams-sheets-user')
+                  } catch {}
+                  throw new Error(
+                    `Signed in, but could not load school data from Google Sheet: ${loadErr?.message || 'Connection failed'}`
+                  )
+                }
               }
             }
             setRole(effectiveRole)
@@ -2139,7 +2150,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                 className="primary-button login-submit"
                 disabled={submitting || loginDisabled}
               >
-                <span>{submitting ? 'Verifying...' : 'Open school office'}</span>
+                <span>{submitting ? (isSheetsMode ? 'Signing in...' : 'Verifying...') : 'Open school office'}</span>
                 <ChevronRight size={18} />
               </button>
             </form>
@@ -6628,7 +6639,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       flash(nextEnabled
         ? `Oral marks enabled for ${className === 'All Classes' ? 'all classes' : className}.`
         : `Oral marks disabled for ${className === 'All Classes' ? 'all classes' : className} (Written only).`)
-      if (refresh) await refresh()
+      if (refresh) await refresh({ afterWrite: true })
     } catch (err) {
       flash(`Could not save setting: ${err.message}`, 'error')
     }

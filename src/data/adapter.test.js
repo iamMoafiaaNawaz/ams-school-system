@@ -1183,7 +1183,57 @@ describe('student persistence', () => {
     expect(fallbackRes.count).toBe(1)
     expect(fallbackRes.bills[0].received).toBe(500)
   })
+
+  it('hydrates memory and consumePreloadedLoginState directly from SheetsAdapter.login initialData without calling getAllData', async () => {
+    localStorage.clear()
+    vi.stubGlobal('navigator', { onLine: true })
+    const appendSpy = vi.spyOn(document.head, 'appendChild')
+
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://script.google.com/macros/s/test/exec',
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({
+        ok: true,
+        data: {
+          token: 'tok-preload',
+          name: 'Principal',
+          role: 'Owner',
+          expiresAt: '2026-12-15T10:00:00Z',
+          initialData: {
+            activeYear: 2026,
+            dataVersion: 9,
+            students: [{ id: '26001', regNo: '26001', name: 'Preloaded Pupil', fatherName: 'Parent P', familyId: 'F0001', className: 'One', sex: 'Male', status: 'Active' }],
+            families: [{ id: 'F0001', familyId: 'F0001', fatherName: 'Parent P' }],
+            bills: [],
+            payments: [],
+            marks: [],
+            history: [],
+            settings: { schoolName: 'AMS Preloaded' },
+          },
+        },
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const sheets = new SheetsAdapter('https://script.google.com/macros/s/test/exec')
+    const user = await sheets.login('Principal', 'secret123', 'Owner')
+    expect(user.token).toBe('tok-preload')
+    expect(user.initialData).toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).data).toMatchObject({ includeInitialData: true })
+    expect(appendSpy).not.toHaveBeenCalled()
+    expect(sheets.getDataVersion()).toBe(9)
+    expect(sheets.getLastSyncedAt()).toBeTruthy()
+
+    const preloaded = sheets.consumePreloadedLoginState()
+    expect(preloaded).not.toBeNull()
+    expect(preloaded.students[0].name).toBe('Preloaded Pupil')
+    expect(preloaded.settings.schoolName).toBe('AMS Preloaded')
+    expect(sheets.consumePreloadedLoginState()).toBeNull()
+  })
 })
+
 
 
 
