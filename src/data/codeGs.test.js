@@ -9,9 +9,15 @@ function createAppsScriptHarness() {
   const sheetOrder = []
   const cache = new Map()
   let flushCount = 0
+  let activeSheetName = null
 
   function makeRange(sheetObj, startRow, startCol, numRows = 1, numCols = 1) {
     return {
+      getValue() {
+        const rowArr = sheetObj._rows[startRow - 1] || []
+        const val = rowArr[startCol - 1]
+        return val === undefined ? '' : val
+      },
       getValues() {
         const out = []
         for (let r = 0; r < numRows; r += 1) {
@@ -54,14 +60,35 @@ function createAppsScriptHarness() {
           sheetObj._rows.pop()
         }
       },
+      createFilter() {
+        sheetObj._filter = {
+          getRange: () => ({ getRow: () => startRow }),
+          remove: () => {
+            sheetObj._filter = null
+          },
+        }
+        return sheetObj._filter
+      },
     }
   }
 
-  function makeSheet(name) {
+  function makeSheet(initialName) {
+    let sheetName = initialName
     const obj = {
       _rows: [],
-      getName: () => name,
+      _filter: null,
+      getName: () => sheetName,
+      setName: (newName) => {
+        if (!newName || newName === sheetName) return
+        sheets.delete(sheetName)
+        sheets.set(newName, obj)
+        const idx = sheetOrder.indexOf(sheetName)
+        if (idx >= 0) sheetOrder[idx] = newName
+        if (activeSheetName === sheetName) activeSheetName = newName
+        sheetName = newName
+      },
       setFrozenRows: () => {},
+      getFilter: () => obj._filter,
       getMaxRows: () => Math.max(obj._rows.length, 1),
       protect: () => ({
         setDescription: () => {},
@@ -97,6 +124,18 @@ function createAppsScriptHarness() {
     getSpreadsheetTimeZone: () => 'Asia/Karachi',
     getSheetByName: (name) => sheets.get(name) || null,
     getSheets: () => sheetOrder.map((n) => sheets.get(n)).filter(Boolean),
+    setActiveSheet: (targetSheet) => {
+      activeSheetName = typeof targetSheet?.getName === 'function' ? targetSheet.getName() : null
+      return targetSheet
+    },
+    moveActiveSheet: (pos) => {
+      if (!activeSheetName) return
+      const curIdx = sheetOrder.indexOf(activeSheetName)
+      if (curIdx < 0) return
+      sheetOrder.splice(curIdx, 1)
+      const destIdx = Math.max(0, Math.min(sheetOrder.length, Number(pos) - 1))
+      sheetOrder.splice(destIdx, 0, activeSheetName)
+    },
     insertSheet(name) {
       const s = makeSheet(name)
       sheets.set(name, s)
@@ -175,13 +214,28 @@ function createAppsScriptHarness() {
         Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
       formatDate: (date, tz, pattern) => {
         const d = new Date(date)
+        const zone = tz || 'Asia/Karachi'
+        if (pattern === 'yyyy') {
+          return new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: zone }).format(d)
+        }
+        if (pattern === 'MM') {
+          return new Intl.DateTimeFormat('en-US', { month: '2-digit', timeZone: zone }).format(d)
+        }
         if (pattern === 'MMMM yyyy') {
-          return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: tz || 'Asia/Karachi' }).format(d)
+          return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: zone }).format(d)
+        }
+        if (pattern === 'EEEE') {
+          return new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: zone }).format(d)
+        }
+        if (pattern === 'hh:mm:ss a') {
+          return new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: zone }).format(d)
         }
         if (pattern === 'yyyy-MM-dd_HH-mm') {
-          return d.toISOString().slice(0, 16).replace('T', '_').replace(':', '-')
+          const parts = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: zone }).formatToParts(d)
+          const map = Object.fromEntries(parts.map((p) => [p.type, p.value]))
+          return `${map.year}-${map.month}-${map.day}_${map.hour}-${map.minute}`
         }
-        return d.toISOString().slice(0, 10)
+        return new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone }).format(d)
       },
     },
     DriveApp: {
@@ -208,6 +262,7 @@ function createAppsScriptHarness() {
   return {
     api: context,
     sheets,
+    sheetOrder,
     cache,
     getFlushCount: () => flushCount,
     callGet(params) {
@@ -227,22 +282,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.4.0 simulation', () => {
+describe('backend/Code.gs v2.5.0 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.4.0', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.4.0', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.5.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -559,23 +614,22 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(ayeshaPayRow[payTimeIdx]).toMatch(/\d{1,2}:\d{2}/)
     expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
 
-    // Verify 2026 & 2027 horizontal visual Fee Register sheets exist in advance and synced incrementally
-    const sheet2026 = gas.sheets.get('2026')
-    const sheet2027 = gas.sheets.get('2027')
+    // Verify Fee Register 2026 & Fee Register 2027 horizontal visual sheets exist in advance and synced incrementally
+    const sheet2026 = gas.sheets.get('Fee Register 2026')
+    const sheet2027 = gas.sheets.get('Fee Register 2027')
     expect(sheet2026).toBeDefined()
     expect(sheet2027).toBeDefined()
-    expect(sheet2026._rows[0]).toHaveLength(115)
-    expect(sheet2026._rows[1][8]).toBe('JANUARY')
-    expect(String(sheet2026._rows[2][8])).toMatch(/^=SUM\(/)
-    const ayeshaRow2026 = sheet2026._rows.slice(4).find((r) => r[1] === '26501')
-    const bilalRow2026 = sheet2026._rows.slice(4).find((r) => r[1] === '26502')
+    expect(sheet2026._rows[0][8]).toBe('JANUARY')
+    expect(String(sheet2026._rows[1][8])).toMatch(/^=SUM\(/)
+    expect(sheet2026._rows[2]).toHaveLength(115)
+    const ayeshaRow2026 = sheet2026._rows.slice(3).find((r) => r[1] === '26501')
+    const bilalRow2026 = sheet2026._rows.slice(3).find((r) => r[1] === '26502')
     expect(ayeshaRow2026).toBeDefined()
-    // NOV block starts at col 108 (1-based) -> 0-based index 107? Let's locate by header label:
-    const novRcvCol = sheet2026._rows[0].indexOf('NOV Rcv')
-    const novBalCol = sheet2026._rows[0].indexOf('NOV Bal')
-    const novDateCol = sheet2026._rows[0].indexOf('NOV Date')
-    const novByCol = sheet2026._rows[0].indexOf('NOV Received By')
-    const decArrsCol = sheet2026._rows[0].indexOf('DEC Arrs')
+    const novRcvCol = sheet2026._rows[2].indexOf('NOV Rcv')
+    const novBalCol = sheet2026._rows[2].indexOf('NOV Bal')
+    const novDateCol = sheet2026._rows[2].indexOf('NOV Date')
+    const novByCol = sheet2026._rows[2].indexOf('NOV Received By')
+    const decArrsCol = sheet2026._rows[2].indexOf('DEC Arrs')
     expect(ayeshaRow2026[novRcvCol]).toBe(1000)
     expect(ayeshaRow2026[novBalCol]).toBe(500)
     expect(ayeshaRow2026[novDateCol]).toBe('2026-11-15')
@@ -584,7 +638,7 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(bilalRow2026[novRcvCol]).toBe(1600)
     expect(bilalRow2026[novBalCol]).toBe(0)
 
-    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Marks 2026 (no duplicate Result_Register)
+    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Result Register 2026 (no duplicate Result_Register)
     const marksRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26501-2026-27-1st-English', studentId: '26501', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 70, oral: 35 },
@@ -595,39 +649,39 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(marksRes.data.saved).toBe(2)
     expect(marksRes.data.marks[1]).toMatchObject({ id: '26501-2026-27-Final-English', written: 82, oral: 41 })
 
-    const marksSheet = gas.sheets.get('Marks')
+    const marksSheet = gas.sheets.get('Exam Marks')
     const marksHeaders = marksSheet._rows[0]
     const marksRow = marksSheet._rows[1]
     expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
 
-    // Verify horizontal Marks 2026 sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result — and no duplicate Result_Register
+    // Verify horizontal Result Register 2026 sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result — and no duplicate Result_Register
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    const marks2026Sheet = gas.sheets.get('Marks 2026')
+    const marks2026Sheet = gas.sheets.get('Result Register 2026')
     expect(marks2026Sheet).toBeDefined()
-    expect(marks2026Sheet._rows[1]).toContain('1ST TERM')
-    expect(marks2026Sheet._rows[1]).toContain('2ND TERM')
-    expect(marks2026Sheet._rows[1]).toContain('FINAL TERM')
-    expect(String(marks2026Sheet._rows[2][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
-    const ayeshaResRow = marks2026Sheet._rows.slice(4).find((r) => r[1] === '26501')
+    expect(marks2026Sheet._rows[0]).toContain('1ST TERM')
+    expect(marks2026Sheet._rows[0]).toContain('2ND TERM')
+    expect(marks2026Sheet._rows[0]).toContain('FINAL TERM')
+    expect(String(marks2026Sheet._rows[1][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
+    const ayeshaResRow = marks2026Sheet._rows.slice(3).find((r) => r[1] === '26501')
     expect(ayeshaResRow).toBeDefined()
-    const firstEngCol = marks2026Sheet._rows[0].indexOf('English')
-    const firstObtCol = marks2026Sheet._rows[0].indexOf('Obt.')
-    const firstResCol = marks2026Sheet._rows[0].indexOf('Result')
+    const firstEngCol = marks2026Sheet._rows[2].indexOf('English')
+    const firstObtCol = marks2026Sheet._rows[2].indexOf('Obt.')
+    const firstResCol = marks2026Sheet._rows[2].indexOf('Result')
     expect(ayeshaResRow[firstEngCol]).toBe(105)
     expect(ayeshaResRow[firstObtCol]).toBe(105)
     expect(ayeshaResRow[firstResCol]).toBe('PASS')
-    const finalEngCol = marks2026Sheet._rows[0].lastIndexOf('English')
-    const finalResCol = marks2026Sheet._rows[0].lastIndexOf('Result')
+    const finalEngCol = marks2026Sheet._rows[2].lastIndexOf('English')
+    const finalResCol = marks2026Sheet._rows[2].lastIndexOf('Result')
     expect(ayeshaResRow[finalEngCol]).toBe(123)
     expect(ayeshaResRow[finalResCol]).toBe('PASS')
 
-    // Verify Students and Monthly_Billing have clean headers too
+    // Verify Students and Monthly Billing have clean headers too
     expect(gas.sheets.get('Students')._rows[0]).not.toContain('Updated_By')
-    expect(gas.sheets.get('Monthly_Billing')._rows[0]).not.toContain('Updated_By')
+    expect(gas.sheets.get('Monthly Billing')._rows[0]).not.toContain('Updated_By')
 
-    // Verify Activity_History has Date, Day, Change_Time, Student_Name, User, Time
-    const histSheet = gas.sheets.get('Activity_History')
+    // Verify Activity History has Date, Day, Change_Time, Student_Name, User, Time
+    const histSheet = gas.sheets.get('Activity History')
     const histHeaders = histSheet._rows[0]
     expect(histHeaders).toEqual(['Log_ID', 'Time', 'Date', 'Day', 'Change_Time', 'User', 'Action', 'Record', 'Student_Name', 'Old_Value', 'New_Value'])
     const payLogRow = histSheet._rows.slice(1).find((r) => r[histHeaders.indexOf('Action')] === 'Recorded payment' && r[histHeaders.indexOf('Student_Name')] === 'Ayesha Tariq')
@@ -636,8 +690,8 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(payLogRow[histHeaders.indexOf('Day')]).toMatch(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/)
     expect(payLogRow[histHeaders.indexOf('Change_Time')]).toMatch(/\d{1,2}:\d{2}/)
 
-    // Blank out Student_Name on a Monthly_Billing row and verify checkSheet() backfills it
-    const billingSheet = gas.sheets.get('Monthly_Billing')
+    // Blank out Student_Name on a Monthly Billing row and verify checkSheet() backfills it
+    const billingSheet = gas.sheets.get('Monthly Billing')
     const billHeaders = billingSheet._rows[0]
     const billNameCol = billHeaders.indexOf('Student_Name')
     billingSheet._rows[1][billNameCol] = ''
@@ -680,11 +734,11 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     }, token)
     expect(restoreRes.ok).toBe(true)
 
-    // 1. Even before January 2027 bills are generated, sheet '2027' JAN Arrs previews the closing 2026 arrears (900)
-    const sheet2027Before = gas.sheets.get('2027')
-    const janArrsCol = sheet2027Before._rows[0].indexOf('JAN Arrs')
-    const janBalCol = sheet2027Before._rows[0].indexOf('JAN Bal')
-    const zainRowBefore = sheet2027Before._rows.slice(4).find((r) => r[1] === '26801')
+    // 1. Even before January 2027 bills are generated, sheet 'Fee Register 2027' JAN Arrs previews the closing 2026 arrears (900)
+    const sheet2027Before = gas.sheets.get('Fee Register 2027')
+    const janArrsCol = sheet2027Before._rows[2].indexOf('JAN Arrs')
+    const janBalCol = sheet2027Before._rows[2].indexOf('JAN Bal')
+    const zainRowBefore = sheet2027Before._rows.slice(3).find((r) => r[1] === '26801')
     expect(zainRowBefore[janArrsCol]).toBe(900)
     expect(zainRowBefore[janBalCol]).toBe(900)
 
@@ -713,14 +767,14 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
       expect.objectContaining({ month: 'February 2027', arrears: 2000, totalPayable: 3500, remaining: 3500 }),
     ]))
 
-    // 5. Refresh visual sheets removes any legacy Result_Register and returns Marks 2026 & Marks 2027
+    // 5. Refresh visual sheets removes any legacy Result_Register and returns Result Register 2026 & Result Register 2027
     gas.api.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Result_Register')
     const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
     expect(refreshRes.refreshed).toBe(true)
-    expect(refreshRes.marksTabs).toEqual(expect.arrayContaining(['Marks 2026', 'Marks 2027']))
+    expect(refreshRes.marksTabs).toEqual(expect.arrayContaining(['Result Register 2026', 'Result Register 2027']))
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    expect(gas.sheets.get('Marks 2026')).toBeDefined()
-    expect(gas.sheets.get('Marks 2027')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
@@ -735,7 +789,7 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     }
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     expect(propsStore.get('ams_data_version')).toBe('1')
-    expect(gas.cache.get('ams-hdr-2.4.0-Students')).toBe('1')
+    expect(gas.cache.get('ams-hdr-2.5.0-Students')).toBe('1')
 
     const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
     const flushesBeforeWrite = gas.getFlushCount()
@@ -818,32 +872,32 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(marksOneRes.ok).toBe(true)
     expect(marksOneRes.data.marks[0]).toMatchObject({ written: 80, oral: 0, total: 80 })
 
-    // Verify Marks 2026 horizontal register: One uses 100 max per term (300 Annual Max), obt = 80+70+90 = 240, Annual % = 80.0
-    const marks2026 = gas.sheets.get('Marks 2026')
+    // Verify Result Register 2026 horizontal register: One uses 100 max per term (300 Annual Max), obt = 80+70+90 = 240, Annual % = 80.0
+    const marks2026 = gas.sheets.get('Result Register 2026')
     expect(marks2026).toBeDefined()
-    expect(marks2026._rows[1]).toContain('1ST TERM')
-    expect(marks2026._rows[1]).toContain('2ND TERM')
-    expect(marks2026._rows[1]).toContain('FINAL TERM')
-    expect(marks2026._rows[1].some((cell) => String(cell).startsWith('ANNUAL LINK'))).toBe(true)
-    const hina2026Row = marks2026._rows.slice(4).find((r) => r[1] === '26911')
+    expect(marks2026._rows[0]).toContain('1ST TERM')
+    expect(marks2026._rows[0]).toContain('2ND TERM')
+    expect(marks2026._rows[0]).toContain('FINAL TERM')
+    expect(marks2026._rows[0].some((cell) => String(cell).startsWith('ANNUAL LINK'))).toBe(true)
+    const hina2026Row = marks2026._rows.slice(3).find((r) => r[1] === '26911')
     expect(hina2026Row).toBeDefined()
-    const hdr2026 = marks2026._rows[0]
+    const hdr2026 = marks2026._rows[2]
     expect(hina2026Row[hdr2026.indexOf('Annual Obt.')]).toBe(240)
     expect(hina2026Row[hdr2026.indexOf('Annual Max')]).toBe(300)
     expect(hina2026Row[hdr2026.indexOf('Annual %')]).toBe(80)
     expect(hina2026Row[hdr2026.indexOf('Annual Status')]).toBe('PASS')
 
-    // Also save 2027-28 marks for student 26911 (in Two, oral disabled by fallback or enabled by explicit/positive oral) -> check Marks 2027 links Prev Yr % = 80
+    // Also save 2027-28 marks for student 26911 (in Two, oral disabled by fallback or enabled by explicit/positive oral) -> check Result Register 2027 links Prev Yr % = 80
     const marks2027Save = gas.callPost('saveMarks', {
       marks: [
         { id: '26911-2027-28-1st-English', studentId: '26911', className: 'Two', session: '2027-28', term: '1st', subject: 'English', written: 85, oral: 0 },
       ],
     }, token)
     expect(marks2027Save.ok).toBe(true)
-    const marks2027 = gas.sheets.get('Marks 2027')
+    const marks2027 = gas.sheets.get('Result Register 2027')
     expect(marks2027).toBeDefined()
-    const hdr2027 = marks2027._rows[0]
-    const hina2027Row = marks2027._rows.slice(4).find((r) => r[1] === '26911')
+    const hdr2027 = marks2027._rows[2]
+    const hina2027Row = marks2027._rows.slice(3).find((r) => r[1] === '26911')
     expect(hina2027Row[hdr2027.indexOf('Prev Yr %')]).toBe(80)
 
     // 3. promoteClass handles normal promotion (Eight -> Nine) and graduation (Ten -> Passed Out)
@@ -904,12 +958,14 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     }, token)
     expect(restoreRes.ok).toBe(true)
 
-    // Pre-seed two legacy/duplicate Marks rows with different Marks_IDs for Final English (57 old, 57 dup)
-    const marksSheet = gas.sheets.get('Marks')
+    // Pre-seed two legacy/duplicate Exam Marks rows with different Marks_IDs for Final English (57 old, 57 dup)
+    const marksSheet = gas.sheets.get('Exam Marks')
     marksSheet.appendRow(['legacy-id-1', '26045', 'Ali Abbas', 'PGJ', '2026-27', 'Final', 'English', 57, 0, 57, 0, false, false])
     marksSheet.appendRow(['legacy-id-2', '26045', 'Ali Abbas', 'PGJ', '2026-27', 'Final', 'English', 57, 0, 57, 0, false, false])
 
-    // Edit Final marks with a new frontend Marks_ID: should update in-place, delete duplicate, and save 77 (not revert to 57)
+    const flushesBeforeMarksEdit = gas.getFlushCount()
+
+    // Edit Final marks with a new frontend Marks_ID: should update in-place, delete duplicate, avoid flush, and save 77 (not revert to 57)
     const saveEditRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26045-2026-27-Final-English', studentId: '26045', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'English', written: 77, oral: 0, maxWritten: 100, maxOral: 0 },
@@ -918,17 +974,18 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
       ],
     }, token)
     expect(saveEditRes.ok).toBe(true)
+    expect(gas.getFlushCount()).toBe(flushesBeforeMarksEdit)
 
     const reloaded = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbPgj' }).data
     const engMarks = reloaded.marks.filter((m) => m.studentId === '26045' && m.term === 'Final' && m.subject === 'English')
     expect(engMarks).toHaveLength(1)
     expect(engMarks[0].written).toBe(77)
 
-    // Verify Marks 2026 shows N/A for non-PGJ subjects (both empty 1st term & filled Final term) and Max = 300 (Oral OFF)
-    const marks2026 = gas.sheets.get('Marks 2026')
+    // Verify Result Register 2026 shows N/A for non-PGJ subjects (both empty 1st term & filled Final term) and Max = 300 (Oral OFF)
+    const marks2026 = gas.sheets.get('Result Register 2026')
     expect(marks2026).toBeDefined()
-    const hdr = marks2026._rows[0]
-    const aliRow = marks2026._rows.slice(4).find((r) => r[1] === '26045')
+    const hdr = marks2026._rows[2]
+    const aliRow = marks2026._rows.slice(3).find((r) => r[1] === '26045')
     expect(aliRow).toBeDefined()
     // 1st term (no marks yet): PGJ subjects blank, non-PGJ subjects = 'N/A'
     expect(aliRow[hdr.indexOf('English')]).toBe('')
@@ -943,6 +1000,87 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(aliRow[hdr.lastIndexOf('Obt.')]).toBe(253)
     expect(aliRow[hdr.lastIndexOf('Max')]).toBe(300)
   })
+
+  it('eliminates Settings structural redundancy, migrates legacy tabs cleanly, puts current-year tabs first, and runs automatic January rollover', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    // 1. Seed Settings with legacy redundant structural JSON blobs alongside canonical Fee Structure & Subjects Config
+    const settingsSheet = gas.sheets.get('Settings')
+    settingsSheet.appendRow(['feeRates', JSON.stringify({ One: 9999 })])
+    settingsSheet.appendRow(['paperFundRates', JSON.stringify({ One: 999 })])
+    settingsSheet.appendRow(['examFeeRates', JSON.stringify({ One: 888 })])
+    settingsSheet.appendRow(['subjectsByClass', JSON.stringify({ One: [{ subject: 'OldBlobSubject', maxWritten: 50, maxOral: 0 }] })])
+
+    const saveRes = gas.callPost('saveSettings', {
+      settings: {
+        schoolName: 'AMS Clean Campus',
+        feeRates: { One: 1700 },
+        paperFundRates: { One: 400 },
+        examFeeRates: { One: 300 },
+        subjectsByClass: { One: [{ subject: 'English', maxWritten: 100, maxOral: 0 }] },
+      },
+    }, token)
+    expect(saveRes.ok).toBe(true)
+
+    const settingsKeys = gas.sheets.get('Settings')._rows.map((r) => r[0])
+    expect(settingsKeys).not.toContain('feeRates')
+    expect(settingsKeys).not.toContain('paperFundRates')
+    expect(settingsKeys).not.toContain('examFeeRates')
+    expect(settingsKeys).not.toContain('subjectsByClass')
+
+    // Verify canonical tables hold authoritative rates & subjects
+    const feeRows = gas.sheets.get('Fee Structure')._rows
+    expect(feeRows.some((r) => r[0] === 'One' && Number(r[1]) === 1700)).toBe(true)
+    const subRows = gas.sheets.get('Subjects Config')._rows
+    expect(subRows.some((r) => r[0] === 'One' && r[1] === 'English')).toBe(true)
+
+    // 2. Simulate legacy tab names + empty Sheet1 + Result_Register and verify migration & tab order (current year first)
+    const ss = gas.api.SpreadsheetApp.getActiveSpreadsheet()
+    ss.deleteSheet(gas.sheets.get('Fee Register 2026'))
+    ss.deleteSheet(gas.sheets.get('Result Register 2026'))
+    const legacyFee = ss.insertSheet('2026')
+    legacyFee.appendRow(['Status', 'Reg. No.'])
+    const legacyMarks = ss.insertSheet('Marks 2026')
+    legacyMarks.appendRow(['Status', 'Reg. No.'])
+    ss.insertSheet('Sheet1')
+    ss.insertSheet('Result_Register')
+
+    const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
+    expect(refreshRes.refreshed).toBe(true)
+    expect(gas.sheets.get('2026')).toBeUndefined()
+    expect(gas.sheets.get('Marks 2026')).toBeUndefined()
+    expect(gas.sheets.get('Sheet1')).toBeUndefined()
+    expect(gas.sheets.get('Result_Register')).toBeUndefined()
+    expect(gas.sheets.get('Fee Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
+    expect(gas.sheetOrder[0]).toBe('Fee Register 2026')
+    expect(gas.sheetOrder[1]).toBe('Result Register 2026')
+    expect(gas.sheetOrder[2]).toBe('Fee Register 2027')
+    expect(gas.sheetOrder[3]).toBe('Result Register 2027')
+
+    // 3. Simulate New Year (January 2, 2027): getAllData triggers automatic rollover -> creates 2028 advance sheets & moves 2027 tabs first
+    const RealDate = Date
+    const jan2027Ms = new RealDate('2027-01-02T09:00:00+05:00').getTime()
+    gas.api.Date = class extends RealDate {
+      constructor(...args) {
+        super(...(args.length ? args : [jan2027Ms]))
+      }
+      static now() {
+        return jan2027Ms
+      }
+    }
+
+    const janLoad = gas.callGet({ action: 'getAllData', token, callback: 'cbJan2027' })
+    expect(janLoad.ok).toBe(true)
+    expect(gas.sheets.get('Fee Register 2027')).toBeDefined()
+    expect(gas.sheets.get('Fee Register 2028')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2028')).toBeDefined()
+    expect(gas.sheetOrder[0]).toBe('Fee Register 2027')
+    expect(gas.sheetOrder[1]).toBe('Result Register 2027')
+    expect(gas.sheetOrder[2]).toBe('Fee Register 2028')
+    expect(gas.sheetOrder[3]).toBe('Result Register 2028')
+  })
 })
-
-

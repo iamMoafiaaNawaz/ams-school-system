@@ -6599,16 +6599,24 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     maxOral: activeStudentOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
   }))
   const termLower = String(term || '').trim().toLowerCase()
+  const sessionNorm = String(selectedSession || '').trim()
+  const classNorm = String(className || '').trim()
+  const activeSidStr = String(activeStudent?.id || '').trim()
+  const activeRegStr = String(activeStudent?.regNo || '').trim()
+  const matchesStudentId = (mark, sid, regNo) => {
+    const mSid = String(mark?.studentId || '').trim()
+    return Boolean(mSid && (mSid === sid || (regNo && mSid === regNo)))
+  }
   const classMarks = state.marks.filter((mark) =>
-    (className === 'All Classes' || mark.className === className)
+    (classNorm === 'All Classes' || String(mark.className || '').trim() === classNorm)
     && String(mark.term || '').trim().toLowerCase() === termLower
-    && String(mark.session || selectedSession) === String(selectedSession),
+    && String(mark.session || sessionNorm).trim() === sessionNorm,
   )
   const baseSelectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
   const readRows = () => subjects.map((subject) => {
     const subLower = String(subject.subject || '').trim().toLowerCase()
     const existing = classMarks.find((mark) =>
-      String(mark.studentId) === String(activeStudent?.id)
+      matchesStudentId(mark, activeSidStr, activeRegStr)
       && String(mark.subject || '').trim().toLowerCase() === subLower,
     )
     const effectiveMaxOral = activeStudentOralEnabled ? (Number(subject.maxOral) > 0 ? Number(subject.maxOral) : 50) : 0
@@ -6774,10 +6782,10 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         const mark = isSelected
           ? draftMarks.find((entry) => String(entry.subject || '').trim().toLowerCase() === subLower)
           : state.marks.find((entry) =>
-              String(entry.studentId) === String(student.id)
+              matchesStudentId(entry, String(student.id || '').trim(), String(student.regNo || '').trim())
               && String(entry.subject || '').trim().toLowerCase() === subLower
               && String(entry.term || '').trim().toLowerCase() === termLower
-              && String(entry.session || selectedSession) === String(selectedSession),
+              && String(entry.session || sessionNorm).trim() === sessionNorm,
             )
         const hasEntered = isSelected
           ? Boolean(mark && (mark.absent || mark.written !== '' || Number(mark.oral || 0) > 0))
@@ -6888,9 +6896,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       const records = draftMarks.map((mark) => {
         const subLower = String(mark.subject || '').trim().toLowerCase()
         const existing = state.marks.find((item) =>
-          String(item.studentId) === String(activeStudent.id)
+          matchesStudentId(item, activeSidStr, activeRegStr)
           && String(item.term || '').trim().toLowerCase() === termLower
-          && String(item.session || selectedSession) === String(selectedSession)
+          && String(item.session || sessionNorm).trim() === sessionNorm
           && String(item.subject || '').trim().toLowerCase() === subLower,
         )
         return {
@@ -6909,6 +6917,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
           wholeTermAbsent: wholeTermAbsent,
         }
       })
+      // Arm justSavedRef BEFORE awaiting onSaveMarks because onSaveMarks triggers refresh() synchronously updating state.marks
+      justSavedRef.current = true
       const success = await onSaveMarks(records)
       if (success) {
         const normalizedSavedRows = draftMarks.map((mark) => ({
@@ -6925,8 +6935,13 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         onDirtyChange(false)
         setSavedBanner(true)
         flash(wasPreviouslySaved ? `Marks updated for ${activeStudent.name}.` : `Marks saved for ${activeStudent.name}.`)
+      } else {
+        justSavedRef.current = false
       }
       return success
+    } catch (err) {
+      justSavedRef.current = false
+      throw err
     } finally {
       setSaving(false)
     }

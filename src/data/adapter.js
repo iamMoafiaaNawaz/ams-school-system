@@ -2216,7 +2216,7 @@ export class SheetsAdapter extends LocalAdapter {
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.4.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.5.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
@@ -2307,7 +2307,7 @@ export class SheetsAdapter extends LocalAdapter {
     ))
     if (idx >= 0) {
       list[idx] = { ...list[idx], ...markObj }
-      this.memory.marks = list.filter((m, i) => i === idx || makeKey(m) !== targetComposite)
+      this.memory.marks = list.filter((m, i) => i === idx || (makeKey(m) !== targetComposite && (!markObj.id || String(m.id) !== String(markObj.id))))
     } else {
       list.push(markObj)
     }
