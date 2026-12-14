@@ -343,6 +343,131 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(dataAdapter.clearQueue).toHaveBeenCalledTimes(1)
     })
   })
+
+  describe('14.6 ResultsPage Editing, Update Marks vs Save & Next & Class Oral Summary', () => {
+    it('shows Update Marks (and hides Save & Next) when editing saved marks, preserves edits across background state refreshes, and saves edited values', async () => {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        oralMarksEnabledByClass: { PGJ: false },
+        subjectsByClass: {
+          ...DEFAULT_SETTINGS.subjectsByClass,
+          PGJ: [
+            { subject: 'English', maxWritten: 100, maxOral: 50, order: 1 },
+            { subject: 'Mathematics', maxWritten: 100, maxOral: 50, order: 2 },
+            { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 3 },
+          ],
+        },
+      }
+      const stu1 = { id: 'p1', regNo: '26045', name: 'Ali Abbas', fatherName: 'Iqbal', className: 'PGJ', status: 'Active' }
+      const stu2 = { id: 'p2', regNo: '26046', name: 'Sara Abbas', fatherName: 'Iqbal', className: 'PGJ', status: 'Active' }
+      const savedMarks = [
+        { id: 'm1', studentId: 'p1', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'English', written: 57, oral: 0, maxWritten: 100, maxOral: 0 },
+        { id: 'm2', studentId: 'p1', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'Mathematics', written: 85, oral: 0, maxWritten: 100, maxOral: 0 },
+        { id: 'm3', studentId: 'p1', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'Urdu', written: 91, oral: 0, maxWritten: 100, maxOral: 0 },
+      ]
+      const onSaveMarks = vi.fn().mockResolvedValue(true)
+
+      const { rerender } = render(
+        <ResultsPage
+          students={[stu1, stu2]}
+          state={{ students: [stu1, stu2], marks: savedMarks, settings }}
+          onSaveMarks={onSaveMarks}
+          onPreview={vi.fn()}
+          classFilter="PGJ"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          flash={vi.fn()}
+          onDirtyChange={vi.fn()}
+          onProfile={vi.fn()}
+          refresh={vi.fn()}
+        />
+      )
+
+      // Existing marks: button must read "Update Marks", Save & Next must NOT appear
+      expect(screen.getByRole('button', { name: /Update Marks/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Save & Next/i })).toBeNull()
+
+      // Edit English from 57 -> 88
+      const engInput = document.getElementById('score-0-written')
+      expect(engInput.value).toBe('57')
+      fireEvent.change(engInput, { target: { value: '88' } })
+      expect(engInput.value).toBe('88')
+
+      // Simulate a background state.marks array refresh while dirty: edit must NOT be wiped back to 57!
+      rerender(
+        <ResultsPage
+          students={[stu1, stu2]}
+          state={{ students: [stu1, stu2], marks: savedMarks.map((m) => ({ ...m })), settings }}
+          onSaveMarks={onSaveMarks}
+          onPreview={vi.fn()}
+          classFilter="PGJ"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          flash={vi.fn()}
+          onDirtyChange={vi.fn()}
+          onProfile={vi.fn()}
+          refresh={vi.fn()}
+        />
+      )
+      expect(document.getElementById('score-0-written').value).toBe('88')
+
+      // Click Update Marks -> sends 88 (not 57), keeps Ali Abbas active, shows Marks updated badge
+      fireEvent.click(screen.getByRole('button', { name: /Update Marks/i }))
+      await waitFor(() => {
+        expect(onSaveMarks).toHaveBeenCalledTimes(1)
+      })
+      const savedPayload = onSaveMarks.mock.calls[0][0]
+      expect(savedPayload.find((r) => r.subject === 'English').written).toBe(88)
+      expect(screen.getByRole('button', { name: 'Ali Abbas' })).toBeTruthy()
+      expect(screen.getByText(/Marks updated/i)).toBeTruthy()
+    })
+
+    it('shows Save Marks & Save & Next only for unentered students and respects per-class oral setting in Class Performance summary', async () => {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        oralMarksEnabledByClass: { PGJ: false },
+        subjectsByClass: {
+          ...DEFAULT_SETTINGS.subjectsByClass,
+          PGJ: [
+            { subject: 'English', maxWritten: 100, maxOral: 50, order: 1 },
+            { subject: 'Mathematics', maxWritten: 100, maxOral: 50, order: 2 },
+            { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 3 },
+          ],
+        },
+      }
+      const stu1 = { id: 'p1', regNo: '26045', name: 'Ali Abbas', fatherName: 'Iqbal', className: 'PGJ', status: 'Active' }
+      const stu2 = { id: 'p2', regNo: '26046', name: 'Sara Abbas', fatherName: 'Iqbal', className: 'PGJ', status: 'Active' }
+
+      render(
+        <ResultsPage
+          students={[stu1, stu2]}
+          state={{ students: [stu1, stu2], marks: [], settings }}
+          onSaveMarks={vi.fn()}
+          onPreview={vi.fn()}
+          classFilter="PGJ"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          flash={vi.fn()}
+          onDirtyChange={vi.fn()}
+          onProfile={vi.fn()}
+          refresh={vi.fn()}
+        />
+      )
+
+      // Unentered student shows Save Marks & Save & Next
+      expect(screen.getByRole('button', { name: /^Save Marks$/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Save & Next/i })).toBeTruthy()
+
+      // Print Result Cards with no marks entered shows "No Marks Entered" modal instead of counting 0s as entered
+      fireEvent.click(screen.getByRole('button', { name: /Print Result Cards/i }))
+      expect(screen.getByRole('dialog')).toBeTruthy()
+      expect(screen.getByRole('heading', { name: /No Marks Entered/i })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: /^OK$/i }))
+
+      // Grand total maximum for PGJ (3 subjects, Oral OFF) is 300, not 450
+      expect(screen.getByText('/ 300')).toBeTruthy()
+    })
+  })
 })
 
 

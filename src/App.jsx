@@ -1389,14 +1389,41 @@ function App() {
   )
 }
 
-function downloadClassResultCsv({ state, className = 'All Classes', term = 'First Term', session = '' } = {}) {
-  const students = (state?.students || []).filter((s) =>
+function downloadClassResultCsv({ state, className = 'All Classes', term = 'First Term', session = '', results: precomputedResults = null, students: precomputedStudents = null } = {}) {
+  const students = (precomputedStudents || (state?.students || []).filter((s) =>
     (s.status || 'Active') !== 'Left School' && (className === 'All Classes' || s.className === className),
-  )
+  ))
   const settings = { ...DEFAULT_SETTINGS, ...(state?.settings || {}) }
-  const results = className === 'All Classes'
-    ? students.flatMap((s) => calculateClassResults([s], state?.marks || [], settings, s.className, term, session))
-    : calculateClassResults(students, state?.marks || [], settings, className, term, session)
+  const oralMap = settings.oralMarksEnabledByClass || {}
+  const results = precomputedResults || calculateClassResults(students.map((st) => {
+    const stuOralEnabled = Boolean(oralMap[st.className])
+    const stuSubs = settings.subjectsByClass?.[st.className] || DEFAULT_SETTINGS.subjectsByClass?.[st.className] || []
+    return {
+      id: st.id,
+      student: st,
+      marks: stuSubs.map((sub) => {
+        const m = (state?.marks || []).find((entry) =>
+          String(entry.studentId) === String(st.id)
+          && String(entry.subject || '').trim().toLowerCase() === String(sub.subject || '').trim().toLowerCase()
+          && String(entry.term || '').trim().toLowerCase() === String(term || '').trim().toLowerCase()
+          && (!session || String(entry.session || session) === String(session)),
+        )
+        return {
+          subject: sub.subject,
+          written: Number(m?.written || 0),
+          oral: stuOralEnabled ? Number(m?.oral || 0) : 0,
+          maxWritten: Number(sub.maxWritten),
+          maxOral: stuOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+          passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
+          absent: Boolean(m?.absent || m?.wholeTermAbsent),
+        }
+      }),
+    }
+  }), settings.grades || DEFAULT_SETTINGS.grades, settings.absentRule, {
+    overallPassPercentage: settings.passPercentage,
+    failedStudentsGetPosition: settings.failedStudentsGetPosition,
+    defaultSubjectPassPercent: settings.subjectPassPercentage ?? 33,
+  })
   const resultMap = new Map(results.map((r) => [String(r.id), r]))
   const escapeCsv = (val) => {
     const str = String(val ?? '')
@@ -1412,8 +1439,8 @@ function downloadClassResultCsv({ state, className = 'All Classes', term = 'Firs
         s.fatherName || '',
         s.className || '',
         term,
-        r?.obtained ?? 0,
-        r?.max ?? 0,
+        r?.total ?? r?.obtained ?? 0,
+        r?.maximum ?? r?.max ?? 0,
         r?.percentage !== undefined ? `${Number(r.percentage).toFixed(1)}%` : '0%',
         r?.grade || '',
         r?.position || '-',
@@ -6563,25 +6590,32 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     ? Boolean(effectiveOralMap[className])
     : classListForAll.some((c) => Boolean(effectiveOralMap[c]))
 
-  const rawSubjects = settings.subjectsByClass?.[className] || DEFAULT_SETTINGS.subjectsByClass?.[className] || []
+  const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
+  const activeSubjectClass = className !== 'All Classes' ? className : (activeStudent?.className || '')
+  const activeStudentOralEnabled = activeSubjectClass ? Boolean(effectiveOralMap[activeSubjectClass]) : false
+  const rawSubjects = settings.subjectsByClass?.[activeSubjectClass] || DEFAULT_SETTINGS.subjectsByClass?.[activeSubjectClass] || []
   const subjects = rawSubjects.map((sub) => ({
     ...sub,
-    maxOral: oralMarksEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+    maxOral: activeStudentOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
   }))
+  const termLower = String(term || '').trim().toLowerCase()
   const classMarks = state.marks.filter((mark) =>
-    (className === 'All Classes' || mark.className === className) && mark.term === term && String(mark.session || selectedSession) === selectedSession,
+    (className === 'All Classes' || mark.className === className)
+    && String(mark.term || '').trim().toLowerCase() === termLower
+    && String(mark.session || selectedSession) === String(selectedSession),
   )
-  const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
   const baseSelectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
   const readRows = () => subjects.map((subject) => {
+    const subLower = String(subject.subject || '').trim().toLowerCase()
     const existing = classMarks.find((mark) =>
-      String(mark.studentId) === String(activeStudent?.id) && mark.subject === subject.subject,
+      String(mark.studentId) === String(activeStudent?.id)
+      && String(mark.subject || '').trim().toLowerCase() === subLower,
     )
-    const effectiveMaxOral = oralMarksEnabled ? (Number(subject.maxOral) > 0 ? Number(subject.maxOral) : 50) : 0
+    const effectiveMaxOral = activeStudentOralEnabled ? (Number(subject.maxOral) > 0 ? Number(subject.maxOral) : 50) : 0
     return {
       subject: subject.subject,
       written: existing?.written === undefined ? '' : String(existing.written),
-      oral: oralMarksEnabled ? (existing?.oral === undefined ? '' : String(existing.oral)) : '0',
+      oral: activeStudentOralEnabled ? (existing?.oral === undefined ? '' : String(existing.oral)) : '0',
       absent: Boolean(existing?.absent || existing?.wholeTermAbsent),
       wholeTermAbsent: Boolean(existing?.wholeTermAbsent),
       maxWritten: Number(subject.maxWritten),
@@ -6593,35 +6627,55 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [originalMarks, setOriginalMarks] = useState([])
   const [wholeTermAbsent, setWholeTermAbsent] = useState(false)
   const [errors, setErrors] = useState({})
+  const [savedBanner, setSavedBanner] = useState(false)
   const prevBaseSelectionRef = useRef('')
   const prevStateMarksRef = useRef(state.marks)
+  const dirtyRef = useRef(false)
+  const justSavedRef = useRef(false)
   const dirty = JSON.stringify(draftMarks) !== JSON.stringify(originalMarks)
+  dirtyRef.current = dirty
+  const hasSavedMarksForActive = Boolean(activeStudent && originalMarks.some((m) => m.written !== '' || m.absent))
+
   useEffect(() => {
     const rows = readRows()
-    const baseChanged = prevBaseSelectionRef.current !== baseSelectionKey || prevStateMarksRef.current !== state.marks
+    const selectionChanged = prevBaseSelectionRef.current !== baseSelectionKey
+    const marksRefChanged = prevStateMarksRef.current !== state.marks
     prevBaseSelectionRef.current = baseSelectionKey
     prevStateMarksRef.current = state.marks
 
-    if (baseChanged) {
+    if (selectionChanged) {
+      justSavedRef.current = false
+      setSavedBanner(false)
       setDraftMarks(rows)
       setOriginalMarks(rows)
       setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
       setErrors({})
       onDirtyChange(false)
+    } else if (marksRefChanged) {
+      if (justSavedRef.current || !dirtyRef.current) {
+        justSavedRef.current = false
+        setDraftMarks(rows)
+        setOriginalMarks(rows)
+        setWholeTermAbsent(Boolean(rows.length && rows.every((mark) => mark.wholeTermAbsent)))
+        setErrors({})
+        onDirtyChange(false)
+      } else {
+        setOriginalMarks(rows)
+      }
     } else {
-      // Only oralMarksEnabled toggled: update maxOral & oral columns while keeping any unsaved written edits
+      // Only activeStudentOralEnabled toggled: update maxOral & oral columns while keeping any unsaved written edits
       setDraftMarks((current) => rows.map((row, idx) => {
         const prev = current[idx]
         if (!prev || prev.subject !== row.subject) return row
         return {
           ...prev,
           maxOral: row.maxOral,
-          oral: oralMarksEnabled ? (prev.oral === '0' && row.oral !== '' ? row.oral : prev.oral) : '0',
+          oral: activeStudentOralEnabled ? (prev.oral === '0' && row.oral !== '' ? row.oral : prev.oral) : '0',
         }
       }))
       setOriginalMarks(rows)
     }
-  }, [baseSelectionKey, oralMarksEnabled, state.marks])
+  }, [baseSelectionKey, activeStudentOralEnabled, state.marks])
 
   const handleToggleOralMarks = async () => {
     const nextEnabled = !oralMarksEnabled
@@ -6665,10 +6719,12 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     const errorKey = `${draftMarks[index].subject}:${field}`
     const score = value === '' ? 0 : Number(value)
     const error = !Number.isFinite(score) ? 'Enter a valid mark.' : score > maximum ? `Must be ${maximum} or less.` : ''
+    setSavedBanner(false)
     setErrors((current) => ({ ...current, [errorKey]: error }))
     setDraftMarks((current) => current.map((mark, row) => row === index ? { ...mark, [field]: value } : mark))
   }
   const toggleAbsent = (index, absent) => {
+    setSavedBanner(false)
     setDraftMarks((current) => current.map((mark, row) => row === index
       ? { ...mark, absent, wholeTermAbsent: false }
       : mark))
@@ -6676,6 +6732,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     setErrors({})
   }
   const toggleWholeTermAbsent = (absent) => {
+    setSavedBanner(false)
     setWholeTermAbsent(absent)
     setDraftMarks((current) => current.map((mark) => ({ ...mark, absent, wholeTermAbsent: absent })))
     setErrors({})
@@ -6713,11 +6770,18 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       student,
       marks: studentSubjects.map((subject) => {
         const isSelected = String(student.id) === String(activeStudent?.id)
+        const subLower = String(subject.subject || '').trim().toLowerCase()
         const mark = isSelected
-          ? draftMarks.find((entry) => entry.subject === subject.subject)
-          : (className === 'All Classes'
-              ? state.marks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject && entry.term === term && String(entry.session || selectedSession) === selectedSession)
-              : classMarks.find((entry) => String(entry.studentId) === String(student.id) && entry.subject === subject.subject))
+          ? draftMarks.find((entry) => String(entry.subject || '').trim().toLowerCase() === subLower)
+          : state.marks.find((entry) =>
+              String(entry.studentId) === String(student.id)
+              && String(entry.subject || '').trim().toLowerCase() === subLower
+              && String(entry.term || '').trim().toLowerCase() === termLower
+              && String(entry.session || selectedSession) === String(selectedSession),
+            )
+        const hasEntered = isSelected
+          ? Boolean(mark && (mark.absent || mark.written !== '' || Number(mark.oral || 0) > 0))
+          : Boolean(mark)
         return {
           subject: subject.subject,
           written: Number(mark?.written || 0),
@@ -6726,6 +6790,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
           maxOral: studentOralEnabled ? Number(subject.maxOral) : 0,
           passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
+          hasEntered,
         }
       }),
     }
@@ -6747,7 +6812,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     for (const student of targetStudents) {
       const res = targetResults.find((r) => String(r.id) === String(student.id))
       const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
-      const enteredSubjects = (res?.marks || []).filter((m) => m.isAbsent || m.written > 0 || m.oral > 0 || (m.written !== '' && m.written !== undefined && !isNaN(Number(m.written))))
+      const enteredSubjects = (res?.marks || []).filter((m) => m.hasEntered || m.isAbsent || m.written > 0 || m.oral > 0)
       if (enteredSubjects.length > 0) anyEntered = true
       if (enteredSubjects.length > 0 && enteredSubjects.length < studentSubjects.length && !partialStudent) {
         partialStudent = student
@@ -6818,18 +6883,26 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     if (!activeStudent || fieldErrors) return false
     try {
       setSaving(true)
+      const recordClassName = className === 'All Classes' ? activeStudent.className : className
+      const wasPreviouslySaved = hasSavedMarksForActive
       const records = draftMarks.map((mark) => {
-        const existing = classMarks.find((item) => String(item.studentId) === String(activeStudent.id) && item.subject === mark.subject)
+        const subLower = String(mark.subject || '').trim().toLowerCase()
+        const existing = state.marks.find((item) =>
+          String(item.studentId) === String(activeStudent.id)
+          && String(item.term || '').trim().toLowerCase() === termLower
+          && String(item.session || selectedSession) === String(selectedSession)
+          && String(item.subject || '').trim().toLowerCase() === subLower,
+        )
         return {
           ...existing,
           id: existing?.id || `${activeStudent.id}-${selectedSession}-${term}-${mark.subject}`,
           studentId: activeStudent.id,
-          className,
+          className: recordClassName,
           session: selectedSession,
           term,
           subject: mark.subject,
           written: mark.absent ? 0 : Number(mark.written || 0),
-          oral: mark.absent ? 0 : Number(mark.oral || 0),
+          oral: (mark.absent || Number(mark.maxOral || 0) <= 0) ? 0 : Number(mark.oral || 0),
           maxWritten: mark.maxWritten,
           maxOral: mark.maxOral,
           absent: mark.absent,
@@ -6838,8 +6911,20 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       })
       const success = await onSaveMarks(records)
       if (success) {
+        const normalizedSavedRows = draftMarks.map((mark) => ({
+          ...mark,
+          written: mark.absent ? '0' : String(Number(mark.written || 0)),
+          oral: (mark.absent || Number(mark.maxOral || 0) <= 0) ? '0' : String(Number(mark.oral || 0)),
+          wholeTermAbsent,
+        }))
+        justSavedRef.current = true
+        dirtyRef.current = false
+        setDraftMarks(normalizedSavedRows)
+        setOriginalMarks(normalizedSavedRows)
+        setErrors({})
         onDirtyChange(false)
-        flash(`Marks saved for ${activeStudent.name}.`)
+        setSavedBanner(true)
+        flash(wasPreviouslySaved ? `Marks updated for ${activeStudent.name}.` : `Marks saved for ${activeStudent.name}.`)
       }
       return success
     } finally {
@@ -6983,6 +7068,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 className,
                 term,
                 session: selectedSession,
+                results: classResults,
+                students: classStudents,
               })}
             >
               Export Result CSV (.csv)
@@ -7317,7 +7404,12 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                   </Button>
                 </div>
 
-                <div className="flex items-center gap-2 self-end sm:self-auto">
+                <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                  {!dirty && hasSavedMarksForActive && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <Check size={14} /> {savedBanner ? 'Marks updated' : 'Saved'}
+                    </span>
+                  )}
                   <Button
                     id="save-marks-btn"
                     variant="primary"
@@ -7326,21 +7418,23 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     disabled={!dirty || fieldErrors}
                     onClick={saveCurrent}
                   >
-                    Save Marks
+                    {hasSavedMarksForActive ? 'Update Marks' : 'Save Marks'}
                   </Button>
-                  <Button
-                    variant="primary"
-                    icon={Check}
-                    loading={saving}
-                    disabled={!dirty || fieldErrors}
-                    onClick={async () => {
-                      if (await saveCurrent() && studentIndex < classStudents.length - 1) {
-                        setSelectedStudentId(classStudents[studentIndex + 1].id)
-                      }
-                    }}
-                  >
-                    Save & Next Student
-                  </Button>
+                  {!hasSavedMarksForActive && studentIndex >= 0 && studentIndex < classStudents.length - 1 && (
+                    <Button
+                      variant="secondary"
+                      icon={ChevronRight}
+                      loading={saving}
+                      disabled={!dirty || fieldErrors}
+                      onClick={async () => {
+                        if (await saveCurrent() && studentIndex < classStudents.length - 1) {
+                          setSelectedStudentId(classStudents[studentIndex + 1].id)
+                        }
+                      }}
+                    >
+                      Save & Next
+                    </Button>
+                  )}
                 </div>
               </CardFooter>
             </Card>
@@ -7481,16 +7575,23 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 <tbody>
                   {availableClasses.filter((c) => c !== 'All Classes').map((clsName) => {
                     const clsStudents = students.filter((s) => s.className === clsName)
+                    const clsOralEnabled = Boolean(effectiveOralMap[clsName])
                     const clsSubs = settings.subjectsByClass?.[clsName] || DEFAULT_SETTINGS.subjectsByClass?.[clsName] || []
                     const clsResults = calculateClassResults(clsStudents.map((st) => {
                       const marks = clsSubs.map((sub) => {
-                        const m = state.marks.find((entry) => String(entry.studentId) === String(st.id) && entry.subject === sub.subject && entry.term === term && String(entry.session || selectedSession) === selectedSession)
+                        const subLower = String(sub.subject || '').trim().toLowerCase()
+                        const m = state.marks.find((entry) =>
+                          String(entry.studentId) === String(st.id)
+                          && String(entry.subject || '').trim().toLowerCase() === subLower
+                          && String(entry.term || '').trim().toLowerCase() === termLower
+                          && String(entry.session || selectedSession) === String(selectedSession),
+                        )
                         return {
                           subject: sub.subject,
                           written: Number(m?.written || 0),
-                          oral: Number(m?.oral || 0),
+                          oral: clsOralEnabled ? Number(m?.oral || 0) : 0,
                           maxWritten: Number(sub.maxWritten),
-                          maxOral: Number(sub.maxOral),
+                          maxOral: clsOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
                           passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
                           absent: Boolean(m?.absent || m?.wholeTermAbsent),
                         }
@@ -10903,7 +11004,7 @@ function ResultCardsPrintSection({ className, classStudents = [], classResults =
   const rows = useMemo(() => classStudents.map((student) => {
     const result = classResults.find((r) => String(r.id) === String(student.id))
     const enteredCount = (result?.marks || []).filter((m) =>
-      m.isAbsent || m.written > 0 || m.oral > 0
+      m.hasEntered || m.isAbsent || m.written > 0 || m.oral > 0
     ).length
     const eligible = enteredCount > 0
     return { student, result, enteredCount, eligible }

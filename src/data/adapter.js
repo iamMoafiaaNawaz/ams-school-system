@@ -1620,28 +1620,58 @@ export class LocalAdapter {
   async saveMarks(marks, user = 'Admin') {
     if (!this.memory) await this.initialize()
     if (!Array.isArray(marks) || marks.length === 0) throw new Error('There are no marks to save.')
+    const oralByClass = this.memory.settings?.oralMarksEnabledByClass || {}
     const prepared = marks.map((mark) => {
       const subject = this.memory.settings.subjectsByClass?.[mark.className]
-        ?.find((item) => item.subject === mark.subject)
+        ?.find((item) => String(item.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase())
       if (!subject) throw new Error(`${mark.subject} is not configured for ${mark.className}.`)
+      const hasExplicitOral = Object.prototype.hasOwnProperty.call(oralByClass, mark.className)
+      const oralEnabled = hasExplicitOral
+        ? Boolean(oralByClass[mark.className])
+        : (mark.maxOral !== undefined
+          ? (Number(mark.maxOral) > 0 || Number(mark.oral || 0) > 0)
+          : Number(subject.maxOral || 0) > 0)
+      const maxWritten = Number(subject.maxWritten || 100)
+      const maxOral = oralEnabled ? (Number(subject.maxOral || 0) > 0 ? Number(subject.maxOral) : Number(mark.maxOral || 50)) : 0
       const written = Number(mark.written || 0)
       const oral = Number(mark.oral || 0)
-      if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > Number(subject.maxWritten))) {
-        throw new Error(`${mark.subject} Written marks must be between 0 and ${subject.maxWritten}.`)
+      if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > maxWritten)) {
+        throw new Error(`${mark.subject} Written marks must be between 0 and ${maxWritten}.`)
       }
-      if (!mark.absent && (!Number.isFinite(oral) || oral < 0 || oral > Number(subject.maxOral))) {
-        throw new Error(`${mark.subject} Oral marks must be between 0 and ${subject.maxOral}.`)
+      if (!mark.absent && oralEnabled && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) {
+        throw new Error(`${mark.subject} Oral marks must be between 0 and ${maxOral}.`)
       }
       return {
         ...mark,
-        maxWritten: Number(subject.maxWritten),
-        maxOral: Number(subject.maxOral),
+        maxWritten,
+        maxOral,
         written: mark.absent ? 0 : written,
-        oral: mark.absent ? 0 : oral,
+        oral: (mark.absent || !oralEnabled) ? 0 : oral,
       }
     })
     const saved = []
-    for (const mark of prepared) saved.push(await this.save('marks', mark, user))
+    for (const mark of prepared) {
+      const ck = [
+        String(mark.studentId || '').trim().toLowerCase(),
+        String(mark.session || '').trim().toLowerCase(),
+        String(mark.term || '').trim().toLowerCase(),
+        String(mark.subject || '').trim().toLowerCase(),
+      ].join('|')
+      const dupMatch = (this.memory.marks || []).find((existing) => (
+        String(existing.id) !== String(mark.id)
+        && [
+          String(existing.studentId || '').trim().toLowerCase(),
+          String(existing.session || '').trim().toLowerCase(),
+          String(existing.term || '').trim().toLowerCase(),
+          String(existing.subject || '').trim().toLowerCase(),
+        ].join('|') === ck
+      ))
+      const canonicalMark = dupMatch?.id && !mark.id ? { ...mark, id: dupMatch.id } : mark
+      if (dupMatch && canonicalMark.id !== dupMatch.id) {
+        this.memory.marks = (this.memory.marks || []).filter((existing) => String(existing.id) !== String(dupMatch.id))
+      }
+      saved.push(await this.save('marks', canonicalMark, user))
+    }
     return saved
   }
 
@@ -2264,9 +2294,23 @@ export class SheetsAdapter extends LocalAdapter {
   _upsertMarkInMemory(markObj) {
     if (!this.memory || !markObj || typeof markObj !== 'object') return false
     const list = this.memory.marks || (this.memory.marks = [])
-    const idx = list.findIndex((m) => String(m.id) === String(markObj.id))
-    if (idx >= 0) list[idx] = { ...list[idx], ...markObj }
-    else list.push(markObj)
+    const makeKey = (m) => [
+      String(m?.studentId || '').trim().toLowerCase(),
+      String(m?.session || '').trim().toLowerCase(),
+      String(m?.term || '').trim().toLowerCase(),
+      String(m?.subject || '').trim().toLowerCase(),
+    ].join('|')
+    const targetComposite = makeKey(markObj)
+    const idx = list.findIndex((m) => (
+      (markObj.id !== undefined && String(m.id) === String(markObj.id))
+      || (markObj.studentId && markObj.subject && makeKey(m) === targetComposite)
+    ))
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...markObj }
+      this.memory.marks = list.filter((m, i) => i === idx || makeKey(m) !== targetComposite)
+    } else {
+      list.push(markObj)
+    }
     return true
   }
 

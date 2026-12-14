@@ -96,11 +96,19 @@ function createAppsScriptHarness() {
     copy: () => ({ getId: () => 'mock-copy-id', getUrl: () => 'https://drive.google.com/copy' }),
     getSpreadsheetTimeZone: () => 'Asia/Karachi',
     getSheetByName: (name) => sheets.get(name) || null,
+    getSheets: () => sheetOrder.map((n) => sheets.get(n)).filter(Boolean),
     insertSheet(name) {
       const s = makeSheet(name)
       sheets.set(name, s)
       sheetOrder.push(name)
       return s
+    },
+    deleteSheet(targetSheet) {
+      const name = typeof targetSheet?.getName === 'function' ? targetSheet.getName() : ''
+      if (!name || !sheets.has(name)) return
+      sheets.delete(name)
+      const idx = sheetOrder.indexOf(name)
+      if (idx >= 0) sheetOrder.splice(idx, 1)
     },
   }
 
@@ -576,7 +584,7 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(bilalRow2026[novRcvCol]).toBe(1600)
     expect(bilalRow2026[novBalCol]).toBe(0)
 
-    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Result_Register
+    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Marks 2026 (no duplicate Result_Register)
     const marksRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26501-2026-27-1st-English', studentId: '26501', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 70, oral: 35 },
@@ -593,23 +601,24 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
     expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
 
-    // Verify horizontal Result_Register sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result
-    const resRegSheet = gas.sheets.get('Result_Register')
-    expect(resRegSheet).toBeDefined()
-    expect(resRegSheet._rows[1]).toContain('1ST TERM')
-    expect(resRegSheet._rows[1]).toContain('2ND TERM')
-    expect(resRegSheet._rows[1]).toContain('FINAL TERM')
-    expect(String(resRegSheet._rows[2][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
-    const ayeshaResRow = resRegSheet._rows.slice(4).find((r) => r[1] === '26501')
+    // Verify horizontal Marks 2026 sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result — and no duplicate Result_Register
+    expect(gas.sheets.get('Result_Register')).toBeUndefined()
+    const marks2026Sheet = gas.sheets.get('Marks 2026')
+    expect(marks2026Sheet).toBeDefined()
+    expect(marks2026Sheet._rows[1]).toContain('1ST TERM')
+    expect(marks2026Sheet._rows[1]).toContain('2ND TERM')
+    expect(marks2026Sheet._rows[1]).toContain('FINAL TERM')
+    expect(String(marks2026Sheet._rows[2][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
+    const ayeshaResRow = marks2026Sheet._rows.slice(4).find((r) => r[1] === '26501')
     expect(ayeshaResRow).toBeDefined()
-    const firstEngCol = resRegSheet._rows[0].indexOf('English')
-    const firstObtCol = resRegSheet._rows[0].indexOf('Obt.')
-    const firstResCol = resRegSheet._rows[0].indexOf('Result')
+    const firstEngCol = marks2026Sheet._rows[0].indexOf('English')
+    const firstObtCol = marks2026Sheet._rows[0].indexOf('Obt.')
+    const firstResCol = marks2026Sheet._rows[0].indexOf('Result')
     expect(ayeshaResRow[firstEngCol]).toBe(105)
     expect(ayeshaResRow[firstObtCol]).toBe(105)
     expect(ayeshaResRow[firstResCol]).toBe('PASS')
-    const finalEngCol = resRegSheet._rows[0].lastIndexOf('English')
-    const finalResCol = resRegSheet._rows[0].lastIndexOf('Result')
+    const finalEngCol = marks2026Sheet._rows[0].lastIndexOf('English')
+    const finalResCol = marks2026Sheet._rows[0].lastIndexOf('Result')
     expect(ayeshaResRow[finalEngCol]).toBe(123)
     expect(ayeshaResRow[finalResCol]).toBe('PASS')
 
@@ -704,11 +713,14 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
       expect.objectContaining({ month: 'February 2027', arrears: 2000, totalPayable: 3500, remaining: 3500 }),
     ]))
 
-    // 5. Refresh visual sheets returns Result_Register alongside 2026 & 2027
+    // 5. Refresh visual sheets removes any legacy Result_Register and returns Marks 2026 & Marks 2027
+    gas.api.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Result_Register')
     const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
     expect(refreshRes.refreshed).toBe(true)
-    expect(refreshRes.resultRegister).toBe('Result_Register')
-    expect(gas.sheets.get('Result_Register')).toBeDefined()
+    expect(refreshRes.marksTabs).toEqual(expect.arrayContaining(['Marks 2026', 'Marks 2027']))
+    expect(gas.sheets.get('Result_Register')).toBeUndefined()
+    expect(gas.sheets.get('Marks 2026')).toBeDefined()
+    expect(gas.sheets.get('Marks 2027')).toBeDefined()
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
@@ -850,6 +862,86 @@ describe('backend/Code.gs v2.4.0 simulation', () => {
 
     const refreshAll = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
     expect(refreshAll.marksYears).toEqual(expect.arrayContaining([2026, 2027]))
+  })
+
+  it('shows N/A for unconfigured class subjects, computes 300 Max when Oral is OFF, and deduplicates edited marks regardless of Marks_ID', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    const restoreRes = gas.callPost('restoreBackup', {
+      backup: {
+        settings: {
+          sessionLabel: '2026-27',
+          feeRates: { PGJ: 1200, One: 1500 },
+          paperFundMonths: [],
+          examFeeMonths: [],
+          oralMarksEnabledByClass: {},
+          subjectsByClass: {
+            PGJ: [
+              { subject: 'English', maxWritten: 100, maxOral: 50, order: 1 },
+              { subject: 'Mathematics', maxWritten: 100, maxOral: 50, order: 2 },
+              { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 3 },
+            ],
+            One: [
+              { subject: 'English', maxWritten: 100, maxOral: 50, order: 1 },
+              { subject: 'Mathematics', maxWritten: 100, maxOral: 50, order: 2 },
+              { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 3 },
+              { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50, order: 4 },
+              { subject: 'Science', maxWritten: 100, maxOral: 50, order: 5 },
+              { subject: 'Social Studies', maxWritten: 100, maxOral: 50, order: 6 },
+            ],
+          },
+        },
+        families: [{ Family_ID: 'F298', Father_Name: 'Muhammad Iqbal' }],
+        students: [
+          { id: '26045', regNo: '26045', name: 'Ali Abbas', fatherName: 'Muhammad Iqbal', familyId: 'F298', className: 'PGJ', rollNo: '1', sex: 'Male', status: 'Active' },
+        ],
+        bills: [],
+        payments: [],
+        marks: [],
+      },
+    }, token)
+    expect(restoreRes.ok).toBe(true)
+
+    // Pre-seed two legacy/duplicate Marks rows with different Marks_IDs for Final English (57 old, 57 dup)
+    const marksSheet = gas.sheets.get('Marks')
+    marksSheet.appendRow(['legacy-id-1', '26045', 'Ali Abbas', 'PGJ', '2026-27', 'Final', 'English', 57, 0, 57, 0, false, false])
+    marksSheet.appendRow(['legacy-id-2', '26045', 'Ali Abbas', 'PGJ', '2026-27', 'Final', 'English', 57, 0, 57, 0, false, false])
+
+    // Edit Final marks with a new frontend Marks_ID: should update in-place, delete duplicate, and save 77 (not revert to 57)
+    const saveEditRes = gas.callPost('saveMarks', {
+      marks: [
+        { id: '26045-2026-27-Final-English', studentId: '26045', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'English', written: 77, oral: 0, maxWritten: 100, maxOral: 0 },
+        { id: '26045-2026-27-Final-Mathematics', studentId: '26045', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'Mathematics', written: 85, oral: 0, maxWritten: 100, maxOral: 0 },
+        { id: '26045-2026-27-Final-Urdu', studentId: '26045', className: 'PGJ', session: '2026-27', term: 'Final', subject: 'Urdu', written: 91, oral: 0, maxWritten: 100, maxOral: 0 },
+      ],
+    }, token)
+    expect(saveEditRes.ok).toBe(true)
+
+    const reloaded = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbPgj' }).data
+    const engMarks = reloaded.marks.filter((m) => m.studentId === '26045' && m.term === 'Final' && m.subject === 'English')
+    expect(engMarks).toHaveLength(1)
+    expect(engMarks[0].written).toBe(77)
+
+    // Verify Marks 2026 shows N/A for non-PGJ subjects (both empty 1st term & filled Final term) and Max = 300 (Oral OFF)
+    const marks2026 = gas.sheets.get('Marks 2026')
+    expect(marks2026).toBeDefined()
+    const hdr = marks2026._rows[0]
+    const aliRow = marks2026._rows.slice(4).find((r) => r[1] === '26045')
+    expect(aliRow).toBeDefined()
+    // 1st term (no marks yet): PGJ subjects blank, non-PGJ subjects = 'N/A'
+    expect(aliRow[hdr.indexOf('English')]).toBe('')
+    expect(aliRow[hdr.indexOf('Islamic Studies')]).toBe('N/A')
+    expect(aliRow[hdr.indexOf('Science')]).toBe('N/A')
+    expect(aliRow[hdr.indexOf('Social Studies')]).toBe('N/A')
+    // Final term: English = 77, Islamic Studies = 'N/A', Obt. = 253, Max = 300
+    expect(aliRow[hdr.lastIndexOf('English')]).toBe(77)
+    expect(aliRow[hdr.lastIndexOf('Islamic Studies')]).toBe('N/A')
+    expect(aliRow[hdr.lastIndexOf('Science')]).toBe('N/A')
+    expect(aliRow[hdr.lastIndexOf('Social Studies')]).toBe('N/A')
+    expect(aliRow[hdr.lastIndexOf('Obt.')]).toBe(253)
+    expect(aliRow[hdr.lastIndexOf('Max')]).toBe(300)
   })
 })
 
