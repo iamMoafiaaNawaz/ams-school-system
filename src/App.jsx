@@ -826,7 +826,11 @@ function AppContent() {
     try {
       const result = await dataAdapter.generateBills({ month: targetMonth, className: classFilter === 'All Classes' ? '' : classFilter }, username)
       await refresh()
-      flash(`${result.generated} new student bills are ready for ${targetMonth}.`)
+      if (result.generated === 0) {
+        flash(`Vouchers for ${targetMonth} are already calculated and ready. You can print them anytime!`)
+      } else {
+        flash(`${result.generated} new student bills are ready for ${targetMonth}.`)
+      }
     } catch (error) {
       flash(`Could not make bills: ${error.message}`, 'error')
     }
@@ -3258,7 +3262,7 @@ export function ProfilePage({
       {/* 4 Big Summary Cards (Point J) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          title="This Month Payable"
+          title={`${month} Payable`}
           value={formatMoney(currentMonthBill?.totalPayable || 0)}
           foot={`${month} · Received: ${formatMoney(currentAccount.alreadyReceived)} · Remaining: ${formatMoney(currentAccount.remaining)}`}
           icon={CircleDollarSign}
