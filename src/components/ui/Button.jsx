@@ -17,15 +17,15 @@ export default function Button({
 
   const variantClasses = {
     primary:
-      'bg-[#1e3a8a] text-white hover:bg-[#1d4ed8] active:bg-[#1e40af] border border-[#1e3a8a] shadow-sm focus:ring-[#2563eb]',
+      'bg-gradient-to-r from-[#1e3a8a] via-[#1d4ed8] to-[#2563eb] text-white hover:from-[#1e40af] hover:to-[#3b82f6] active:from-[#172554] active:to-[#1d4ed8] border border-blue-600/80 shadow-[0_6px_16px_-3px_rgba(37,99,235,0.42),inset_0_1px_0_rgba(255,255,255,0.22)] hover:shadow-[0_10px_24px_-4px_rgba(37,99,235,0.52)] hover:-translate-y-[1px] focus:ring-[#2563eb]',
     secondary:
-      'bg-white text-slate-700 hover:bg-slate-50 border border-slate-300 shadow-sm focus:ring-slate-400',
+      'bg-white text-slate-700 hover:bg-blue-50/50 hover:border-blue-300 hover:text-blue-900 border border-slate-300/90 shadow-[0_2px_8px_-2px_rgba(15,23,42,0.08)] focus:ring-blue-400',
     ghost:
-      'bg-transparent text-slate-700 hover:bg-slate-100 border border-transparent focus:ring-slate-400',
+      'bg-transparent text-slate-700 hover:bg-blue-50/60 hover:text-blue-900 border border-transparent focus:ring-blue-400',
     danger:
-      'bg-red-600 text-white hover:bg-red-700 active:bg-red-800 border border-red-600 shadow-sm focus:ring-red-500',
+      'bg-gradient-to-r from-rose-600 to-red-600 text-white hover:from-rose-700 hover:to-red-700 active:from-rose-800 active:to-red-800 border border-rose-500 shadow-[0_6px_16px_-3px_rgba(225,29,72,0.38),inset_0_1px_0_rgba(255,255,255,0.2)] hover:shadow-[0_10px_22px_-4px_rgba(225,29,72,0.48)] focus:ring-red-500',
     print:
-      'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 active:from-emerald-800 active:to-teal-800 text-white border border-emerald-600 shadow-sm focus:ring-emerald-500',
+      'bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 active:from-emerald-700 active:to-teal-700 text-white border border-emerald-500/80 shadow-[0_6px_16px_-3px_rgba(5,150,105,0.38),inset_0_1px_0_rgba(255,255,255,0.22)] hover:shadow-[0_10px_22px_-4px_rgba(5,150,105,0.48)] hover:-translate-y-[1px] focus:ring-emerald-500',
   }
 
   const sizeClasses = {

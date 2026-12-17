@@ -1,4 +1,109 @@
 import React, { useEffect } from 'react'
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
+
+const TONE_MAP = {
+  success: {
+    box: 'bg-gradient-to-br from-emerald-50/95 via-white to-teal-50/75 text-emerald-950 border-emerald-200/90 shadow-[0_8px_24px_-6px_rgba(16,185,129,0.22),0_1px_2px_rgba(15,23,42,0.04)]',
+    badge: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-[0_4px_12px_rgba(16,185,129,0.38)]',
+    titleColor: 'text-emerald-950',
+    bodyColor: 'text-emerald-900/90',
+    inline: 'bg-gradient-to-r from-emerald-50 to-teal-50/80 text-emerald-900 border-emerald-200 shadow-[0_4px_14px_-4px_rgba(16,185,129,0.2)]',
+    inlineIcon: 'text-emerald-600',
+    Icon: CheckCircle2,
+    defaultTitle: 'Completed',
+  },
+  error: {
+    box: 'bg-gradient-to-br from-rose-50/95 via-white to-red-50/75 text-rose-950 border-rose-200/90 shadow-[0_8px_24px_-6px_rgba(225,29,72,0.22),0_1px_2px_rgba(15,23,42,0.04)]',
+    badge: 'bg-gradient-to-br from-rose-500 to-red-600 text-white shadow-[0_4px_12px_rgba(225,29,72,0.36)]',
+    titleColor: 'text-rose-950',
+    bodyColor: 'text-rose-900/95',
+    inline: 'bg-gradient-to-r from-rose-50 to-red-50/80 text-rose-900 border-rose-200 shadow-[0_4px_14px_-4px_rgba(225,29,72,0.18)]',
+    inlineIcon: 'text-rose-600',
+    Icon: AlertCircle,
+    defaultTitle: 'Attention needed',
+  },
+  warning: {
+    box: 'bg-gradient-to-br from-amber-50/95 via-white to-orange-50/65 text-amber-950 border-amber-300/90 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.24),0_1px_2px_rgba(15,23,42,0.04)]',
+    badge: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white shadow-[0_4px_12px_rgba(245,158,11,0.38)]',
+    titleColor: 'text-amber-950',
+    bodyColor: 'text-amber-900/95',
+    inline: 'bg-gradient-to-r from-amber-50 to-orange-50/70 text-amber-950 border-amber-300 shadow-[0_4px_14px_-4px_rgba(245,158,11,0.2)]',
+    inlineIcon: 'text-amber-600',
+    Icon: AlertTriangle,
+    defaultTitle: 'Important notice',
+  },
+  info: {
+    box: 'bg-gradient-to-br from-blue-50/95 via-white to-sky-50/75 text-blue-950 border-blue-200/90 shadow-[0_8px_24px_-6px_rgba(37,99,235,0.20),0_1px_2px_rgba(15,23,42,0.04)]',
+    badge: 'bg-gradient-to-br from-blue-600 to-cyan-500 text-white shadow-[0_4px_12px_rgba(37,99,235,0.35)]',
+    titleColor: 'text-slate-900',
+    bodyColor: 'text-slate-700',
+    inline: 'bg-gradient-to-r from-blue-50 to-sky-50/80 text-blue-950 border-blue-200 shadow-[0_4px_14px_-4px_rgba(37,99,235,0.18)]',
+    inlineIcon: 'text-blue-600',
+    Icon: Info,
+    defaultTitle: 'Notice',
+  },
+}
+
+export function AlertBox({
+  type = 'info',
+  title,
+  message,
+  children,
+  actions,
+  onDismiss,
+  icon: CustomIcon,
+  role,
+  className = '',
+  ...props
+}) {
+  const tone = TONE_MAP[type] || TONE_MAP.info
+  const Icon = CustomIcon || tone.Icon
+  const resolvedRole = role ?? (type === 'error' || type === 'warning' ? 'alert' : 'status')
+  const body = children ?? message
+  if (!body && !title) return null
+
+  return (
+    <div
+      role={resolvedRole}
+      className={`relative rounded-2xl border p-3.5 sm:p-4 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3 transition-all duration-200 ${tone.box} ${className}`}
+      {...props}
+    >
+      <div className="flex items-start gap-3 min-w-0 flex-1">
+        <span className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 sm:mt-0 ${tone.badge}`}>
+          <Icon size={18} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          {title && (
+            <strong className={`block text-xs sm:text-[13px] font-extrabold tracking-tight ${tone.titleColor}`}>
+              {title}
+            </strong>
+          )}
+          {body && (
+            <div className={`text-xs sm:text-[13px] font-semibold leading-relaxed ${tone.bodyColor}`}>
+              {body}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {(actions || onDismiss) && (
+        <div className="flex items-center gap-2 shrink-0 ml-auto sm:ml-0">
+          {actions}
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss message"
+              className="w-8 h-8 rounded-lg grid place-items-center text-current opacity-60 hover:opacity-100 hover:bg-slate-900/5 transition-all"
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function InlineMessage({
   type = 'info', // 'success' | 'error' | 'warning' | 'info'
@@ -18,45 +123,16 @@ export default function InlineMessage({
 
   if (!message) return null
 
-  const styles = {
-    success: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-    error: 'bg-rose-50 text-rose-800 border-rose-200',
-    warning: 'bg-amber-50 text-amber-800 border-amber-200',
-    info: 'bg-blue-50 text-blue-800 border-blue-200',
-  }
-
-  const icons = {
-    success: (
-      <svg className="w-4 h-4 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
-      </svg>
-    ),
-    error: (
-      <svg className="w-4 h-4 text-rose-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-    warning: (
-      <svg className="w-4 h-4 text-amber-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-      </svg>
-    ),
-    info: (
-      <svg className="w-4 h-4 text-blue-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
-  }
+  const tone = TONE_MAP[type] || TONE_MAP.info
+  const Icon = tone.Icon
 
   return (
     <div
       role={type === 'error' ? 'alert' : 'status'}
-      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border ${
-        styles[type] || styles.info
-      } ${className}`}
+      className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs font-semibold border ${tone.inline} ${className}`}
     >
-      {icons[type] || icons.info}
-      <span className="flex-1">{message}</span>
+      <Icon size={16} className={`${tone.inlineIcon} shrink-0`} aria-hidden="true" />
+      <span className="flex-1 leading-snug">{message}</span>
       {onDismiss && (
         <button
           type="button"
@@ -64,9 +140,7 @@ export default function InlineMessage({
           aria-label="Dismiss message"
           className="text-current opacity-60 hover:opacity-100 transition-opacity ml-1"
         >
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-          </svg>
+          <X size={14} />
         </button>
       )}
     </div>

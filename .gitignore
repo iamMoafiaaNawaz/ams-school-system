@@ -4,3 +4,5 @@ dist/
 .env.local
 .vercel/
 scripts/screenshots/
+.aistudio/
+public/assets/aistudio/

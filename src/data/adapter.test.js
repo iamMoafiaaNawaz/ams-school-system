@@ -1232,6 +1232,54 @@ describe('student persistence', () => {
     expect(preloaded.settings.schoolName).toBe('AMS Preloaded')
     expect(sheets.consumePreloadedLoginState()).toBeNull()
   })
+
+  it('marks LocalAdapter.generateBills as alreadyGenerated without overwriting existing bills and returns friendly offline status on checkConnection', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    await adapter.saveStudent({
+      name: 'Adeel Akhtar',
+      regNo: '25082',
+      fatherName: 'Akhtar Ali',
+      className: 'Six',
+      sex: 'Male',
+      admissionDate: '2025-04-01',
+    }, 'Admin', 'create')
+
+    const firstRun = await adapter.generateBills({ month: 'December 2026' })
+    expect(firstRun).toMatchObject({ generated: 1, alreadyGenerated: false })
+
+    const secondRun = await adapter.generateBills({ month: 'December 2026' })
+    expect(secondRun).toMatchObject({ generated: 0, updated: 0, existingCount: 1, alreadyGenerated: true })
+
+    vi.stubGlobal('navigator', { onLine: false })
+    const offlineDiag = await new SheetsAdapter('https://script.google.com/macros/s/test/exec').checkConnection()
+    expect(offlineDiag.connected).toBe(false)
+    expect(offlineDiag.offline).toBe(true)
+    expect(offlineDiag.message).toMatch(/No internet connection/i)
+  })
+
+  it('persists mark.total dynamically and respects per-subject maxOral=0 without forcing 50', async () => {
+    const adapter = new LocalAdapter()
+    await adapter.initialize()
+    const current = (await adapter.getState()).settings
+    await adapter.updateSettings({
+      oralMarksEnabledByClass: { Two: true },
+      subjectsByClass: {
+        ...current.subjectsByClass,
+        Two: [
+          { subject: 'English', maxWritten: 80, maxOral: 20, order: 1 },
+          { subject: 'Urdu', maxWritten: 100, maxOral: 0, order: 2 },
+        ],
+      },
+    }, 'Owner')
+
+    const saved = await adapter.saveMarks([
+      { studentId: 's-20', className: 'Two', session: '2026-27', term: 'Final', subject: 'English', written: 70, oral: 15 },
+      { studentId: 's-20', className: 'Two', session: '2026-27', term: 'Final', subject: 'Urdu', written: 90, oral: 10 },
+    ])
+    expect(saved[0]).toMatchObject({ maxWritten: 80, maxOral: 20, written: 70, oral: 15, total: 85 })
+    expect(saved[1]).toMatchObject({ maxWritten: 100, maxOral: 0, written: 90, oral: 0, total: 90 })
+  })
 })
 
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ams-school-v6'
+const CACHE_NAME = 'ams-school-v11'
 const APP_SHELL = [
   '/',
   '/index.html',

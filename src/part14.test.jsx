@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import App, { FeeRegister, Login, PrintPreview, ResultsPage, SettingsPage } from './App.jsx'
+import App, { BillsPage, FeeRegister, Login, PrintPreview, ProfilePage, ResultsPage, SettingsPage } from './App.jsx'
 import { dataAdapter } from './data/adapter.js'
 import {
   DEFAULT_SETTINGS,
   canPrintVoucher,
   getStudentArrearsBreakdown,
+  getStudentTuition,
   isNoFeeStudent,
+  lookupClassRate,
   resolveStudentMonthAccount,
 } from './lib/fees.js'
+import { formatFriendlyError } from './lib/apiClient.js'
 import { setActiveSession } from './lib/auth.js'
 
 afterEach(() => {
@@ -468,7 +471,274 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(screen.getByText('/ 300')).toBeTruthy()
     })
   })
+
+  describe('14.5 Billing Guardrails, Month Labels, Tuition Fallbacks & Friendly Errors', () => {
+    it('preserves per-class tuition when feeRateHistory has partial class entries or trailing spaces', () => {
+      const settingsWithPartialHistory = {
+        ...DEFAULT_SETTINGS,
+        feeRates: { 'Six ': 1500 },
+        feeRateHistory: [
+          {
+            effectiveFrom: '2026-10',
+            feeRates: { One: 1600 }, // Six omitted from snapshot!
+            paperFundRates: {},
+            examFeeRates: {},
+          },
+        ],
+      }
+      const adeel = { id: '25082', regNo: '25082', name: 'Adeel Akhtar', className: 'Six', status: 'Active' }
+      expect(lookupClassRate({ ' Six ': 1500 }, 'six')).toBe(1500)
+      expect(getStudentTuition(adeel, settingsWithPartialHistory, 'December 2026')).toBe(1500)
+    })
+
+    it('locks duplicate monthly bill generation on BillsPage and shows clear ready-to-print banner', () => {
+      const student = { id: '25082', regNo: '25082', name: 'Adeel Akhtar', fatherName: 'Akhtar Ali', className: 'Six', familyId: 'F0249', status: 'Active' }
+      const decBill = {
+        id: '25082-December-2026',
+        studentId: '25082',
+        regNo: '25082',
+        month: 'December 2026',
+        tuition: 1500,
+        charges: 1500,
+        arrears: 500,
+        totalPayable: 2000,
+        received: 0,
+        remaining: 2000,
+        paymentStatus: 'Unpaid',
+      }
+      const billsMap = new Map([['25082', decBill]])
+      const onMakeBills = vi.fn()
+
+      render(
+        <BillsPage
+          students={[student]}
+          month="December 2026"
+          setMonth={vi.fn()}
+          classFilter="All Classes"
+          classes={['All Classes', 'Six']}
+          setClassFilter={vi.fn()}
+          bills={billsMap}
+          state={{ students: [student], bills: [decBill], payments: [], advanceCredits: [], settings: DEFAULT_SETTINGS }}
+          onMakeBills={onMakeBills}
+          onPreview={vi.fn()}
+          role="Owner"
+        />
+      )
+
+      expect(screen.getByText(/Vouchers & bills for December 2026 are already calculated and ready\./i)).toBeTruthy()
+      const genBtn = screen.getByRole('button', { name: /Generated for December 2026/i })
+      expect(genBtn.disabled).toBe(true)
+      fireEvent.click(genBtn)
+      expect(onMakeBills).not.toHaveBeenCalled()
+    })
+
+    it('highlights saved Rs. 0 tuition anomalies on FeeRegister and ProfilePage for December 2026', () => {
+      const adeel = { id: '25082', regNo: '25082', name: 'Adeel Akhtar', fatherName: 'Akhtar Ali', className: 'Six', familyId: 'F0249', status: 'Active' }
+      const brokenDecBill = {
+        id: '25082-December-2026',
+        studentId: '25082',
+        regNo: '25082',
+        month: 'December 2026',
+        tuition: 0,
+        charges: 0,
+        arrears: 500,
+        totalPayable: 500,
+        received: 0,
+        remaining: 500,
+        paymentStatus: 'Unpaid',
+      }
+      const state = { students: [adeel], bills: [brokenDecBill], payments: [], marks: [], history: [], advanceCredits: [], settings: DEFAULT_SETTINGS }
+      const billsMap = new Map([['25082', brokenDecBill]])
+
+      const { unmount } = render(
+        <FeeRegister
+          students={[adeel]}
+          allStudents={[adeel]}
+          state={state}
+          month="December 2026"
+          setMonth={vi.fn()}
+          classFilter="All Classes"
+          classes={['All Classes', 'Six']}
+          setClassFilter={vi.fn()}
+          bills={billsMap}
+          onSave={vi.fn()}
+          onSetReceived={vi.fn()}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          onProfile={vi.fn()}
+          expanded={{}}
+          setExpanded={vi.fn()}
+          onPreview={vi.fn()}
+        />
+      )
+      expect(screen.getByText(/Rs\. 0 tuition saved on their December 2026 bill/i)).toBeTruthy()
+      expect(screen.getByText('December 2026 charges')).toBeTruthy()
+      unmount()
+
+      render(
+        <ProfilePage
+          student={adeel}
+          state={state}
+          month="December 2026"
+          billsMap={billsMap}
+          onPreview={vi.fn()}
+          onBack={vi.fn()}
+          role="Owner"
+        />
+      )
+      expect(screen.getByText('December 2026 Fee Status')).toBeTruthy()
+      expect(screen.getByText(/currently has/i).textContent).toContain('Rs. 0 tuition')
+    })
+
+    it('formats raw network/JSONP/Apps Script errors into simple user-friendly messages', () => {
+      expect(
+        formatFriendlyError(
+          new Error('Cannot reach Google Apps Script. Check internet connection and verify Deploy -> Manage deployments has "Who has access" set to "Anyone". (Failed to fetch)'),
+          false,
+        )
+      ).toMatch(/Unable to reach the school server\. Please check your internet connection/i)
+
+      expect(
+        formatFriendlyError(new Error('JSONP read failed or was blocked'), true)
+      ).toMatch(/No internet connection\. Please check your Wi-Fi or mobile data/i)
+
+      expect(
+        formatFriendlyError(
+          new Error('Google Apps Script returned an HTML page instead of JSON. In Deploy -> Manage deployments -> Edit, set "Who has access" to "Anyone" and deploy a new version.'),
+          false,
+        )
+      ).toMatch(/Could not connect to the school server/i)
+
+      expect(
+        formatFriendlyError(
+          new Error('Apps Script v2.5.0 responded to read test (GET), but browser write test (POST) failed: Failed to fetch'),
+          false,
+        )
+      ).toMatch(/Unable to reach the school server/i)
+
+      expect(
+        formatFriendlyError(new Error('TypeError: Cannot read properties of undefined'), false)
+      ).toMatch(/Something went wrong\. Please refresh/i)
+    })
+  })
+
+  describe('14.7 Compact Login & End-to-End Dynamic Marks Synchronization', () => {
+    it('renders Login in compact split-card layout without founder hero image', () => {
+      const { container } = render(<Login onLogin={vi.fn()} settings={DEFAULT_SETTINGS} />)
+      expect(container.querySelector('.login-split-container')).toBeTruthy()
+      expect(container.querySelector('.login-brand-panel')).toBeTruthy()
+      expect(container.querySelector('.login-hero-shell')).toBeNull()
+      expect(container.querySelector('.login-hero-media')).toBeNull()
+    })
+
+    it('synchronizes written-only class marks across ResultsPage and ProfilePage with dynamic pass marks (266/300 = 88.67%, 45/100 PASS)', () => {
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        oralMarksEnabledByClass: {}, // unset — should infer written-only from existing oral=0 marks instead of forcing /50
+        subjectsByClass: {
+          ...DEFAULT_SETTINGS.subjectsByClass,
+          PGJ: [
+            { subject: 'English', maxWritten: 100, maxOral: 50, order: 1 },
+            { subject: 'Mathematics', maxWritten: 100, maxOral: 50, order: 2 },
+            { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 3 },
+          ],
+        },
+      }
+      const rajab = { id: '25021', regNo: '25021', name: 'Muhammad Rajab', fatherName: 'Muhammad Shoiab', className: 'PGJ', rollNo: '3', status: 'Active' }
+      const kiswah = { id: '25062', regNo: '25062', name: 'Kiswah Fatima', fatherName: 'Fawad', className: 'PGJ', rollNo: '10', status: 'Active' }
+      const marks = [
+        { id: 'r-eng', studentId: '25021', className: 'PGJ', session: '2026', term: 'Final', subject: 'English', written: 78, oral: 0 },
+        { id: 'r-math', studentId: '25021', className: 'PGJ', session: '2026', term: 'Final', subject: 'Mathematics', written: 98, oral: 0 },
+        { id: 'r-urdu', studentId: '25021', className: 'PGJ', session: '2026', term: 'Final', subject: 'Urdu', written: 90, oral: 0 },
+        { id: 'k-eng', studentId: '25062', className: 'PGJ', session: '2026', term: 'Final', subject: 'English', written: 45, oral: 0 },
+        { id: 'k-math', studentId: '25062', className: 'PGJ', session: '2026', term: 'Final', subject: 'Mathematics', written: 67, oral: 0 },
+        { id: 'k-urdu', studentId: '25062', className: 'PGJ', session: '2026', term: 'Final', subject: 'Urdu', written: 87, oral: 0 },
+      ]
+      const state = { students: [rajab, kiswah], bills: [], payments: [], marks, history: [], settings }
+
+      const { unmount } = render(
+        <ResultsPage
+          students={[rajab, kiswah]}
+          state={state}
+          onSaveMarks={vi.fn()}
+          onPreview={vi.fn()}
+          classFilter="PGJ"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          flash={vi.fn()}
+          onDirtyChange={vi.fn()}
+          onProfile={vi.fn()}
+          refresh={vi.fn()}
+        />
+      )
+
+      // Grand Total must be 266 / 300 (88.67%, A+ PASS), not 266 / 450 (59.11% C)
+      expect(screen.getByText('/ 300')).toBeTruthy()
+      expect(screen.getByText('88.67%')).toBeTruthy()
+      expect(screen.getByText('A+')).toBeTruthy()
+      expect(document.getElementById('score-0-oral')).toBeNull()
+      unmount()
+
+      // ProfilePage must agree identically (199/300 = 66.33% PASS for Kiswah too, since 45 >= 33)
+      render(
+        <ProfilePage
+          student={kiswah}
+          state={state}
+          month="December 2026"
+          onPreview={vi.fn()}
+          onBack={vi.fn()}
+          role="Owner"
+        />
+      )
+      expect(screen.getByText('66.3%')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Results' }))
+      expect(screen.getAllByText(/199 \/ 300/i).length).toBeGreaterThan(0)
+      expect(screen.getByText('66.33%')).toBeTruthy()
+      expect(screen.queryByText(/^F$/)).toBeNull()
+    })
+
+    it('syncs oralMarksEnabledByClass and clears stale passMarks when toggling Class has oral exam in SettingsPage', async () => {
+      const saveSpy = vi.spyOn(dataAdapter, 'updateSettings').mockResolvedValue({})
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        oralMarksEnabledByClass: { PGJ: true },
+        subjectsByClass: {
+          ...DEFAULT_SETTINGS.subjectsByClass,
+          PGJ: [
+            { subject: 'English', maxWritten: 100, maxOral: 50, passMarks: 49, order: 1 },
+          ],
+        },
+      }
+
+      render(
+        <SettingsPage
+          state={{ settings, students: [], bills: [], payments: [], marks: [], history: [] }}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          role="Owner"
+          username="Owner"
+          onDirtyChange={vi.fn()}
+          initialSection="Results"
+        />
+      )
+
+      fireEvent.change(screen.getByLabelText('Class subject settings'), { target: { value: 'PGJ' } })
+      const oralSwitch = screen.getByRole('switch', { name: /Class has oral exam/i })
+      expect(oralSwitch.getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(oralSwitch)
+
+      expect(screen.getByLabelText('English pass marks').value).toBe('33')
+      fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }))
+
+      await waitFor(() => expect(saveSpy).toHaveBeenCalled())
+      const savedSettings = saveSpy.mock.calls[0][0]
+      expect(savedSettings.oralMarksEnabledByClass.PGJ).toBe(false)
+      expect(savedSettings.subjectsByClass.PGJ[0].maxOral).toBe(0)
+      expect(savedSettings.subjectsByClass.PGJ[0].passMarks).toBeUndefined()
+    })
+  })
 })
+
 
 
 

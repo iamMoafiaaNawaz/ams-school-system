@@ -362,7 +362,7 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
           onPreview={vi.fn()}
         />
       )
-      expect(screen.getByText('Everybody has paid for this month. No vouchers needed.')).toBeTruthy()
+      expect(screen.getByText('Everybody has paid for October 2026. No vouchers needed.')).toBeTruthy()
       expect(screen.getByRole('button', { name: /Preview & print/i }).disabled).toBe(true)
     })
 

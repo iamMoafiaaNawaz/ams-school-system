@@ -15,6 +15,8 @@ import {
   distributeFamilyPayment,
   auditBills,
   validateGradeBands,
+  lookupSubjectsForClass,
+  lookupOralFlagForClass,
 } from '../lib/fees.js'
 import {
   authenticateLocalUser,
@@ -28,6 +30,7 @@ import { getNamespacedKey } from '../lib/storage.js'
 import {
   clearPendingWrites,
   enqueuePendingWrite,
+  formatFriendlyError,
   getAllData,
   getPendingWrites,
   getVersion as fetchRemoteVersion,
@@ -724,7 +727,7 @@ export class LocalAdapter {
       advanceCreditByStudent,
     })
     let generated = 0
-    let updated = 0
+    let skippedExisting = 0
     const generatedAt = new Date().toISOString()
     const highestReceipt = this.memory.bills.reduce((highest, bill) =>
       Math.max(highest, Number(bill.receiptNo) || 0), 0,
@@ -732,6 +735,15 @@ export class LocalAdapter {
     let receiptCounter = Math.max(Number(this.memory.settings.receiptCounter) || 1, highestReceipt + 1)
     for (const student of activeStudents) {
       if (className && student.className !== className) continue
+      const existingBill = this.memory.bills.find((bill) =>
+        bill.month === month && (String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
+      )
+
+      if (existingBill) {
+        skippedExisting += 1
+        continue
+      }
+
       const calcBill = calculated.get(String(student.id)) || calculated.get(String(student.regNo)) || {}
       const resolved = resolveStudentMonthAccount({
         student,
@@ -742,49 +754,40 @@ export class LocalAdapter {
         advanceCredits: this.memory.advanceCredits,
       })
 
-      const existingBill = this.memory.bills.find((bill) =>
-        bill.month === month && (String(bill.studentId) === String(student.id) || String(bill.studentId) === String(student.regNo))
-      )
-
-      if (existingBill) {
-        Object.assign(existingBill, {
-          ...calcBill,
-          generatedAt,
-          received: resolved.alreadyReceived,
-          remaining: resolved.remaining,
-          paymentStatus: resolved.status,
-          paymentDate: resolved.paymentDate || existingBill.paymentDate,
-        })
-        updated += 1
-      } else {
-        const receiptNo = receiptCounter++
-        this.memory.settings.receiptCounter = receiptCounter
-        await this.save('bills', {
-          ...calcBill,
-          id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
-          studentId: student.id,
-          regNo: student.regNo,
-          familyId: student.familyId,
-          month,
-          receiptNo,
-          generatedAt,
-          received: resolved.alreadyReceived,
-          remaining: resolved.remaining,
-          paymentStatus: resolved.status,
-          paymentDate: resolved.paymentDate || '',
-        }, user)
-        generated += 1
-      }
+      const receiptNo = receiptCounter++
+      this.memory.settings.receiptCounter = receiptCounter
+      await this.save('bills', {
+        ...calcBill,
+        id: `${student.id}-${String(month).replace(/\s+/g, '-')}`,
+        studentId: student.id,
+        regNo: student.regNo,
+        familyId: student.familyId,
+        month,
+        receiptNo,
+        generatedAt,
+        received: resolved.alreadyReceived,
+        remaining: resolved.remaining,
+        paymentStatus: resolved.status,
+        paymentDate: resolved.paymentDate || '',
+      }, user)
+      generated += 1
     }
     this.recordHistory({
       user,
       action: 'Generated bills',
       record: `bills/${month}`,
       oldValue: null,
-      newValue: { month, generated, updated, generatedAt },
+      newValue: { month, generated, existingCount: skippedExisting, generatedAt },
     })
     await this.persist()
-    return { generated, updated, generatedAt, month }
+    return {
+      generated,
+      updated: 0,
+      existingCount: skippedExisting,
+      alreadyGenerated: generated === 0 && skippedExisting > 0,
+      generatedAt,
+      month,
+    }
   }
 
   async setReceived(target, amount, date, user = 'Admin') {
@@ -1620,33 +1623,44 @@ export class LocalAdapter {
   async saveMarks(marks, user = 'Admin') {
     if (!this.memory) await this.initialize()
     if (!Array.isArray(marks) || marks.length === 0) throw new Error('There are no marks to save.')
-    const oralByClass = this.memory.settings?.oralMarksEnabledByClass || {}
     const prepared = marks.map((mark) => {
-      const subject = this.memory.settings.subjectsByClass?.[mark.className]
-        ?.find((item) => String(item.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase())
+      const classSubjects = lookupSubjectsForClass(this.memory.settings, mark.className)
+      const subject = classSubjects.find(
+        (item) => String(item.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase(),
+      )
       if (!subject) throw new Error(`${mark.subject} is not configured for ${mark.className}.`)
-      const hasExplicitOral = Object.prototype.hasOwnProperty.call(oralByClass, mark.className)
-      const oralEnabled = hasExplicitOral
-        ? Boolean(oralByClass[mark.className])
+      const explicitOral = lookupOralFlagForClass(this.memory.settings?.oralMarksEnabledByClass, mark.className)
+      const oralEnabled = explicitOral.hasExplicit
+        ? explicitOral.value
         : (mark.maxOral !== undefined
           ? (Number(mark.maxOral) > 0 || Number(mark.oral || 0) > 0)
           : Number(subject.maxOral || 0) > 0)
-      const maxWritten = Number(subject.maxWritten || 100)
-      const maxOral = oralEnabled ? (Number(subject.maxOral || 0) > 0 ? Number(subject.maxOral) : Number(mark.maxOral || 50)) : 0
+      const classHasPositiveConfiguredOral = classSubjects.some((item) => Number(item.maxOral || 0) > 0)
+      const maxWritten = (subject.maxWritten !== undefined && subject.maxWritten !== null && subject.maxWritten !== '')
+        ? Number(subject.maxWritten)
+        : 100
+      const rawSubOral = Number(subject.maxOral || 0)
+      const maxOral = oralEnabled
+        ? (rawSubOral > 0 ? rawSubOral : (classHasPositiveConfiguredOral ? 0 : (mark.maxOral !== undefined && Number(mark.maxOral) > 0 ? Number(mark.maxOral) : 50)))
+        : 0
       const written = Number(mark.written || 0)
       const oral = Number(mark.oral || 0)
       if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > maxWritten)) {
         throw new Error(`${mark.subject} Written marks must be between 0 and ${maxWritten}.`)
       }
-      if (!mark.absent && oralEnabled && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) {
+      if (!mark.absent && oralEnabled && maxOral > 0 && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) {
         throw new Error(`${mark.subject} Oral marks must be between 0 and ${maxOral}.`)
       }
+      const writtenVal = mark.absent ? 0 : written
+      const oralVal = (mark.absent || !oralEnabled || maxOral <= 0) ? 0 : oral
       return {
         ...mark,
+        className: String(mark.className || '').trim(),
         maxWritten,
         maxOral,
-        written: mark.absent ? 0 : written,
-        oral: (mark.absent || !oralEnabled) ? 0 : oral,
+        written: writtenVal,
+        oral: oralVal,
+        total: writtenVal + oralVal,
       }
     })
     const saved = []
@@ -2206,6 +2220,22 @@ export class SheetsAdapter extends LocalAdapter {
       }
     }
 
+    if (!this.isOnline()) {
+      const offlineMessage = formatFriendlyError(null, true)
+      return {
+        connected: false,
+        offline: true,
+        accessError: false,
+        urlValid: true,
+        host: check.host,
+        version: '',
+        sheetsReady: null,
+        message: offlineMessage,
+        get: { ok: false, error: offlineMessage, latencyMs: 0, host: check.host },
+        post: { ok: false, error: offlineMessage, latencyMs: 0, host: check.host },
+      }
+    }
+
     const [getPing, postPing] = await Promise.all([
       testPingGet(check.url),
       testPingPost(check.url),
@@ -2213,6 +2243,7 @@ export class SheetsAdapter extends LocalAdapter {
 
     const connected = Boolean(getPing.ok && postPing.ok)
     const isOutdatedBackend = getPing.ok && /^2\.0\./.test(getPing.version || '')
+    const isOfflineNow = !this.isOnline()
     const message = connected
       ? ''
       : isOutdatedBackend
@@ -2220,12 +2251,13 @@ export class SheetsAdapter extends LocalAdapter {
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
-            ? `Apps Script${postPing.version ? ` v${getPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
-            : (getPing.error || postPing.error || 'Could not verify both GET and POST connectivity with Apps Script.')
+            ? `Apps Script${postPing.version ? ` v${postPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
+            : formatFriendlyError(getPing.error || postPing.error, isOfflineNow)
 
     return {
       connected,
-      accessError: !connected,
+      offline: isOfflineNow,
+      accessError: !connected && !isOfflineNow,
       outdatedBackend: isOutdatedBackend,
       urlValid: true,
       host: check.host,
@@ -2294,22 +2326,32 @@ export class SheetsAdapter extends LocalAdapter {
   _upsertMarkInMemory(markObj) {
     if (!this.memory || !markObj || typeof markObj !== 'object') return false
     const list = this.memory.marks || (this.memory.marks = [])
+    const normalizedMark = {
+      ...markObj,
+      studentId: String(markObj.studentId || '').trim(),
+      className: String(markObj.className || '').trim(),
+      term: String(markObj.term || '').trim(),
+      subject: String(markObj.subject || '').trim(),
+      written: markObj.absent ? 0 : Number(markObj.written || 0),
+      oral: markObj.absent ? 0 : Number(markObj.oral || 0),
+      total: markObj.absent ? 0 : (markObj.total !== undefined ? Number(markObj.total || 0) : (Number(markObj.written || 0) + Number(markObj.oral || 0))),
+    }
     const makeKey = (m) => [
       String(m?.studentId || '').trim().toLowerCase(),
       String(m?.session || '').trim().toLowerCase(),
       String(m?.term || '').trim().toLowerCase(),
       String(m?.subject || '').trim().toLowerCase(),
     ].join('|')
-    const targetComposite = makeKey(markObj)
+    const targetComposite = makeKey(normalizedMark)
     const idx = list.findIndex((m) => (
-      (markObj.id !== undefined && String(m.id) === String(markObj.id))
-      || (markObj.studentId && markObj.subject && makeKey(m) === targetComposite)
+      (normalizedMark.id !== undefined && String(m.id) === String(normalizedMark.id))
+      || (normalizedMark.studentId && normalizedMark.subject && makeKey(m) === targetComposite)
     ))
     if (idx >= 0) {
-      list[idx] = { ...list[idx], ...markObj }
-      this.memory.marks = list.filter((m, i) => i === idx || (makeKey(m) !== targetComposite && (!markObj.id || String(m.id) !== String(markObj.id))))
+      list[idx] = { ...list[idx], ...normalizedMark }
+      this.memory.marks = list.filter((m, i) => i === idx || (makeKey(m) !== targetComposite && (!normalizedMark.id || String(m.id) !== String(normalizedMark.id))))
     } else {
-      list.push(markObj)
+      list.push(normalizedMark)
     }
     return true
   }

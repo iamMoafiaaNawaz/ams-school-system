@@ -15,6 +15,7 @@ import {
   distributeFamilyPayment,
   auditBills,
   naturalCompare,
+  lookupClassRate,
 } from './feeEngine.js'
 
 export const DEFAULT_FEE_RATES = ENGINE_FEE_RATES
@@ -29,12 +30,12 @@ export function mergeClassOrder(configuredOrder = DEFAULT_CLASS_ORDER, usedClass
 }
 
 export const DEFAULT_SUBJECTS = [
-  { subject: 'English', maxWritten: 100, maxOral: 50, passMarks: 49 },
-  { subject: 'Mathematics', maxWritten: 100, maxOral: 50, passMarks: 49 },
-  { subject: 'Urdu', maxWritten: 100, maxOral: 50, passMarks: 49 },
-  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50, passMarks: 49 },
-  { subject: 'Science', maxWritten: 100, maxOral: 50, passMarks: 49 },
-  { subject: 'Social Studies', maxWritten: 100, maxOral: 50, passMarks: 49 },
+  { subject: 'English', maxWritten: 100, maxOral: 50 },
+  { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
+  { subject: 'Urdu', maxWritten: 100, maxOral: 50 },
+  { subject: 'Islamic Studies', maxWritten: 100, maxOral: 50 },
+  { subject: 'Science', maxWritten: 100, maxOral: 50 },
+  { subject: 'Social Studies', maxWritten: 100, maxOral: 50 },
 ]
 
 export function createDefaultSubjectsByClass() {
@@ -161,10 +162,21 @@ export function feeScheduleForMonth(settings = DEFAULT_SETTINGS, month, fallback
     .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)))
   const monthDate = normalizeMonth(month)
   const matching = history.filter((entry) => normalizeMonth(entry.effectiveFrom) <= monthDate).at(-1)
-  return matching || {
-    feeRates: settings?.feeRates || fallback,
-    paperFundRates: settings?.paperFundRates || {},
-    examFeeRates: settings?.examFeeRates || {},
+  return {
+    ...(matching || {}),
+    feeRates: {
+      ...(fallback || {}),
+      ...(settings?.feeRates || {}),
+      ...(matching?.feeRates || {}),
+    },
+    paperFundRates: {
+      ...(settings?.paperFundRates || {}),
+      ...(matching?.paperFundRates || {}),
+    },
+    examFeeRates: {
+      ...(settings?.examFeeRates || {}),
+      ...(matching?.examFeeRates || {}),
+    },
   }
 }
 
@@ -215,7 +227,16 @@ export function calculateStudentBill(student, options = {}) {
   const tuitionWaived = Boolean(student.tuitionWaived) && !noFee
   const className = student.className || student.class || ''
   const ratesForMonth = feeScheduleForMonth(settings, month, feeRates)
-  const tuition = tuitionWaived ? 0 : money(ratesForMonth.feeRates[className] ?? feeRates[className] ?? student.tuition ?? student.classFee ?? student.class_fee ?? 0)
+  const tuition = tuitionWaived
+    ? 0
+    : money(
+        lookupClassRate(ratesForMonth.feeRates, className)
+        ?? lookupClassRate(feeRates, className)
+        ?? student.tuition
+        ?? student.classFee
+        ?? student.class_fee
+        ?? 0
+      )
   const isThirdSibling = siblingIndex === (Number(settings.siblingDiscountChild ?? 3) - 1)
   const siblingDiscountEnabled = settings.siblingDiscountEnabled !== false && student.discountLocked !== true
   const maxDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent ?? 100)))
@@ -228,10 +249,20 @@ export function calculateStudentBill(student, options = {}) {
   const months = settings.paperFundMonths || []
   const monthName = String(month || '').split(' ')[0].toLowerCase()
   const paperFund = monthName && months.some((item) => item.toLowerCase() === monthName)
-    ? money(ratesForMonth.paperFundRates?.[className] ?? settings.paperFundRates?.[className] ?? student.paperFund ?? settings.paperFundRate)
+    ? money(
+        lookupClassRate(ratesForMonth.paperFundRates, className)
+        ?? lookupClassRate(settings.paperFundRates, className)
+        ?? student.paperFund
+        ?? settings.paperFundRate
+      )
     : 0
   const examFee = settings.examFeeMonths?.some((item) => item.toLowerCase() === monthName)
-    ? money(ratesForMonth.examFeeRates?.[className] ?? settings.examFeeRates?.[className] ?? student.examFee ?? settings.examFeeRate)
+    ? money(
+        lookupClassRate(ratesForMonth.examFeeRates, className)
+        ?? lookupClassRate(settings.examFeeRates, className)
+        ?? student.examFee
+        ?? settings.examFeeRate
+      )
     : 0
   const other = money(student.other)
   const arrears = signedAmount(previousRemaining ?? student.previousRemaining ?? 0)
@@ -424,15 +455,15 @@ export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.gra
     const subjectBreakdown = rawMarks.map((mark) => {
       const isAbsent = Boolean(mark.absent)
       if (isAbsent) hasAbsent = true
-      const maxW = Number(mark.maxWritten ?? 100)
-      const maxO = Number(mark.maxOral ?? 50)
+      const maxW = (mark.maxWritten !== undefined && mark.maxWritten !== null && mark.maxWritten !== '') ? Number(mark.maxWritten) : 100
+      const maxO = (mark.maxOral !== undefined && mark.maxOral !== null && mark.maxOral !== '') ? Number(mark.maxOral) : 0
       const maxSub = maxW + maxO
 
       const written = isAbsent ? 0 : Number(mark.written || 0)
       const oral = isAbsent ? 0 : Number(mark.oral || 0)
       const subTotal = written + oral
 
-      const passMarks = mark.passMarks !== undefined
+      const passMarks = (mark.passMarks !== undefined && mark.passMarks !== null && mark.passMarks !== '')
         ? Number(mark.passMarks)
         : Math.floor(maxSub * (Number(options.defaultSubjectPassPercent ?? 33) / 100))
 
@@ -780,4 +811,94 @@ export function getStudentArrearsBreakdown(student, currentMonth, options = {}) 
     currentAcc,
   }
 }
+
+export function lookupSubjectsForClass(settings = DEFAULT_SETTINGS, className = '') {
+  const target = String(className || '').trim().toLowerCase()
+  const map = settings?.subjectsByClass || {}
+  if (target) {
+    for (const [key, list] of Object.entries(map)) {
+      if (String(key || '').trim().toLowerCase() === target && Array.isArray(list)) {
+        return list
+      }
+    }
+    const defMap = DEFAULT_SETTINGS.subjectsByClass || {}
+    for (const [key, list] of Object.entries(defMap)) {
+      if (String(key || '').trim().toLowerCase() === target && Array.isArray(list)) {
+        return list
+      }
+    }
+  }
+  return []
+}
+
+export function lookupOralFlagForClass(oralByClass = {}, className = '') {
+  const target = String(className || '').trim().toLowerCase()
+  if (!target || !oralByClass || typeof oralByClass !== 'object') return { hasExplicit: false, value: false }
+  for (const [key, val] of Object.entries(oralByClass)) {
+    if (String(key || '').trim().toLowerCase() === target) {
+      return { hasExplicit: true, value: val === true || String(val).toLowerCase() === 'true' }
+    }
+  }
+  return { hasExplicit: false, value: false }
+}
+
+export function matchesStudentId(mark, sid, regNo = '') {
+  const mSid = String(mark?.studentId || '').trim()
+  const sidStr = String(sid || '').trim()
+  const regStr = String(regNo || '').trim()
+  return Boolean(mSid && ((sidStr && mSid === sidStr) || (regStr && mSid === regStr)))
+}
+
+export function sessionsMatch(markSession, targetSession, fallbackSession = '') {
+  const target = String(targetSession || '').trim()
+  if (!target) return true
+  const rawMark = String(markSession || '').trim()
+  if (!rawMark) {
+    if (!fallbackSession) return true
+    return sessionsMatch(fallbackSession, target)
+  }
+  const mLower = rawMark.toLowerCase()
+  const tLower = target.toLowerCase()
+  if (mLower === tLower) return true
+  const mYear = rawMark.match(/^(\d{4})(?:-\d{2,4})?$/)
+  const tYear = target.match(/^(\d{4})(?:-\d{2,4})?$/)
+  if (mYear && tYear && mYear[1] === tYear[1]) {
+    if (/^\d{4}$/.test(rawMark) || /^\d{4}$/.test(target)) return true
+  }
+  return false
+}
+
+export function isClassOralEnabled(className = '', settings = DEFAULT_SETTINGS, classMarks = []) {
+  const explicit = lookupOralFlagForClass(settings?.oralMarksEnabledByClass, className)
+  if (explicit.hasExplicit) return explicit.value
+  if (Array.isArray(classMarks) && classMarks.length > 0) {
+    return classMarks.some((m) => Number(m?.oral || 0) > 0 || Number(m?.maxOral || 0) > 0)
+  }
+  return false
+}
+
+export function resolveClassSubjectsForMarks(className = '', settings = DEFAULT_SETTINGS, classMarks = [], fallbackSubjects = []) {
+  const configured = lookupSubjectsForClass(settings, className)
+  const rawSubjects = configured.length ? configured : (Array.isArray(fallbackSubjects) ? fallbackSubjects : [])
+  const oralEnabled = isClassOralEnabled(className, settings, classMarks)
+  const classHasPositiveConfiguredOral = rawSubjects.some((s) => Number(s?.maxOral || 0) > 0)
+  return rawSubjects.map((sub) => {
+    const maxWritten = (sub?.maxWritten !== undefined && sub?.maxWritten !== null && sub?.maxWritten !== '')
+      ? Number(sub.maxWritten)
+      : 100
+    const rawOral = Number(sub?.maxOral || 0)
+    const maxOral = oralEnabled
+      ? (rawOral > 0 ? rawOral : (classHasPositiveConfiguredOral ? 0 : 50))
+      : 0
+    const unchangedMax = (maxWritten + maxOral) === (maxWritten + rawOral)
+    const hasExplicitPass = sub?.passMarks !== undefined && sub?.passMarks !== null && sub?.passMarks !== ''
+    return {
+      ...sub,
+      maxWritten,
+      maxOral,
+      passMarks: (hasExplicitPass && unchangedMax) ? Number(sub.passMarks) : undefined,
+    }
+  })
+}
+
 

@@ -8,7 +8,7 @@ import {
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { dataAdapter } from './data/adapter.js'
-import { clearPendingWrites, setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
+import { clearPendingWrites, formatFriendlyError, setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
 import {
   calculateClassResults,
   calculateClassStats,
@@ -16,6 +16,8 @@ import {
   calculateStudentBill,
   calculateStudentMonthlyBill,
   deriveStudentAccount,
+  getStudentTuition,
+  previousMonthName,
   resolveStudentMonthAccount,
   getStudentArrearsBreakdown,
   distributeFamilyPayment,
@@ -29,6 +31,12 @@ import {
   nextRegistrationNumber,
   calculateDueDate,
   validateGradeBands,
+  lookupSubjectsForClass,
+  lookupOralFlagForClass,
+  matchesStudentId,
+  sessionsMatch,
+  isClassOralEnabled,
+  resolveClassSubjectsForMarks,
 } from './lib/fees.js'
 import NumberField from './NumberField.jsx'
 import { guardSelectWheel } from './lib/inputBehavior.js'
@@ -49,7 +57,7 @@ import {
   Button, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter,
   PageHeader, SectionTitle, Input, Select, Switch, Checkbox, StatusChip, Badge, StatCard, Tabs,
   DataTable, TableHead, TableBody, TableRow, TableHeaderCell, TableCell,
-  Modal, Drawer, EmptyState, Skeleton, InlineMessage, MonthPicker, ErrorBoundary,
+  Modal, Drawer, EmptyState, Skeleton, InlineMessage, AlertBox, MonthPicker, ErrorBoundary,
   FeeStatusChip, FeeRowTint,
 } from './components/ui/index.js'
 import { DirtyProvider, useUnsavedChanges } from './hooks/useUnsavedChanges.jsx'
@@ -70,7 +78,7 @@ const PAGE_DESCRIPTIONS = {
   Dashboard: 'Your school at a glance. Everything you need to start today.',
   Students: 'Find students and families, review records, and add a new admission.',
   'Fee Register': 'Review family accounts, record monthly collections, and track pending dues.',
-  'Bills & Print': 'Make this month’s bills, preview fee slips and print your vouchers.',
+  'Bills & Print': 'Make monthly bills, preview fee slips and print your vouchers.',
   Results: 'Enter subject marks student by student, review live standings, and print official result cards.',
   Promotion: 'Advance students to their next academic class, calculate new fee schedules, and maintain full academic history.',
   Reports: 'Check outstanding balances and review your fee collections.',
@@ -394,7 +402,7 @@ function AppContent() {
     } catch (err) {
       if (isSheets) {
         setSyncStatus('error')
-        setSyncError(err?.message || 'Could not refresh records from Google Sheet.')
+        setSyncError(formatFriendlyError(err))
       }
       throw err
     }
@@ -440,7 +448,7 @@ function AppContent() {
           return
         }
         setSyncStatus('error')
-        setSyncError(err?.message || 'Could not check Google Sheet version.')
+        setSyncError(formatFriendlyError(err))
       } finally {
         checking = false
       }
@@ -483,7 +491,7 @@ function AppContent() {
       setState(next)
       setLastSyncedAt(typeof dataAdapter.getLastSyncedAt === 'function' ? dataAdapter.getLastSyncedAt() : new Date().toISOString())
     } catch (err) {
-      flash(err?.message || 'Could not load complete history from Google Sheet.', 'error')
+      flash(formatFriendlyError(err), 'error')
     } finally {
       setLoadingFullHistory(false)
     }
@@ -677,7 +685,7 @@ function AppContent() {
       await refresh({ afterWrite: true })
       flash('Saved successfully.')
     } catch (error) {
-      flash(`Could not save: ${error.message}`, 'error')
+      flash(`Could not save: ${formatFriendlyError(error)}`, 'error')
     }
   }
 
@@ -688,7 +696,7 @@ function AppContent() {
       flash('Marks saved successfully.')
       return true
     } catch (error) {
-      flash(`Could not save marks: ${error.message}`, 'error')
+      flash(`Could not save marks: ${formatFriendlyError(error)}`, 'error')
       return false
     }
   }
@@ -702,7 +710,7 @@ function AppContent() {
       await refresh({ afterWrite: true })
       flash('Payment saved and remaining balance updated.')
     } catch (error) {
-      flash(`Could not save payment: ${error.message}`, 'error')
+      flash(`Could not save payment: ${formatFriendlyError(error)}`, 'error')
       throw error
     }
   }
@@ -724,7 +732,7 @@ function AppContent() {
       flash('Student added successfully.')
       return true
     } catch (error) {
-      flash(`Could not add student: ${error.message}`, 'error')
+      flash(`Could not add student: ${formatFriendlyError(error)}`, 'error')
       return false
     }
   }
@@ -743,7 +751,7 @@ function AppContent() {
       flash('Student details updated successfully.')
       return true
     } catch (error) {
-      flash(`Could not update student: ${error.message}`, 'error')
+      flash(`Could not update student: ${formatFriendlyError(error)}`, 'error')
       return false
     }
   }
@@ -769,7 +777,7 @@ function AppContent() {
       setPage('Students')
       flash(`${student.name} marked as ${status}.`)
     } catch (error) {
-      flash(`Could not update student status: ${error.message}`, 'error')
+      flash(`Could not update student status: ${formatFriendlyError(error)}`, 'error')
     }
   }
 
@@ -788,7 +796,7 @@ function AppContent() {
       setReadmittingStudent(null)
       return true
     } catch (error) {
-      flash(`Could not re-admit student: ${error.message}`, 'error')
+      flash(`Could not re-admit student: ${formatFriendlyError(error)}`, 'error')
       throw error
     }
   }
@@ -802,11 +810,23 @@ function AppContent() {
       setPage('Students')
       flash(`${student.name} was deleted.`)
     } catch (error) {
-      flash(`Could not delete student: ${error.message}`, 'error')
+      flash(`Could not delete student: ${formatFriendlyError(error)}`, 'error')
     }
   }
 
   const makeBills = async (targetMonth = month) => {
+    const scopeClass = classFilter === 'All Classes' ? '' : classFilter
+    const scopedStudents = activeStudents.filter((s) => !scopeClass || s.className === scopeClass)
+    const monthBills = (state?.bills || []).filter((b) => b.month === targetMonth)
+    if (scopedStudents.length > 0 && monthBills.length > 0) {
+      const billedIds = new Set(monthBills.map((b) => String(b.studentId)))
+      const unbilled = scopedStudents.filter((s) => !billedIds.has(String(s.id)) && !billedIds.has(String(s.regNo)))
+      if (unbilled.length === 0) {
+        flash(`Fee for ${targetMonth} is already generated. You can print fee vouchers anytime!`, 'info')
+        return
+      }
+    }
+
     const targetDate = parseMonthYear(targetMonth)
     const today = new Date()
     const nextMonthDate = new Date(today.getFullYear(), today.getMonth() + 1, 1)
@@ -824,15 +844,15 @@ function AppContent() {
     }
 
     try {
-      const result = await dataAdapter.generateBills({ month: targetMonth, className: classFilter === 'All Classes' ? '' : classFilter }, username)
+      const result = await dataAdapter.generateBills({ month: targetMonth, className: scopeClass }, username)
       await refresh()
-      if (result.generated === 0) {
-        flash(`Vouchers for ${targetMonth} are already calculated and ready. You can print them anytime!`)
+      if (!result || result.generated === 0 || result.alreadyGenerated) {
+        flash(`Fee for ${targetMonth} is already generated. You can print fee vouchers anytime!`, 'info')
       } else {
         flash(`${result.generated} new student bills are ready for ${targetMonth}.`)
       }
     } catch (error) {
-      flash(`Could not make bills: ${error.message}`, 'error')
+      flash(`Could not make bills: ${formatFriendlyError(error)}`, 'error')
     }
   }
 
@@ -842,7 +862,7 @@ function AppContent() {
       await refresh()
       flash(`All exam marks for ${term} have been cleared.`)
     } catch (error) {
-      flash(`Could not clear marks: ${error.message}`, 'error')
+      flash(`Could not clear marks: ${formatFriendlyError(error)}`, 'error')
     }
   }
 
@@ -858,7 +878,7 @@ function AppContent() {
           setState(next)
           flash('All uploaded exam marks have been deleted.')
         } catch (error) {
-          flash(`Could not delete exam marks: ${error.message}`, 'error')
+          flash(`Could not delete exam marks: ${formatFriendlyError(error)}`, 'error')
         }
       },
     })
@@ -880,7 +900,7 @@ function AppContent() {
       <img src="/ams_logo.png" alt="AMS Model School" />
       {loadError ? (
         <div className="loading-error" role="alert" style={{ textAlign: 'center' }}>
-          <p>Could not open the school register: {loadError}</p>
+          <p>Could not open the school register: {formatFriendlyError(loadError)}</p>
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', marginTop: '12px' }}>
             <button className="primary-button" onClick={() => { setLoadError(''); setLoadAttempt((attempt) => attempt + 1) }}>Try again</button>
             <button className="secondary-button" onClick={() => {
@@ -945,7 +965,7 @@ function AppContent() {
                     localStorage.removeItem('ams-sheets-user')
                   } catch {}
                   throw new Error(
-                    `Signed in, but could not load school data from Google Sheet: ${loadErr?.message || 'Connection failed'}`
+                    `Signed in, but could not load school data from Google Sheet: ${formatFriendlyError(loadErr)}`
                   )
                 }
               }
@@ -955,7 +975,7 @@ function AppContent() {
             setSessionBanner('')
             setActiveSession({ role: effectiveRole, username: effectiveName })
           } catch (error) {
-            throw new Error(error.message)
+            throw new Error(formatFriendlyError(error))
           }
         }}
       />
@@ -979,7 +999,7 @@ function AppContent() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-block"><img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" /><span>{state.settings.schoolName || 'AMS Model School'}<small>Student management</small></span></div>
+        <div className="brand-block"><img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" /><span>{state.settings.schoolName || 'AMS Model School'}</span></div>
         <nav>
           {NAVIGATION_MAIN.map(([label, Icon]) => (
             <button
@@ -1095,148 +1115,150 @@ function AppContent() {
           </div>
         </header>
 
-        {role === 'Owner' && !nameBannerDismissed && migrationCount > 0 && (
-          <div className="name-migration-banner bg-amber-500 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold shadow-sm z-30">
-            <div className="flex items-center gap-2">
-              <AlertTriangle size={16} className="text-amber-100 shrink-0" />
-              <span>Please set the real names in Settings &gt; Users.</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setNameBannerDismissed(true)
-                  try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
-                  setSettingsInitialSection('Users and security')
-                  navigate('Settings')
-                }}
-                className="px-3 py-1 bg-amber-600 hover:bg-amber-700 rounded-lg text-white font-bold transition-colors"
-              >
-                Open Users
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setNameBannerDismissed(true)
-                  try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
-                }}
-                className="p-1 hover:bg-amber-600 rounded-lg text-amber-100 hover:text-white"
-                aria-label="Dismiss banner"
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-        )}
-
         {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
-        {offline && (
-          <div className="offline-banner">
-            You’re offline — your school data is safely stored on this device.
-          </div>
-        )}
-        {!offline && queuedWrites > 0 && (
-          <div
-            role="status"
-            className="px-4 py-2.5 bg-amber-50 border-b border-amber-300 text-amber-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
-          >
-            <AlertTriangle size={16} className="text-amber-700 shrink-0" />
-            <span>
-              {queuedWrites} {queuedWrites === 1 ? 'change' : 'changes'} not saved yet
-            </span>
-            <button
-              type="button"
-              disabled={retryingQueue}
-              onClick={async () => {
-                if (typeof dataAdapter.syncQueue !== 'function') return
-                setRetryingQueue(true)
-                try {
-                  const res = await dataAdapter.syncQueue()
-                  setQueuedWrites(typeof dataAdapter.getPendingCount === 'function' ? dataAdapter.getPendingCount() : getQueuedWriteCount())
-                  if (res?.remaining === 0) {
-                    await refresh()
-                    flash('All pending changes saved to Google Sheet.')
-                  } else if (res?.error) {
-                    flash(`Sync retry failed: ${res.error}`, 'error')
-                  } else if (res?.remaining > 0) {
-                    flash('Pending changes could not be saved yet. Sign in again or click Clear.', 'warning')
-                  }
-                } finally {
-                  setRetryingQueue(false)
-                }
-              }}
-              className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold whitespace-nowrap"
-            >
-              {retryingQueue ? 'Retrying…' : 'Retry now'}
-            </button>
-            <button
-              type="button"
-              disabled={retryingQueue}
-              onClick={() => {
-                if (typeof dataAdapter.clearQueue === 'function') dataAdapter.clearQueue()
-                else clearPendingWrites()
-                setQueuedWrites(0)
-                flash('Cleared pending unsaved changes from this browser.')
-                refresh().catch(() => {})
-              }}
-              className="px-3 py-1 rounded-lg bg-white border border-amber-400 hover:bg-amber-100 text-amber-900 text-xs font-bold whitespace-nowrap"
-            >
-              Clear
-            </button>
-          </div>
-        )}
-        {!offline && backendOutdated && (
-          <div
-            role="status"
-            className="px-4 py-2.5 bg-amber-50 border-b border-amber-300 text-amber-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
-          >
-            <AlertTriangle size={16} className="text-amber-700 shrink-0" />
-            <span>
-              {role === 'Owner'
-                ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.4.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
-                : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
-            </span>
-            <button
-              type="button"
-              disabled={syncStatus === 'syncing'}
-              onClick={() => refresh().catch(() => {})}
-              className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold whitespace-nowrap"
-            >
-              {syncStatus === 'syncing' ? 'Checking…' : 'Refresh'}
-            </button>
-          </div>
-        )}
-        {!offline && hasRemoteUpdates && (
-          <div
-            role="status"
-            className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 text-blue-950 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-semibold z-20"
-          >
-            <RefreshCw size={15} className="text-blue-700 shrink-0" />
-            <span>New changes saved from another session. Click Refresh.</span>
-            <button
-              type="button"
-              disabled={syncStatus === 'syncing'}
-              onClick={() => confirmNavigation(() => refresh().catch(() => {}))}
-              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap"
-            >
-              {syncStatus === 'syncing' ? 'Refreshing…' : 'Refresh'}
-            </button>
-          </div>
-        )}
-        {!offline && syncStatus === 'error' && syncError && (
-          <div
-            role="alert"
-            className="px-4 py-2 bg-rose-50 border-b border-rose-200 text-rose-900 flex flex-wrap items-center justify-center gap-3 text-xs font-semibold z-20"
-          >
-            <AlertTriangle size={15} className="text-rose-700 shrink-0" />
-            <span>{syncError}</span>
-            <button
-              type="button"
-              onClick={() => refresh().catch(() => {})}
-              className="px-2.5 py-1 rounded-md bg-white border border-rose-300 text-rose-800 hover:bg-rose-100 text-xs font-bold whitespace-nowrap"
-            >
-              Retry
-            </button>
+        {((role === 'Owner' && !nameBannerDismissed && migrationCount > 0) || offline || (!offline && queuedWrites > 0) || (!offline && backendOutdated) || (!offline && hasRemoteUpdates) || (!offline && syncStatus === 'error' && syncError)) && (
+          <div className="global-alerts-stack">
+            {role === 'Owner' && !nameBannerDismissed && migrationCount > 0 && (
+              <AlertBox
+                type="warning"
+                title="Account setup required"
+                className="name-migration-banner"
+                message="Please set the real names in Settings > Users."
+                actions={(
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setNameBannerDismissed(true)
+                      try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
+                      setSettingsInitialSection('Users and security')
+                      navigate('Settings')
+                    }}
+                  >
+                    Open Users
+                  </Button>
+                )}
+                onDismiss={() => {
+                  setNameBannerDismissed(true)
+                  try { sessionStorage.setItem('ams-name-banner-dismissed', 'true') } catch {}
+                }}
+              />
+            )}
+            {offline && (
+              <AlertBox
+                type="warning"
+                title="Working offline"
+                className="offline-banner"
+                message="You’re offline — your school data is safely stored on this device."
+              />
+            )}
+            {!offline && queuedWrites > 0 && (
+              <AlertBox
+                type="warning"
+                role="status"
+                title="Unsaved changes waiting to sync"
+                message={`${queuedWrites} ${queuedWrites === 1 ? 'change' : 'changes'} not saved yet.`}
+                actions={(
+                  <>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={retryingQueue}
+                      onClick={async () => {
+                        if (typeof dataAdapter.syncQueue !== 'function') return
+                        setRetryingQueue(true)
+                        try {
+                          const res = await dataAdapter.syncQueue()
+                          setQueuedWrites(typeof dataAdapter.getPendingCount === 'function' ? dataAdapter.getPendingCount() : getQueuedWriteCount())
+                          if (res?.remaining === 0) {
+                            await refresh()
+                            flash('All pending changes saved to Google Sheet.')
+                          } else if (res?.error) {
+                            flash(`Sync retry failed: ${formatFriendlyError(res.error)}`, 'error')
+                          } else if (res?.remaining > 0) {
+                            flash('Pending changes could not be saved yet. Sign in again or click Clear.', 'warning')
+                          }
+                        } finally {
+                          setRetryingQueue(false)
+                        }
+                      }}
+                    >
+                      {retryingQueue ? 'Retrying…' : 'Retry now'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={retryingQueue}
+                      onClick={() => {
+                        if (typeof dataAdapter.clearQueue === 'function') dataAdapter.clearQueue()
+                        else clearPendingWrites()
+                        setQueuedWrites(0)
+                        flash('Cleared pending unsaved changes from this browser.')
+                        refresh().catch(() => {})
+                      }}
+                    >
+                      Clear
+                    </Button>
+                  </>
+                )}
+              />
+            )}
+            {!offline && backendOutdated && (
+              <AlertBox
+                type="warning"
+                role="status"
+                title="Google Sheet script update needed"
+                message={role === 'Owner'
+                  ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.4.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                  : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
+                actions={(
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={syncStatus === 'syncing'}
+                    onClick={() => refresh().catch(() => {})}
+                  >
+                    {syncStatus === 'syncing' ? 'Checking…' : 'Refresh'}
+                  </Button>
+                )}
+              />
+            )}
+            {!offline && hasRemoteUpdates && (
+              <AlertBox
+                type="info"
+                role="status"
+                icon={RefreshCw}
+                title="Updated school records available"
+                message="New changes saved from another session. Click Refresh."
+                actions={(
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={syncStatus === 'syncing'}
+                    onClick={() => confirmNavigation(() => refresh().catch(() => {}))}
+                  >
+                    {syncStatus === 'syncing' ? 'Refreshing…' : 'Refresh'}
+                  </Button>
+                )}
+              />
+            )}
+            {!offline && syncStatus === 'error' && syncError && (
+              <AlertBox
+                type="error"
+                role="alert"
+                title="Sync attention needed"
+                message={formatFriendlyError(syncError)}
+                actions={(
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => refresh().catch(() => {})}
+                  >
+                    Retry
+                  </Button>
+                )}
+              />
+            )}
           </div>
         )}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
@@ -1246,7 +1268,7 @@ function AppContent() {
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} totalStudentsCount={allStudents.length} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
             {page === 'Fee Register' && <FeeRegister students={visibleStudents} allStudents={activeStudents} state={state} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onSave={save} onSetReceived={setReceived} refresh={refresh} flash={flash} onProfile={openProfile} expanded={expandedFamilies} setExpanded={setExpandedFamilies} onPreview={setPreview} onMakeBills={makeBills} role={role} username={username} />}
-            {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} />}
+            {page === 'Bills & Print' && <BillsPage students={visibleStudents} month={month} setMonth={setMonth} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} bills={currentBills} onMakeBills={makeBills} onPreview={setPreview} role={role} state={state} onOpenFeeRegister={() => navigate('Fee Register')} />}
             {page === 'Results' && <ResultsPage students={activeStudents} state={state} onSaveMarks={saveMarks} onPreview={setPreview} classFilter={classFilter} classes={classes} setClassFilter={setClassFilter} flash={flash} onDirtyChange={setResultsDirty} onProfile={openProfile} onNavigate={navigate} setSettingsInitialSection={setSettingsInitialSection} refresh={refresh} username={username} role={role} onDeleteAllMarks={deleteAllWrongMarks} />}
             {page === 'Promotion' && <PromotionPage students={activeStudents} state={state} onSave={save} refresh={refresh} flash={flash} role={role} />}
             {page === 'Reports' && <ReportsPage students={activeStudents} bills={currentBills} payments={state.payments || []} settings={state.settings} advanceCredits={state.advanceCredits || []} month={month} setMonth={setMonth} onPreview={setPreview} role={role} username={username} refresh={refresh} flash={flash} />}
@@ -1294,7 +1316,7 @@ function AppContent() {
                   const ok = await saveAll()
                   if (ok !== false) flash('All changes saved successfully.')
                 } catch (err) {
-                  flash(`Could not save: ${err.message}`, 'error')
+                  flash(`Could not save: ${formatFriendlyError(err)}`, 'error')
                 }
               }}
               className="btn-sticky-save px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-sm"
@@ -1398,26 +1420,30 @@ function downloadClassResultCsv({ state, className = 'All Classes', term = 'Firs
     (s.status || 'Active') !== 'Left School' && (className === 'All Classes' || s.className === className),
   ))
   const settings = { ...DEFAULT_SETTINGS, ...(state?.settings || {}) }
-  const oralMap = settings.oralMarksEnabledByClass || {}
+  const termLower = String(term || '').trim().toLowerCase()
   const results = precomputedResults || calculateClassResults(students.map((st) => {
-    const stuOralEnabled = Boolean(oralMap[st.className])
-    const stuSubs = settings.subjectsByClass?.[st.className] || DEFAULT_SETTINGS.subjectsByClass?.[st.className] || []
+    const classMarksForStu = (state?.marks || []).filter((entry) =>
+      String(entry.term || '').trim().toLowerCase() === termLower
+      && sessionsMatch(entry.session, session)
+      && (String(entry.className || '').trim().toLowerCase() === String(st.className || '').trim().toLowerCase()
+        || matchesStudentId(entry, st.id, st.regNo)),
+    )
+    const stuOralEnabled = isClassOralEnabled(st.className, settings, classMarksForStu)
+    const stuSubs = resolveClassSubjectsForMarks(st.className, settings, classMarksForStu)
     return {
       id: st.id,
       student: st,
       marks: stuSubs.map((sub) => {
-        const m = (state?.marks || []).find((entry) =>
-          String(entry.studentId) === String(st.id)
-          && String(entry.subject || '').trim().toLowerCase() === String(sub.subject || '').trim().toLowerCase()
-          && String(entry.term || '').trim().toLowerCase() === String(term || '').trim().toLowerCase()
-          && (!session || String(entry.session || session) === String(session)),
+        const m = classMarksForStu.find((entry) =>
+          matchesStudentId(entry, st.id, st.regNo)
+          && String(entry.subject || '').trim().toLowerCase() === String(sub.subject || '').trim().toLowerCase(),
         )
         return {
           subject: sub.subject,
           written: Number(m?.written || 0),
           oral: stuOralEnabled ? Number(m?.oral || 0) : 0,
           maxWritten: Number(sub.maxWritten),
-          maxOral: stuOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+          maxOral: stuOralEnabled ? Number(sub.maxOral || 0) : 0,
           passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
           absent: Boolean(m?.absent || m?.wholeTermAbsent),
         }
@@ -1462,33 +1488,24 @@ function downloadClassResultCsv({ state, className = 'All Classes', term = 'Firs
 }
 
 function AuthBrandPanel({ settings }) {
+  const schoolTitle = settings.schoolName || 'AMS Model School'
   return (
     <div className="login-brand-panel">
-      <div className="brand-glow-circle circle-1" />
-      <div className="brand-glow-circle circle-2" />
-      <div className="login-brand-content">
-        <div className="login-logo-wrap">
-          <img src={settings.logo || '/ams_logo.png'} alt={`${settings.schoolName || 'AMS Model School'} logo`} />
-        </div>
-        <h1>{settings.schoolName || 'AMS Model School'}</h1>
-        <p className="login-brand-tagline">Student management made simple, private, and calm.</p>
-        <div className="login-brand-points">
-          <div className="point-item">
-            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
-            <span>Your records stay private</span>
-          </div>
-          <div className="point-item">
-            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
-            <span>Works even without internet</span>
-          </div>
-          <div className="point-item">
-            <CheckCircle2 size={18} className="text-emerald-300 shrink-0" />
-            <span>Easy for everyone</span>
-          </div>
-        </div>
+      <div className="brand-glow-circle" />
+      <div className="login-logo-wrap">
+        <img src={settings.logo || '/ams_logo.png'} alt={`${schoolTitle} emblem`} />
       </div>
-      <div className="text-[11px] text-white/70">
-        AMS Model School · Offline-ready school register
+      <div className="login-brand-content">
+        <h1>{schoolTitle}</h1>
+        <p className="login-brand-tagline">Student management made simple, private, and calm.</p>
+        <ul className="login-brand-points">
+          <li><CheckCircle2 size={16} /> Your records stay private</li>
+          <li><CheckCircle2 size={16} /> Works even without internet</li>
+          <li><CheckCircle2 size={16} /> Easy for everyone</li>
+        </ul>
+      </div>
+      <div className="login-brand-footer">
+        <span>{schoolTitle} · Offline-ready school register</span>
       </div>
     </div>
   )
@@ -1597,8 +1614,11 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
     <div className="login-page">
       <div className="login-split-container">
         <AuthBrandPanel settings={{ ...settings, schoolName }} />
-
         <div className="login-form-panel">
+          <div className="login-mobile-brand">
+            <img src={settings.logo || '/ams_logo.png'} alt="" />
+            <strong>{schoolName || 'AMS Model School'}</strong>
+          </div>
           <div className="login-card-content">
             {/* 3-Step Indicator */}
             <div className="flex items-center gap-2 mb-2">
@@ -1847,7 +1867,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                 </div>
               </form>
             )}
-          </div>
+      </div>
         </div>
       </div>
     </div>
@@ -1866,6 +1886,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
   const [sheetsStatus, setSheetsStatus] = useState(() => ({
     checking: isSheetsMode && Boolean(import.meta.env.VITE_APPS_SCRIPT_URL),
     connected: null,
+    offline: false,
     accessError: false,
     version: '',
     sheetsReady: null,
@@ -1878,6 +1899,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     setSheetsStatus({
       checking: false,
       connected: Boolean(res?.connected),
+      offline: Boolean(res?.offline),
       accessError: Boolean(res?.accessError),
       version: res?.version || '',
       sheetsReady: res?.sheetsReady ?? null,
@@ -1970,11 +1992,19 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
         try { localStorage.setItem(`ams-sheets-last-user-${role}`, targetName) } catch { /* silent */ }
       }
     } catch (loginError) {
-      setError(loginError.message)
-      setLockout(getLockoutState())
+      const friendly = formatFriendlyError(loginError)
+      const isConnErr = /no internet connection|unable to reach the school server|could not connect to the school server|connection took too long/i.test(friendly)
       if (isSheetsMode && sheetsStatus.connected === false) {
         verifySheetsConnection()
+        if (isConnErr) {
+          setError('')
+        } else {
+          setError(friendly)
+        }
+      } else {
+        setError(friendly)
       }
+      setLockout(getLockoutState())
     } finally {
       setSubmitting(false)
     }
@@ -1986,53 +2016,74 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     <div className="login-page">
       <div className="login-split-container">
         <AuthBrandPanel settings={settings} />
-
         <div className="login-form-panel">
+          <div className="login-mobile-brand">
+            <img src={settings.logo || '/ams_logo.png'} alt="" />
+            <strong>{settings.schoolName || 'AMS Model School'}</strong>
+          </div>
           <div className="login-card-content">
             <div className="login-form-header">
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
               <p>Choose your account and enter your password.</p>
               {sessionBanner && (
-                <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900" role="alert">
-                  {sessionBanner}
-                </div>
+                <AlertBox
+                  type="warning"
+                  role="alert"
+                  className="mt-3"
+                  title="Session Notice"
+                  message={sessionBanner}
+                />
               )}
               {isSheetsMode && (
                 !import.meta.env.VITE_APPS_SCRIPT_URL ? (
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-800">
-                    <AlertTriangle size={12} /> Set VITE_APPS_SCRIPT_URL to connect School Google Sheet
-                  </div>
+                  <AlertBox
+                    type="warning"
+                    className="mt-3"
+                    title="Server link not configured"
+                    message="School server link is not connected yet. Contact your admin."
+                  />
                 ) : (sheetsStatus.checking || (submitting && sheetsStatus.connected === false)) ? (
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700">
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700">
                     Checking School Google Sheet connection...
                   </div>
                 ) : sheetsStatus.connected ? (
                   <div className="mt-2 space-y-2">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                      <CheckCircle2 size={12} /> Connected to School Google Sheet
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 shadow-[0_4px_12px_-4px_rgba(16,185,129,.22)]">
+                      <CheckCircle2 size={14} className="text-emerald-600" /> Connected to School Google Sheet
                       {sheetsStatus.version ? ` · v${sheetsStatus.version}` : ''}
                     </div>
                     {sheetsStatus.sheetsReady === false && (
-                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                      <AlertBox
+                        type="warning"
+                        title="Google Sheet setup incomplete"
+                      >
                         School Google Sheet tabs are not initialized yet. Run <strong>setupSchoolSheets</strong> in Apps Script first.
-                      </div>
+                      </AlertBox>
                     )}
                   </div>
                 ) : (
-                  <div className="mt-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5">
-                    <div className="flex items-center gap-1.5 font-bold">
-                      <AlertTriangle size={14} className="shrink-0" /> Google Sheet Connection Blocked
-                    </div>
-                    <p className="leading-relaxed">{sheetsStatus.message}</p>
-                    <button
-                      type="button"
-                      onClick={verifySheetsConnection}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
-                    >
-                      <RefreshCw size={12} /> Test Connection Again
-                    </button>
-                  </div>
+                  <AlertBox
+                    type="error"
+                    role="alert"
+                    className="mt-3"
+                    title={sheetsStatus.offline || (typeof navigator !== 'undefined' && navigator.onLine === false)
+                      ? 'No Internet Connection'
+                      : 'Unable to Connect'}
+                    message={sheetsStatus.outdatedBackend
+                      ? sheetsStatus.message
+                      : formatFriendlyError(sheetsStatus.message, Boolean(sheetsStatus.offline))}
+                    actions={(
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={RefreshCw}
+                        onClick={verifySheetsConnection}
+                      >
+                        Test Connection Again
+                      </Button>
+                    )}
+                  />
                 )
               )}
             </div>
@@ -2051,31 +2102,31 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
               {/* Selectable Role Cards */}
               <div className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-700">Select your account role</span>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => switchRole('Owner')}
                     disabled={lockout.isLocked}
-                    className={`role-card-owner p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                    className={`role-card-owner p-3 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[76px] ${
                       role === 'Owner'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                     }`}
                   >
                     <div className="flex items-center justify-between w-full">
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${
                         role === 'Owner' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
                       }`}>
-                        <Shield size={16} />
+                        <Shield size={14} />
                       </div>
                       {role === 'Owner' && (
-                        <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
-                          <Check size={12} strokeWidth={3} />
+                        <span className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                          <Check size={10} strokeWidth={3} />
                         </span>
                       )}
                     </div>
                     <div>
-                      <strong className="block text-sm font-extrabold text-slate-900">Owner</strong>
+                      <strong className="block text-xs font-extrabold text-slate-900">Owner</strong>
                       <span className="text-[11px] text-slate-500 font-medium">Full system access</span>
                     </div>
                   </button>
@@ -2084,26 +2135,26 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                     type="button"
                     onClick={() => switchRole('Admin')}
                     disabled={lockout.isLocked}
-                    className={`role-card-admin p-3.5 rounded-2xl border text-left transition-all flex flex-col justify-between min-h-[96px] ${
+                    className={`role-card-admin p-3 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[76px] ${
                       role === 'Admin'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                     }`}
                   >
                     <div className="flex items-center justify-between w-full">
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                      <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${
                         role === 'Admin' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
                       }`}>
-                        <UserCheck size={16} />
+                        <UserCheck size={14} />
                       </div>
                       {role === 'Admin' && (
-                        <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
-                          <Check size={12} strokeWidth={3} />
+                        <span className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                          <Check size={10} strokeWidth={3} />
                         </span>
                       )}
                     </div>
                     <div>
-                      <strong className="block text-sm font-extrabold text-slate-900">Admin</strong>
+                      <strong className="block text-xs font-extrabold text-slate-900">Admin</strong>
                       <span className="text-[11px] text-slate-500 font-medium">Daily school tasks</span>
                     </div>
                   </button>
@@ -2174,7 +2225,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                 </div>
               </label>
 
-              {error && <div className="form-error" role="alert">{error}</div>}
+              {error && <AlertBox type="error" role="alert" title="Sign-in Problem" message={error} />}
 
               <button
                 type="submit"
@@ -2207,8 +2258,8 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
   const outstandingCount = accounts.filter((a) => a.remaining > 0).length
   const cardData = [
     { title: 'Active students', value: students.length.toLocaleString(), foot: 'Currently enrolled', icon: Users, accent: 'blue' },
-    { title: 'Expected this month', value: formatMoney(derivedExpected), foot: 'Total school billing', icon: WalletCards, accent: 'gold' },
-    { title: 'Fees received', value: formatMoney(derivedReceived), foot: 'Recorded this month', icon: CircleDollarSign, accent: 'green' },
+    { title: month ? `Expected (${month})` : 'Expected billing', value: formatMoney(derivedExpected), foot: 'Total school billing', icon: WalletCards, accent: 'gold' },
+    { title: 'Fees received', value: formatMoney(derivedReceived), foot: month ? `Recorded for ${month}` : 'Recorded fees', icon: CircleDollarSign, accent: 'green' },
     { title: 'Pending balance', value: formatMoney(pending), foot: `${outstandingCount} students outstanding`, icon: Activity, accent: 'red' },
   ]
   const quickActions = [
@@ -2218,7 +2269,7 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Enter marks', text: 'Record class exam marks', icon: BookOpen, onClick: () => onNavigate('Results'), className: 'qa-slate' },
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
-  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /><span className="art-spark spark-one">✳</span><span className="art-spark spark-two">✳</span><span className="art-spark spark-three">✦</span></div><div className="welcome-index">01 <span>/ 04</span></div></section>
+  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /></div><div className="welcome-index">01 <span>/ 04</span></div></section>
     <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
@@ -2718,10 +2769,13 @@ function AdmissionModal({
           )}
 
           {summaryError && (
-            <div className="mt-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-lg flex items-center gap-2" role="alert">
-              <AlertCircle size={16} className="shrink-0" />
-              <span>{summaryError}</span>
-            </div>
+            <AlertBox
+              type="error"
+              role="alert"
+              className="mt-4"
+              title="Cannot Save Student"
+              message={summaryError}
+            />
           )}
 
           <div className="modal-footer flex items-center justify-between">
@@ -2939,39 +2993,49 @@ export function ProfilePage({
         paymentDate: resolved.paymentDate || bill.paymentDate,
       }
     })
-  const studentMarks = state.marks.filter((mark) => String(mark.studentId) === String(student.id))
+  const studentMarks = state.marks.filter((mark) => matchesStudentId(mark, student.id, student.regNo))
 
   const periods = [...new Map(studentMarks.map((mark) => {
-    const session = String(mark.session || state.settings.session || state.settings.Session || new Date().getFullYear())
-    return [`${session}|${mark.term}|${mark.className}`, { session, term: mark.term, className: mark.className }]
+    const session = String(mark.session || state.settings?.sessionLabel || state.settings?.session || state.settings?.Session || new Date().getFullYear())
+    const clsName = String(mark.className || student.className || '').trim()
+    return [`${session}|${mark.term}|${clsName}`, { session, term: mark.term, className: clsName }]
   })).values()]
 
   const results = periods.flatMap((period) => {
-    const classStudents = state.students.filter((item) => item.className === period.className)
-    const subjects = state.settings.subjectsByClass?.[period.className] || DEFAULT_SETTINGS.subjectsByClass?.[period.className] || []
+    const clsLower = String(period.className || '').trim().toLowerCase()
+    const termLowerPeriod = String(period.term || '').trim().toLowerCase()
+    const classStudents = state.students.filter((item) => String(item.className || '').trim().toLowerCase() === clsLower)
     const classMarks = state.marks.filter((mark) =>
-      mark.className === period.className
-      && mark.term === period.term
-      && String(mark.session || period.session) === period.session,
+      String(mark.className || period.className || '').trim().toLowerCase() === clsLower
+      && String(mark.term || '').trim().toLowerCase() === termLowerPeriod
+      && sessionsMatch(mark.session, period.session),
     )
+    const settingsMerged = { ...DEFAULT_SETTINGS, ...(state.settings || {}) }
+    const periodOralEnabled = isClassOralEnabled(period.className, settingsMerged, classMarks)
+    const subjects = resolveClassSubjectsForMarks(period.className, settingsMerged, classMarks)
     return calculateClassResults(classStudents.map((item) => ({
       id: item.id,
       student: item,
       marks: subjects.map((subject) => {
-        const mark = classMarks.find((row) => String(row.studentId) === String(item.id) && row.subject === subject.subject)
+        const subLower = String(subject.subject || '').trim().toLowerCase()
+        const mark = classMarks.find((row) =>
+          matchesStudentId(row, item.id, item.regNo)
+          && String(row.subject || '').trim().toLowerCase() === subLower,
+        )
         return {
           subject: subject.subject,
           written: Number(mark?.written || 0),
-          oral: Number(mark?.oral || 0),
+          oral: periodOralEnabled ? Number(mark?.oral || 0) : 0,
           maxWritten: Number(subject.maxWritten),
-          maxOral: Number(subject.maxOral),
+          maxOral: periodOralEnabled ? Number(subject.maxOral || 0) : 0,
+          passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
         }
       }),
-    })), state.settings.grades || DEFAULT_SETTINGS.grades, state.settings.absentRule, {
-      overallPassPercentage: state.settings.passPercentage,
-      failedStudentsGetPosition: state.settings.failedStudentsGetPosition,
-      defaultSubjectPassPercent: state.settings.subjectPassPercentage ?? 33,
+    })), settingsMerged.grades || DEFAULT_SETTINGS.grades, settingsMerged.absentRule, {
+      overallPassPercentage: settingsMerged.passPercentage,
+      failedStudentsGetPosition: settingsMerged.failedStudentsGetPosition,
+      defaultSubjectPassPercent: settingsMerged.subjectPassPercentage ?? 33,
     })
       .filter((result) => String(result.id) === String(student.id))
       .map((result) => ({ ...result, session: period.session, term: period.term }))
@@ -3009,7 +3073,9 @@ export function ProfilePage({
   const siblingDiscountIndex = Number(state.settings.siblingDiscountChild ?? 3) - 1
   const isThirdSibling = studentSiblingIndex === siblingDiscountIndex
   const siblingDiscountEnabled = state.settings.siblingDiscountEnabled !== false
-  const classTuition = state.settings.feeRates?.[student.className] ?? DEFAULT_FEE_RATES[student.className] ?? student.classFee ?? 0
+  const classTuition = isNoFeeStudent(student, state?.settings)
+    ? 0
+    : (getStudentTuition(student, state?.settings, month) || student.classFee || 0)
   const paperFund = state.settings.paperFundRates?.[student.className] ?? state.settings.paperFundRate ?? 500
   const examFee = state.settings.examFeeRates?.[student.className] ?? state.settings.examFeeRate ?? 0
 
@@ -3082,7 +3148,7 @@ export function ProfilePage({
       />
 
       {/* Profile Header Hero Card */}
-      <Card className="p-6 md:p-8 bg-gradient-to-r from-blue-900 to-indigo-950 text-white rounded-2xl border-0 shadow-md">
+      <Card className="p-6 md:p-8 bg-gradient-to-br from-[#0b1f5c] via-[#1d4ed8] to-[#0284c7] text-white rounded-2xl border border-white/20 shadow-[0_18px_40px_-12px_rgba(29,78,216,0.45)]">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex flex-col sm:flex-row sm:items-center gap-5">
             <img
@@ -3269,7 +3335,7 @@ export function ProfilePage({
           accent="blue"
         />
         <StatCard
-          title="Month Fee Status"
+          title={`${month} Fee Status`}
           value={currentAccount.status}
           foot={`Received ${formatMoney(currentAccount.alreadyReceived)} · Remaining ${formatMoney(currentAccount.remaining)}`}
           icon={Activity}
@@ -3291,13 +3357,24 @@ export function ProfilePage({
         />
       </div>
 
+      {!isNoFeeStudent(student, state?.settings) && !student.tuitionWaived && currentAccount.status !== 'Paid' && Number(currentMonthBill?.tuition || 0) === 0 && Number(currentMonthBill?.charges || 0) === 0 && classTuition > 0 && (
+        <AlertBox type="warning" role="alert" title={`${month} Tuition Check`}>
+          <strong>{month}</strong> bill currently has <strong>Rs. 0 tuition</strong> saved (showing {formatMoney(currentMonthBill?.arrears || 0)} arrears only instead of +{formatMoney(classTuition)} tuition). Open <strong>Fee Register</strong> for {month} and click <strong>Recalculate bills</strong> to fix it.
+        </AlertBox>
+      )}
+
       {currentAccount.isOverpaid && (
-        <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-900">
-          <span>This student is overpaid for {month} (Received {formatMoney(currentAccount.alreadyReceived)} vs Payable {formatMoney(currentAccount.totalPayable)}).</span>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
-            Overpaid by {formatMoney(currentAccount.excessAmount)}
-          </span>
-        </div>
+        <AlertBox
+          type="error"
+          role="alert"
+          title="Overpaid Account"
+          message={`This student is overpaid for ${month} (Received ${formatMoney(currentAccount.alreadyReceived)} vs Payable ${formatMoney(currentAccount.totalPayable)}).`}
+          actions={(
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold">
+              Overpaid by {formatMoney(currentAccount.excessAmount)}
+            </span>
+          )}
+        />
       )}
 
       {/* Tabs navigation: 5 short tab names (Point J) */}
@@ -3439,7 +3516,7 @@ export function ProfilePage({
                     <TableCell className="text-right font-bold text-slate-900">{formatMoney(student.other || 0)}</TableCell>
                   </TableRow>
                   <TableRow className="bg-blue-50/60 font-black">
-                    <TableCell colSpan={3} className="text-blue-900 font-extrabold">Current Month Total Payable ({month})</TableCell>
+                    <TableCell colSpan={3} className="text-blue-900 font-extrabold">{month} Total Payable</TableCell>
                     <TableCell className="text-right text-[#1e3a8a] text-base font-black">
                       {formatMoney(currentMonthBill?.totalPayable || 0)}
                     </TableCell>
@@ -3462,7 +3539,7 @@ export function ProfilePage({
                   size="sm"
                   onClick={() => openVoucher(month, 'Student fee voucher')}
                 >
-                  Print Current Voucher
+                  Print {month} Voucher
                 </Button>
               </div>
             </CardHeader>
@@ -4029,7 +4106,7 @@ function FamilyPaymentModal({
           {isFullyPaid && (
             <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs font-bold flex items-center gap-2">
               <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-              <span>Fully paid · All billable students in this family have cleared dues for {month || 'this month'}.</span>
+              <span>Fully paid · All billable students in this family have cleared dues for {month || 'the selected month'}.</span>
             </div>
           )}
 
@@ -4067,22 +4144,21 @@ function FamilyPaymentModal({
           </div>
 
           {amountErrorMessage && (
-            <div
+            <AlertBox
+              type="error"
+              role="alert"
               data-error="exceeds-family-dues"
-              className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-lg flex items-center gap-2"
-            >
-              <AlertTriangle size={15} className="text-rose-600 shrink-0" />
-              <span>{amountErrorMessage}</span>
-            </div>
+              title="Invalid Payment Amount"
+              message={amountErrorMessage}
+            />
           )}
           {applyError && (
-            <div
+            <AlertBox
+              type="error"
               role="alert"
-              className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-lg flex items-center gap-2"
-            >
-              <AlertTriangle size={15} className="text-rose-600 shrink-0" />
-              <span>{applyError}</span>
-            </div>
+              title="Payment Could Not Be Applied"
+              message={applyError}
+            />
           )}
 
           <div className="text-xs text-slate-500 font-medium bg-blue-50/70 p-2.5 rounded-lg border border-blue-200">
@@ -4219,18 +4295,26 @@ function PaymentHistoryModal({ student, month, payments = [], totalPayable = 0, 
           </div>
 
           {excessAmount > 0 && (
-            <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold rounded-xl flex items-center justify-between gap-2">
-              <span>Received exceeds Total Payable. Owner can resolve in Reports → Fee audit.</span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
-                Overpaid by {formatMoney(excessAmount)}
-              </span>
-            </div>
+            <AlertBox
+              type="error"
+              role="alert"
+              title="Overpaid Account"
+              message="Received exceeds Total Payable. Owner can resolve in Reports → Fee audit."
+              actions={(
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold">
+                  Overpaid by {formatMoney(excessAmount)}
+                </span>
+              )}
+            />
           )}
 
           {actionError && (
-            <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold rounded-xl" role="alert">
-              {actionError}
-            </div>
+            <AlertBox
+              type="error"
+              role="alert"
+              title="Action Failed"
+              message={actionError}
+            />
           )}
 
           <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -4436,7 +4520,18 @@ export function FeeRegister({
     })
   }
 
-  const hasBillsThisMonth = (state?.bills || []).some((b) => b.month === month)
+  const monthSavedBills = useMemo(() => (state?.bills || []).filter((b) => b.month === month), [state?.bills, month])
+  const hasBillsThisMonth = monthSavedBills.length > 0
+  const { billedCountInScope, unbilledCountInScope } = useMemo(() => {
+    const billedIds = new Set(monthSavedBills.map((b) => String(b.studentId)))
+    let billed = 0
+    let unbilled = 0
+    for (const s of students) {
+      if (billedIds.has(String(s.id)) || billedIds.has(String(s.regNo))) billed += 1
+      else unbilled += 1
+    }
+    return { billedCountInScope: billed, unbilledCountInScope: unbilled }
+  }, [monthSavedBills, students])
   const targetDate = parseMonthYear(month)
   const today = useMemo(() => new Date(), [])
   const nextMonthDate = useMemo(() => new Date(today.getFullYear(), today.getMonth() + 1, 1), [today])
@@ -4733,7 +4828,7 @@ export function FeeRegister({
         })
         await refresh({ afterWrite: true }).catch(() => {})
       }
-      if (flash) flash(`Could not save payments: ${error.message}`, 'error')
+      if (flash) flash(`Could not save payments: ${formatFriendlyError(error)}`, 'error')
       if (throwOnError) throw error
       return false
     } finally {
@@ -4789,7 +4884,7 @@ export function FeeRegister({
       }
       setRecalculateModal({ changes, loading: false })
     } catch (err) {
-      if (flash) flash(`Could not preview bill recalculation: ${err.message}`, 'error')
+      if (flash) flash(`Could not preview bill recalculation: ${formatFriendlyError(err)}`, 'error')
     }
   }
 
@@ -4802,10 +4897,24 @@ export function FeeRegister({
       setRecalculateModal(null)
       if (flash) flash(`${res.updatedCount} bills recalculated for ${month}.`)
     } catch (err) {
-      if (flash) flash(`Recalculation failed: ${err.message}`, 'error')
+      if (flash) flash(`Recalculation failed: ${formatFriendlyError(err)}`, 'error')
       setRecalculateModal((prev) => ({ ...prev, loading: false }))
     }
   }
+
+  const missingTuitionStudents = useMemo(() => {
+    if (!hasBillsThisMonth) return []
+    const billByStudent = new Map(monthSavedBills.map((b) => [String(b.studentId), b]))
+    return allStudents.filter((s) => {
+      if (isNoFeeStudent(s, state?.settings) || s.tuitionWaived) return false
+      const saved = billByStudent.get(String(s.id)) || billByStudent.get(String(s.regNo))
+      if (!saved) return false
+      const acc = studentAccountData.get(s.id)
+      if (!acc || acc.isNoFee || acc.status === 'Paid') return false
+      const expectedTuition = getStudentTuition(s, state?.settings, month)
+      return expectedTuition > 0 && Number(saved.tuition || 0) === 0 && Number(saved.charges || 0) === 0
+    })
+  }, [hasBillsThisMonth, monthSavedBills, allStudents, state?.settings, studentAccountData, month])
 
   const summary = useMemo(() => {
     let totalExpected = 0
@@ -5006,7 +5115,7 @@ export function FeeRegister({
                   size="sm"
                   icon={RotateCcw}
                   onClick={handleRecalculateClick}
-                  title="Recalculate bills for this month to reflect updated settings"
+                  title={`Recalculate bills for ${month} to reflect updated settings`}
                 >
                   Recalculate bills
                 </Button>
@@ -5290,13 +5399,48 @@ export function FeeRegister({
                 icon={CircleDollarSign}
                 onClick={() => onMakeBills ? onMakeBills(month) : null}
               >
-                Make bills for this month
+                Make bills for {month}
               </Button>
             </div>
           )}
         </Card>
       ) : (
         <>
+          {missingTuitionStudents.length > 0 && (
+            <AlertBox
+              type="warning"
+              role="alert"
+              title={`${month} Tuition Verification Required`}
+              message={`${missingTuitionStudents.length} student${missingTuitionStudents.length === 1 ? '' : 's'} (${missingTuitionStudents.slice(0, 3).map((s) => s.name).join(', ')}${missingTuitionStudents.length > 3 ? ` +${missingTuitionStudents.length - 3} more` : ''}) ${missingTuitionStudents.length === 1 ? 'has' : 'have'} Rs. 0 tuition saved on their ${month} bill. Click Recalculate bills to apply current class fees.`}
+              actions={(
+                <Button variant="secondary" size="sm" icon={RotateCcw} onClick={handleRecalculateClick}>
+                  Recalculate {month} bills
+                </Button>
+              )}
+            />
+          )}
+
+          {unbilledCountInScope === 0 && students.length > 0 ? (
+            <AlertBox
+              type="success"
+              role="status"
+              title={`${month} Fee Ready`}
+              message={`Fee for ${month} is already generated (once per month). Your fee vouchers are ready — you can print them anytime from Bills & Print.`}
+            />
+          ) : unbilledCountInScope > 0 && (
+            <AlertBox
+              type="info"
+              role="status"
+              title={`${month} Bills Partially Ready`}
+              message={`${billedCountInScope} student${billedCountInScope === 1 ? '' : 's'} already billed for ${month}. ${unbilledCountInScope} newly added student${unbilledCountInScope === 1 ? '' : 's'} still need ${month} bills.`}
+              actions={(
+                <Button variant="primary" size="sm" icon={CircleDollarSign} onClick={() => onMakeBills ? onMakeBills(month) : null}>
+                  Generate missing ({unbilledCountInScope})
+                </Button>
+              )}
+            />
+          )}
+
           {/* Summary Cards with Click-to-filter */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div
@@ -5438,7 +5582,7 @@ export function FeeRegister({
                   <TableHeaderCell className="w-[260px]">Student / Family</TableHeaderCell>
                   <TableHeaderCell className="text-right w-[140px]">
                     <span className="inline-flex items-center gap-1">
-                      Charges this month
+                      {month} charges
                       <span title="Includes tuition, paper fund, exam fee, and other charges" className="text-blue-500">
                         <Info size={13} />
                       </span>
@@ -6206,7 +6350,7 @@ function GridToolbar({ month, setMonth, classes, classFilter, setClassFilter, co
   )
 }
 
-export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview, role, state }) {
+export function BillsPage({ students, month, setMonth, classFilter, classes, setClassFilter, bills, onMakeBills, onPreview, role, state, onOpenFeeRegister }) {
   const [eligibilityFilter, setEligibilityFilter] = useState('All eligible')
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedIds, setSelectedIds] = useState([])
@@ -6296,6 +6440,48 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
     setSelectedIds([])
   }
 
+  const savedMonthBills = useMemo(() => {
+    if (Array.isArray(state?.bills)) {
+      return state.bills.filter((b) => b.month === month)
+    }
+    return Array.from(bills?.values?.() || []).filter((b) => b && b.month === month)
+  }, [state?.bills, bills, month])
+
+  const { billedCountInScope, unbilledCountInScope } = useMemo(() => {
+    const billedIds = new Set(savedMonthBills.map((b) => String(b.studentId)))
+    let billed = 0
+    let unbilled = 0
+    for (const s of students) {
+      if (billedIds.has(String(s.id)) || billedIds.has(String(s.regNo))) billed += 1
+      else unbilled += 1
+    }
+    return { billedCountInScope: billed, unbilledCountInScope: unbilled }
+  }, [savedMonthBills, students])
+
+  const missingTuitionStudents = useMemo(() => {
+    const billByStudent = new Map(savedMonthBills.map((b) => [String(b.studentId), b]))
+    return students.filter((s) => {
+      if (isNoFeeStudent(s, state?.settings) || s.tuitionWaived) return false
+      const saved = billByStudent.get(String(s.id)) || billByStudent.get(String(s.regNo))
+      if (!saved) return false
+      const acc = resolveStudentMonthAccount({
+        student: s,
+        bill: saved,
+        payments: state?.payments || [],
+        settings: state?.settings,
+        month,
+        advanceCredits: state?.advanceCredits || [],
+      })
+      if (acc.noFee || acc.status === 'Paid') return false
+      const expectedTuition = getStudentTuition(s, state?.settings, month)
+      return expectedTuition > 0 && Number(saved.tuition || 0) === 0 && Number(saved.charges || 0) === 0
+    })
+  }, [savedMonthBills, students, state?.settings, state?.payments, state?.advanceCredits, month])
+
+  const allBillsGenerated = students.length > 0 && billedCountInScope > 0 && unbilledCountInScope === 0
+  const partialBillsGenerated = billedCountInScope > 0 && unbilledCountInScope > 0
+  const prevMonthLabel = previousMonthName(month) || 'the previous month'
+
   const selectedEligibleRows = eligibleRows.filter((r) => selectedSet.has(String(r.student.id)))
   const selectedEligibleStudents = selectedEligibleRows.map((r) => r.student)
   const everyonePaid = students.length > 0 && eligibleRows.length === 0 && paidRows.length > 0
@@ -6336,27 +6522,66 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
             payments={state?.payments || []}
           />
           <div className="billing-callout">
-            <div className="billing-symbol"><CircleDollarSign size={20} /></div>
+            <div className="billing-symbol">
+              {allBillsGenerated ? <CheckCircle2 size={20} className="text-emerald-600" /> : <CircleDollarSign size={20} />}
+            </div>
             <div>
-              <strong>Ready to prepare bills for {month}?</strong>
-              <p>Use the class fee rates and carry forward any remaining balance from last month.</p>
-              {isBeyondNextMonth && role !== 'Owner' && (
+              {allBillsGenerated ? (
+                <>
+                  <strong>Vouchers &amp; bills for {month} are already calculated and ready.</strong>
+                  <p>Fee for {month} can only be generated once per month. Your fee vouchers are ready — you can print them anytime below.</p>
+                </>
+              ) : partialBillsGenerated ? (
+                <>
+                  <strong>{billedCountInScope} bills ready for {month} ({unbilledCountInScope} remaining)</strong>
+                  <p>Existing bills stay locked. Generate bills only for the {unbilledCountInScope} unbilled student{unbilledCountInScope === 1 ? '' : 's'}, carrying forward balances from {prevMonthLabel}.</p>
+                </>
+              ) : (
+                <>
+                  <strong>Ready to prepare bills for {month}?</strong>
+                  <p>Use the class fee rates and carry forward any remaining balance from {prevMonthLabel}.</p>
+                </>
+              )}
+              {isBeyondNextMonth && role !== 'Owner' && !allBillsGenerated && (
                 <p className="text-xs text-amber-700 font-semibold mt-1">
                   Bills can only be generated up to next month ({nextMonthString}). To generate further in advance, ask School Owner to authorize.
                 </p>
               )}
             </div>
-            {isBeyondNextMonth && role !== 'Owner' ? (
+            {allBillsGenerated ? (
+              <button
+                type="button"
+                className="secondary-button opacity-80 cursor-not-allowed"
+                disabled
+                title={`Fee for ${month} is already generated. Print fee vouchers below.`}
+              >
+                <CheckCircle2 size={17} />Generated for {month}
+              </button>
+            ) : isBeyondNextMonth && role !== 'Owner' ? (
               <button className="primary-button opacity-50 cursor-not-allowed" disabled title={`Restricted to next month (${nextMonthString})`}>
-                <CircleDollarSign size={17} />Make bills
+                <CircleDollarSign size={17} />{partialBillsGenerated ? `Generate missing (${unbilledCountInScope})` : `Make bills for ${month}`}
               </button>
             ) : (
               <button className="primary-button" onClick={() => onMakeBills ? onMakeBills(month) : null}>
-                <CircleDollarSign size={17} />Make bills
+                <CircleDollarSign size={17} />{partialBillsGenerated ? `Generate missing (${unbilledCountInScope})` : `Make bills for ${month}`}
               </button>
             )}
           </div>
         </section>
+
+        {missingTuitionStudents.length > 0 && (
+          <AlertBox
+            type="warning"
+            role="alert"
+            title={`${month} Tuition Check Needed`}
+            message={`${missingTuitionStudents.length} student${missingTuitionStudents.length === 1 ? '' : 's'} (${missingTuitionStudents.slice(0, 3).map((s) => s.name).join(', ')}${missingTuitionStudents.length > 3 ? ` +${missingTuitionStudents.length - 3} more` : ''}) ${missingTuitionStudents.length === 1 ? 'has' : 'have'} Rs. 0 tuition saved on their ${month} bill. Open Fee Register and click Recalculate ${month} bills before printing vouchers.`}
+            actions={onOpenFeeRegister ? (
+              <Button variant="secondary" size="sm" icon={RotateCcw} onClick={onOpenFeeRegister}>
+                Open Fee Register
+              </Button>
+            ) : null}
+          />
+        )}
 
         <section className="panel grid-panel print-station">
           <div className="panel-heading">
@@ -6387,7 +6612,7 @@ export function BillsPage({ students, month, setMonth, classFilter, classes, set
           {everyonePaid && (
             <div className="p-4 my-3 bg-emerald-50 border border-emerald-300 rounded-xl text-sm text-emerald-900 font-bold flex items-center gap-2">
               <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-              <span>Everybody has paid for this month. No vouchers needed.</span>
+              <span>Everybody has paid for {month}. No vouchers needed.</span>
             </div>
           )}
 
@@ -6589,32 +6814,50 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     ...oralOverrides,
   }), [settings.oralMarksEnabledByClass, oralOverrides])
 
+  const effectiveSettings = useMemo(() => ({
+    ...settings,
+    oralMarksEnabledByClass: effectiveOralMap,
+  }), [settings, effectiveOralMap])
+
+  const termLower = String(term || '').trim().toLowerCase()
+  const sessionNorm = String(selectedSession || '').trim()
+  const classNormLower = String(className || '').trim().toLowerCase()
+
+  const marksForClass = (clsTarget) => {
+    const clsLower = String(clsTarget || '').trim().toLowerCase()
+    const clsStudentIdSet = new Set(
+      students
+        .filter((s) => String(s.className || '').trim().toLowerCase() === clsLower)
+        .flatMap((s) => [String(s.id || '').trim(), String(s.regNo || '').trim()].filter(Boolean)),
+    )
+    return state.marks.filter((mark) =>
+      String(mark.term || '').trim().toLowerCase() === termLower
+      && sessionsMatch(mark.session, sessionNorm)
+      && (String(mark.className || '').trim().toLowerCase() === clsLower
+        || clsStudentIdSet.has(String(mark.studentId || '').trim())),
+    )
+  }
+
   const classListForAll = useMemo(() => availableClasses.filter((c) => c !== 'All Classes'), [availableClasses])
   const oralMarksEnabled = className !== 'All Classes'
-    ? Boolean(effectiveOralMap[className])
-    : classListForAll.some((c) => Boolean(effectiveOralMap[c]))
+    ? isClassOralEnabled(className, effectiveSettings, marksForClass(className))
+    : classListForAll.some((c) => isClassOralEnabled(c, effectiveSettings, marksForClass(c)))
 
   const activeStudent = classStudents.find((student) => String(student.id) === String(selectedStudentId)) || classStudents[0]
   const activeSubjectClass = className !== 'All Classes' ? className : (activeStudent?.className || '')
-  const activeStudentOralEnabled = activeSubjectClass ? Boolean(effectiveOralMap[activeSubjectClass]) : false
-  const rawSubjects = settings.subjectsByClass?.[activeSubjectClass] || DEFAULT_SETTINGS.subjectsByClass?.[activeSubjectClass] || []
-  const subjects = rawSubjects.map((sub) => ({
-    ...sub,
-    maxOral: activeStudentOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
-  }))
-  const termLower = String(term || '').trim().toLowerCase()
-  const sessionNorm = String(selectedSession || '').trim()
-  const classNorm = String(className || '').trim()
+  const activeClassMarks = activeSubjectClass ? marksForClass(activeSubjectClass) : []
+  const activeStudentOralEnabled = activeSubjectClass ? isClassOralEnabled(activeSubjectClass, effectiveSettings, activeClassMarks) : false
+  const subjects = activeSubjectClass
+    ? resolveClassSubjectsForMarks(activeSubjectClass, effectiveSettings, activeClassMarks)
+    : []
   const activeSidStr = String(activeStudent?.id || '').trim()
   const activeRegStr = String(activeStudent?.regNo || '').trim()
-  const matchesStudentId = (mark, sid, regNo) => {
-    const mSid = String(mark?.studentId || '').trim()
-    return Boolean(mSid && (mSid === sid || (regNo && mSid === regNo)))
-  }
   const classMarks = state.marks.filter((mark) =>
-    (classNorm === 'All Classes' || String(mark.className || '').trim() === classNorm)
+    (className === 'All Classes'
+      || String(mark.className || '').trim().toLowerCase() === classNormLower
+      || classStudents.some((st) => matchesStudentId(mark, st.id, st.regNo)))
     && String(mark.term || '').trim().toLowerCase() === termLower
-    && String(mark.session || sessionNorm).trim() === sessionNorm,
+    && sessionsMatch(mark.session, sessionNorm),
   )
   const baseSelectionKey = `${className}|${term}|${selectedSession}|${activeStudent?.id || ''}`
   const readRows = () => subjects.map((subject) => {
@@ -6623,7 +6866,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       matchesStudentId(mark, activeSidStr, activeRegStr)
       && String(mark.subject || '').trim().toLowerCase() === subLower,
     )
-    const effectiveMaxOral = activeStudentOralEnabled ? (Number(subject.maxOral) > 0 ? Number(subject.maxOral) : 50) : 0
+    const effectiveMaxOral = activeStudentOralEnabled ? Number(subject.maxOral || 0) : 0
     return {
       subject: subject.subject,
       written: existing?.written === undefined ? '' : String(existing.written),
@@ -6771,12 +7014,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   }
 
   const classResults = calculateClassResults(classStudents.map((student) => {
-    const studentOralEnabled = Boolean(effectiveOralMap[student.className])
-    const rawStudentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || rawSubjects
-    const studentSubjects = rawStudentSubjects.map((sub) => ({
-      ...sub,
-      maxOral: studentOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
-    }))
+    const stuMarksList = marksForClass(student.className)
+    const studentOralEnabled = isClassOralEnabled(student.className, effectiveSettings, stuMarksList)
+    const studentSubjects = resolveClassSubjectsForMarks(student.className, effectiveSettings, stuMarksList, subjects)
     return {
       id: student.id,
       student,
@@ -6789,7 +7029,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               matchesStudentId(entry, String(student.id || '').trim(), String(student.regNo || '').trim())
               && String(entry.subject || '').trim().toLowerCase() === subLower
               && String(entry.term || '').trim().toLowerCase() === termLower
-              && String(entry.session || sessionNorm).trim() === sessionNorm,
+              && sessionsMatch(entry.session, sessionNorm),
             )
         const hasEntered = isSelected
           ? Boolean(mark && (mark.absent || mark.written !== '' || Number(mark.oral || 0) > 0))
@@ -6799,7 +7039,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
           written: Number(mark?.written || 0),
           oral: studentOralEnabled ? Number(mark?.oral || 0) : 0,
           maxWritten: Number(subject.maxWritten),
-          maxOral: studentOralEnabled ? Number(subject.maxOral) : 0,
+          maxOral: studentOralEnabled ? Number(subject.maxOral || 0) : 0,
           passMarks: subject.passMarks !== undefined ? Number(subject.passMarks) : undefined,
           absent: Boolean(mark?.absent || mark?.wholeTermAbsent),
           hasEntered,
@@ -6823,10 +7063,11 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
 
     for (const student of targetStudents) {
       const res = targetResults.find((r) => String(r.id) === String(student.id))
-      const studentSubjects = settings.subjectsByClass?.[student.className] || DEFAULT_SETTINGS.subjectsByClass?.[student.className] || subjects
+      const studentSubjects = lookupSubjectsForClass(effectiveSettings, student.className)
+      const activeSubs = studentSubjects.length ? studentSubjects : subjects
       const enteredSubjects = (res?.marks || []).filter((m) => m.hasEntered || m.isAbsent || m.written > 0 || m.oral > 0)
       if (enteredSubjects.length > 0) anyEntered = true
-      if (enteredSubjects.length > 0 && enteredSubjects.length < studentSubjects.length && !partialStudent) {
+      if (enteredSubjects.length > 0 && enteredSubjects.length < activeSubs.length && !partialStudent) {
         partialStudent = student
         partialCount = enteredSubjects.length
       }
@@ -6842,12 +7083,13 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     }
 
     if (partialStudent) {
-      const studentSubjects = settings.subjectsByClass?.[partialStudent.className] || DEFAULT_SETTINGS.subjectsByClass?.[partialStudent.className] || subjects
+      const studentSubjects = lookupSubjectsForClass(effectiveSettings, partialStudent.className)
+      const activeSubs = studentSubjects.length ? studentSubjects : subjects
       setMissingMarksModal({
         type: 'partial',
         studentName: partialStudent.name,
         enteredCount: partialCount,
-        totalCount: studentSubjects.length,
+        totalCount: activeSubs.length,
         targetStudents,
         targetResults,
       })
@@ -6902,9 +7144,11 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         const existing = state.marks.find((item) =>
           matchesStudentId(item, activeSidStr, activeRegStr)
           && String(item.term || '').trim().toLowerCase() === termLower
-          && String(item.session || sessionNorm).trim() === sessionNorm
+          && sessionsMatch(item.session, sessionNorm)
           && String(item.subject || '').trim().toLowerCase() === subLower,
         )
+        const writtenVal = mark.absent ? 0 : Number(mark.written || 0)
+        const oralVal = (mark.absent || Number(mark.maxOral || 0) <= 0) ? 0 : Number(mark.oral || 0)
         return {
           ...existing,
           id: existing?.id || `${activeStudent.id}-${selectedSession}-${term}-${mark.subject}`,
@@ -6913,8 +7157,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
           session: selectedSession,
           term,
           subject: mark.subject,
-          written: mark.absent ? 0 : Number(mark.written || 0),
-          oral: (mark.absent || Number(mark.maxOral || 0) <= 0) ? 0 : Number(mark.oral || 0),
+          written: writtenVal,
+          oral: oralVal,
+          total: writtenVal + oralVal,
           maxWritten: mark.maxWritten,
           maxOral: mark.maxOral,
           absent: mark.absent,
@@ -7593,24 +7838,23 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 </thead>
                 <tbody>
                   {availableClasses.filter((c) => c !== 'All Classes').map((clsName) => {
-                    const clsStudents = students.filter((s) => s.className === clsName)
-                    const clsOralEnabled = Boolean(effectiveOralMap[clsName])
-                    const clsSubs = settings.subjectsByClass?.[clsName] || DEFAULT_SETTINGS.subjectsByClass?.[clsName] || []
+                    const clsStudents = students.filter((s) => String(s.className || '').trim().toLowerCase() === String(clsName || '').trim().toLowerCase())
+                    const clsMarksList = marksForClass(clsName)
+                    const clsOralEnabled = isClassOralEnabled(clsName, effectiveSettings, clsMarksList)
+                    const clsSubs = resolveClassSubjectsForMarks(clsName, effectiveSettings, clsMarksList)
                     const clsResults = calculateClassResults(clsStudents.map((st) => {
                       const marks = clsSubs.map((sub) => {
                         const subLower = String(sub.subject || '').trim().toLowerCase()
-                        const m = state.marks.find((entry) =>
-                          String(entry.studentId) === String(st.id)
-                          && String(entry.subject || '').trim().toLowerCase() === subLower
-                          && String(entry.term || '').trim().toLowerCase() === termLower
-                          && String(entry.session || selectedSession) === String(selectedSession),
+                        const m = clsMarksList.find((entry) =>
+                          matchesStudentId(entry, st.id, st.regNo)
+                          && String(entry.subject || '').trim().toLowerCase() === subLower,
                         )
                         return {
                           subject: sub.subject,
                           written: Number(m?.written || 0),
                           oral: clsOralEnabled ? Number(m?.oral || 0) : 0,
                           maxWritten: Number(sub.maxWritten),
-                          maxOral: clsOralEnabled ? (Number(sub.maxOral) > 0 ? Number(sub.maxOral) : 50) : 0,
+                          maxOral: clsOralEnabled ? Number(sub.maxOral || 0) : 0,
                           passMarks: sub.passMarks !== undefined ? Number(sub.passMarks) : undefined,
                           absent: Boolean(m?.absent || m?.wholeTermAbsent),
                         }
@@ -7748,6 +7992,8 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
 
   const configuredClasses = state.settings.classOrder || DEFAULT_SETTINGS.classOrder
   const classList = mergeClassOrder(configuredClasses, students.map((student) => student.className))
+  const promotionClassList = [...classList].reverse()
+  const seniorMostClass = promotionClassList[0] || ''
   const fromIndex = fromClass ? classList.indexOf(fromClass) : -1
   const targetClass = fromIndex >= 0
     ? (fromIndex < classList.length - 1 ? classList[fromIndex + 1] : 'Passed Out')
@@ -7883,6 +8129,17 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
         }
       />
 
+      <AlertBox
+        type="info"
+        role="status"
+        title="Start Promotion from the Senior-Most Class First"
+        message={
+          promotionClassList.length > 1
+            ? `Always start annual promotion from your senior-most class (${seniorMostClass}) and work downward step by step (${promotionClassList.slice(0, 4).join(' → ')}${promotionClassList.length > 4 ? ' → …' : ''}). Promoting higher classes first clears each destination class so students from different classes never mix.`
+            : 'Always start annual promotion from your senior-most class first and move downward step by step.'
+        }
+      />
+
       {/* Class Academic Year & Promotion Status Card */}
       <Card>
         <CardHeader className="border-b border-slate-100 pb-3">
@@ -7890,7 +8147,7 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
             <div>
               <CardTitle>Class Academic Status & History</CardTitle>
               <CardDescription>
-                Academic years are tracked independently per class. Select classes to promote from highest class downward.
+                Listed from senior-most class downward. Select classes to promote from {seniorMostClass || 'highest class'} down.
               </CardDescription>
             </div>
             {selectedClasses.length > 0 && (
@@ -7920,8 +8177,8 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
               <TableRow>
                 <TableHeaderCell className="w-12 text-center">
                   <Checkbox
-                    checked={selectedClasses.length === classList.length && classList.length > 0}
-                    onChange={(checked) => setSelectedClasses(checked ? [...classList] : [])}
+                    checked={selectedClasses.length === promotionClassList.length && promotionClassList.length > 0}
+                    onChange={(checked) => setSelectedClasses(checked ? [...promotionClassList] : [])}
                     aria-label="Select all classes"
                   />
                 </TableHeaderCell>
@@ -7933,7 +8190,7 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
               </TableRow>
             </TableHead>
             <TableBody>
-              {classList.map((clsName, index) => {
+              {promotionClassList.map((clsName, index) => {
                 const classYear = state.settings.classAcademicYears?.[clsName] || state.settings.sessionLabel || '2026-27'
                 const promoRecord = state.settings.classPromotions?.[clsName]
                 const count = students.filter((s) => s.className === clsName && (s.status || 'Active') === 'Active').length
@@ -8026,8 +8283,8 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
                   setOwnerOverride(false)
                 }}
               >
-                <option value="">Choose class...</option>
-                {classList.map((c) => (
+                <option value="">Choose class (start with {seniorMostClass || 'senior-most'})...</option>
+                {promotionClassList.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </Select>
@@ -8063,34 +8320,31 @@ export function PromotionPage({ students, state, onSave, refresh, flash, role = 
 
         {/* Warning Safeguard: Destination Class Unpromoted */}
         {destHasUnpromoted && (
-          <div className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-sm">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="text-amber-600 flex-shrink-0 mt-0.5" size={20} />
-              <div className="space-y-1.5 flex-1">
-                <strong className="block text-amber-950 font-bold">
-                  Class {targetClass} still has {destinationStudents.length} students; promote Class {targetClass} first.
-                </strong>
-                <p className="text-xs text-amber-800">
-                  To prevent merging new students into an unpromoted class, promote the higher class ({targetClass}) first.
-                </p>
-                {role === 'Owner' ? (
-                  <label className="flex items-center gap-2 pt-1 font-bold text-xs text-amber-950 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ownerOverride}
-                      onChange={(e) => setOwnerOverride(e.target.checked)}
-                      className="rounded border-amber-400 text-blue-600 focus:ring-amber-500"
-                    />
-                    I understand, override and promote anyway as School Owner
-                  </label>
-                ) : (
-                  <p className="text-xs font-bold text-amber-700">
-                    Administrator cannot bypass this safeguard. Only the School Owner can override.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
+          <AlertBox
+            type="warning"
+            role="alert"
+            className="mt-4"
+            title={`Promote Class ${targetClass} first (${destinationStudents.length} students currently in ${targetClass})`}
+          >
+            <p className="mb-1.5">
+              To prevent merging new students into an unpromoted class, always promote from the senior-most class downward ({targetClass} before {fromClass}).
+            </p>
+            {role === 'Owner' ? (
+              <label className="flex items-center gap-2 pt-1 font-bold text-xs text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ownerOverride}
+                  onChange={(e) => setOwnerOverride(e.target.checked)}
+                  className="rounded border-amber-400 text-blue-600 focus:ring-amber-500"
+                />
+                I understand, override and promote anyway as School Owner
+              </label>
+            ) : (
+              <p className="text-xs font-bold text-amber-800">
+                Administrator cannot bypass this safeguard. Only the School Owner can override.
+              </p>
+            )}
+          </AlertBox>
         )}
 
         {fromClass && (
@@ -8826,25 +9080,49 @@ export function HistoryPage({ history, historyTrimmed = false, totalHistoryCount
   )
 }
 
-function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = Object.keys(DEFAULT_FEE_RATES), defaultSubjectPassPercent = 33 }) {
+function SubjectsConfigEditor({ subjectsByClass, oralMarksEnabledByClass = {}, onChange, onOralChange, flash, classNames = Object.keys(DEFAULT_FEE_RATES), defaultSubjectPassPercent = 33 }) {
   const [className, setClassName] = useState(classNames[0] || 'Nursery')
   const subjects = subjectsByClass[className] || []
   const passRatio = Math.max(0, Math.min(100, Number(defaultSubjectPassPercent ?? 33))) / 100
+  const explicitOral = lookupOralFlagForClass(oralMarksEnabledByClass, className)
+  const classHasOral = explicitOral.hasExplicit
+    ? explicitOral.value
+    : subjects.some((s) => Number(s.maxOral || 0) > 0)
 
-  const update = (index, changes) => onChange({
-    ...subjectsByClass,
-    [className]: subjects.map((subject, row) => row === index ? { ...subject, ...changes } : subject),
-  })
+  const update = (index, changes) => {
+    const nextSubjects = subjects.map((subject, row) => {
+      if (row !== index) return subject
+      const updated = { ...subject, ...changes }
+      if (changes.maxWritten !== undefined || changes.maxOral !== undefined) {
+        const prevMax = Number(subject.maxWritten || 0) + Number(subject.maxOral || 0)
+        const nextMax = Number(updated.maxWritten || 0) + Number(updated.maxOral || 0)
+        if (subject.passMarks === undefined || Number(subject.passMarks) === Math.floor(prevMax * passRatio)) {
+          updated.passMarks = undefined
+        } else if (nextMax !== prevMax) {
+          updated.passMarks = Math.min(Number(updated.passMarks), nextMax)
+        }
+      }
+      return updated
+    })
+    onChange({ ...subjectsByClass, [className]: nextSubjects })
+    if (changes.maxOral !== undefined && onOralChange) {
+      onOralChange(className, nextSubjects.some((s) => Number(s.maxOral || 0) > 0))
+    }
+  }
 
   const add = () => onChange({
     ...subjectsByClass,
-    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: 50, passMarks: Math.floor(150 * passRatio), order: subjects.length + 1 }],
+    [className]: [...subjects, { subject: '', maxWritten: 100, maxOral: classHasOral ? 50 : 0, order: subjects.length + 1 }],
   })
 
   const remove = (index) => {
     const subject = subjects[index]
     if (!window.confirm(`Delete “${subject.subject || 'this subject'}” from ${className}? Marks already entered will remain saved, but will no longer be included in this class’s results.`)) return
-    onChange({ ...subjectsByClass, [className]: subjects.filter((_, row) => row !== index) })
+    const nextSubjects = subjects.filter((_, row) => row !== index)
+    onChange({ ...subjectsByClass, [className]: nextSubjects })
+    if (onOralChange && !nextSubjects.some((s) => Number(s.maxOral || 0) > 0)) {
+      onOralChange(className, false)
+    }
   }
 
   const move = (index, direction) => {
@@ -8855,17 +9133,19 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
     onChange({ ...subjectsByClass, [className]: reordered.map((subject, row) => ({ ...subject, order: row + 1 })) })
   }
 
-  const classHasOral = subjects.some((s) => Number(s.maxOral || 0) > 0)
   const toggleClassOral = (enabled) => {
     onChange({
       ...subjectsByClass,
       [className]: subjects.map((s) => {
+        const prevTotal = Number(s.maxWritten || 0) + Number(s.maxOral || 0)
         const nextOral = enabled ? (Number(s.maxOral || 0) > 0 ? Number(s.maxOral) : 50) : 0
         const nextTotal = Number(s.maxWritten || 0) + nextOral
-        const adjustedPass = s.passMarks !== undefined ? Math.min(Number(s.passMarks), nextTotal) : Math.floor(nextTotal * passRatio)
+        const hadManualPass = s.passMarks !== undefined && s.passMarks !== null && Number(s.passMarks) !== Math.floor(prevTotal * passRatio)
+        const adjustedPass = hadManualPass ? Math.min(Number(s.passMarks), nextTotal) : undefined
         return { ...s, maxOral: nextOral, passMarks: adjustedPass }
       }),
     })
+    if (onOralChange) onOralChange(className, enabled)
   }
 
   return (
@@ -8933,14 +9213,14 @@ function SubjectsConfigEditor({ subjectsByClass, onChange, flash, classNames = O
                   <TableCell>
                     <NumberField
                       aria-label={`${subject.subject || 'Subject'} maximum oral marks`}
-                      value={subject.maxOral}
+                      value={classHasOral ? subject.maxOral : 0}
                       onChange={(e) => update(index, { maxOral: Number(e.target.value || 0) })}
                     />
                   </TableCell>
                   <TableCell>
                     <NumberField
                       aria-label={`${subject.subject || 'Subject'} pass marks`}
-                      value={subject.passMarks !== undefined ? subject.passMarks : Math.floor((Number(subject.maxWritten || 0) + Number(subject.maxOral || 0)) * passRatio)}
+                      value={subject.passMarks !== undefined ? subject.passMarks : Math.floor((Number(subject.maxWritten || 0) + (classHasOral ? Number(subject.maxOral || 0) : 0)) * passRatio)}
                       onChange={(e) => update(index, { passMarks: Number(e.target.value || 0) })}
                     />
                   </TableCell>
@@ -9032,7 +9312,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     Fees: ['feeRates', 'paperFundRates', 'examFeeRates'],
     'Paper fund months': ['paperFundMonths', 'examFeeMonths'],
     'Discounts and No Fee': ['siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses'],
-    Results: ['subjectsByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule'],
+    Results: ['subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule'],
     Numbering: ['regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter'],
     Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote'],
     'Users and security': ['sessionTimeoutMinutes', 'rememberMe'],
@@ -9575,23 +9855,24 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   <div className="sm:col-span-2 space-y-2">
                     <label htmlFor="school-logo-input" className="text-xs md:text-sm font-bold text-slate-700">School logo</label>
                     <div className="flex items-center gap-4">
-                      {draft.logo ? (
-                        <img src={draft.logo} alt="School logo preview" className="w-16 h-16 object-contain rounded-xl border border-slate-200 bg-white p-1" />
-                      ) : (
-                        <div className="w-16 h-16 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-slate-400 text-xs text-center">
-                          No Logo
+                      <img src={draft.logo || '/ams_logo.png'} alt="School logo preview" className="w-16 h-16 object-contain shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            id="school-logo-input"
+                            type="file"
+                            aria-label="School logo"
+                            accept="image/*"
+                            className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                            onChange={(e) => loadLogo(e.target.files?.[0])}
+                          />
+                          {draft.logo && (
+                            <Button variant="secondary" size="sm" onClick={() => update('logo', '')}>
+                              Reset to default logo
+                            </Button>
+                          )}
                         </div>
-                      )}
-                      <div className="flex-1">
-                        <input
-                          id="school-logo-input"
-                          type="file"
-                          aria-label="School logo"
-                          accept="image/*"
-                          className="text-sm file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                          onChange={(e) => loadLogo(e.target.files?.[0])}
-                        />
-                        <p className="text-xs text-slate-500 mt-1">PNG or JPEG up to 512px. Appears on headers, fee slips, and result cards.</p>
+                        <p className="text-xs text-slate-500">PNG or JPEG up to 512px. Appears on headers, fee slips, and result cards.</p>
                       </div>
                     </div>
                   </div>
@@ -9844,8 +10125,10 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   <SubjectsConfigEditor
                     classNames={classOrder}
                     subjectsByClass={draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass}
+                    oralMarksEnabledByClass={draft.oralMarksEnabledByClass || {}}
                     defaultSubjectPassPercent={Number(draft.subjectPassPercentage ?? 33)}
                     onChange={(val) => update('subjectsByClass', val)}
+                    onOralChange={(cls, enabled) => update('oralMarksEnabledByClass', { ...(draft.oralMarksEnabledByClass || {}), [cls]: enabled })}
                     flash={flash}
                   />
 
@@ -9896,10 +10179,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                       return (
                         <>
                           {!gradeValidation.valid && (
-                            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-xl flex items-center gap-2" role="alert">
-                              <AlertCircle size={16} className="shrink-0" />
-                              <span>{gradeValidation.error}</span>
-                            </div>
+                            <AlertBox type="error" role="alert" title="Invalid Grade Scale" message={gradeValidation.error} />
                           )}
                           <DataTable>
                             <TableHead>
@@ -10829,20 +11109,14 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
 
                         {diag && (
                           <div className="space-y-4">
-                            <div
-                              className={`p-4 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
-                                diag.connected
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                                  : 'bg-rose-50 border-rose-200 text-rose-900'
-                              }`}
+                            <AlertBox
+                              type={diag.connected ? 'success' : 'error'}
                               role={diag.connected ? 'status' : 'alert'}
-                            >
-                              <span>
-                                {diag.connected
-                                  ? `Connected cleanly · Script v${diag.version || 'unknown'} · Sheets ${diag.sheetsReady ? 'Ready' : 'Not initialized'}`
-                                  : (diag.message || 'Connection test failed.')}
-                              </span>
-                            </div>
+                              title={diag.connected ? 'Google Sheet Connected' : 'Connection Check Failed'}
+                              message={diag.connected
+                                ? `Connected cleanly · Script v${diag.version || 'unknown'} · Sheets ${diag.sheetsReady ? 'Ready' : 'Not initialized'}`
+                                : (diag.message || 'Connection test failed.')}
+                            />
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               {[
@@ -10964,9 +11238,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                 required
               />
               {addClassError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800" role="alert">
-                  {addClassError}
-                </div>
+                <AlertBox type="error" role="alert" title="Cannot Add Class" message={addClassError} />
               )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="secondary" onClick={() => setShowAddClassModal(false)}>Cancel</Button>

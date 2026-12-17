@@ -99,6 +99,7 @@ const COLLECTIONS = {
   subjects: 'Subjects_Config', marks: 'Marks', users: 'Users', history: 'Activity_History',
 };
 const SCHOOL_CLASSES = ['Nursery', 'KG', 'PGJ', 'PGS', 'PGL', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+const DEFAULT_FEE_RATES = { Nursery: 1200, KG: 1200, PGJ: 1200, PGS: 1200, PGL: 1200, One: 1500, Two: 1500, Three: 1500, Four: 1500, Five: 1500, Six: 1500, Seven: 1500, Eight: 1800, Nine: 2000, Ten: 2000 };
 const DEFAULT_SUBJECTS = [
   { subject: 'English', maxWritten: 100, maxOral: 50 },
   { subject: 'Mathematics', maxWritten: 100, maxOral: 50 },
@@ -1435,7 +1436,9 @@ function buildBillingContext_(tz) {
     if (sid && sname) studentNameById[sid] = sname;
   });
   _studentNameCache = Object.assign({}, _studentNameCache || {}, studentNameById);
-  const activeStudents = allStudents.filter(function (s) { return s.Status === 'Active'; });
+  const activeStudents = allStudents.filter(function (s) {
+    return String(s.Status || 'Active').trim().toLowerCase() === 'active';
+  });
   const activeStudentsByFamily = {};
   activeStudents.forEach(function (item) {
     const fid = String(item.Family_ID || '');
@@ -1449,7 +1452,8 @@ function buildBillingContext_(tz) {
   });
 
   const storedRates = records(feeSheet).reduce(function (result, item) {
-    if (item.Class) result[item.Class] = Number(item.Base_Tuition_Fee || 0);
+    const cls = String(item.Class || '').trim();
+    if (cls) result[cls] = Number(item.Base_Tuition_Fee || 0);
     return result;
   }, {});
 
@@ -1567,10 +1571,29 @@ function findLatestPriorBillInContext_(ctx, studentId, targetMonth) {
   return best ? best.entry.record : null;
 }
 
+function lookupClassRate_(ratesObj, className) {
+  if (!ratesObj || typeof ratesObj !== 'object') return undefined;
+  const raw = String(className || '');
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (ratesObj[raw] !== undefined && ratesObj[raw] !== '') return Number(ratesObj[raw]);
+  if (ratesObj[trimmed] !== undefined && ratesObj[trimmed] !== '') return Number(ratesObj[trimmed]);
+  const lower = trimmed.toLowerCase();
+  const keys = Object.keys(ratesObj);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (String(k || '').trim().toLowerCase() === lower && ratesObj[k] !== undefined && ratesObj[k] !== '') {
+      return Number(ratesObj[k]);
+    }
+  }
+  return undefined;
+}
+
 function calculateBillFromContext_(student, month, ctx, consumeReceipt) {
   const cleanMonth = normalizeMonthLabel_(month, ctx.tz);
   const studentFamilyId = String(student.Family_ID || '');
   const studentId = String(student.Student_ID || '');
+  const studentClass = String(student.Class || student.className || '').trim();
   const family = ctx.activeStudentsByFamily[studentFamilyId] || [];
   const position = family.findIndex(function (item) { return String(item.Student_ID) === studentId; });
   const settings = ctx.settings;
@@ -1580,10 +1603,15 @@ function calculateBillFromContext_(student, month, ctx, consumeReceipt) {
     return entry.effectiveFrom && monthKey(entry.effectiveFrom, ctx.tz) <= billMonth;
   }).sort(function (a, b) { return monthKey(a.effectiveFrom, ctx.tz).localeCompare(monthKey(b.effectiveFrom, ctx.tz)); }).pop();
 
-  const rates = matchingRate && matchingRate.feeRates ? matchingRate.feeRates : ctx.storedRates;
+  const historyRates = matchingRate && matchingRate.feeRates ? matchingRate.feeRates : null;
   const noFee = isStudentNoFee_(student, settings);
   const rawDiscountNum = parseFloat(String(student.Discount_Percent || '0').replace(/%/g, '').trim()) || 0;
-  const tuition = Number(rates[student.Class] || 0);
+  const tuitionResolved = lookupClassRate_(historyRates, studentClass);
+  const storedTuition = lookupClassRate_(ctx.storedRates, studentClass);
+  const defaultTuition = lookupClassRate_(DEFAULT_FEE_RATES, studentClass);
+  const tuition = Number(
+    (tuitionResolved !== undefined ? tuitionResolved : (storedTuition !== undefined ? storedTuition : defaultTuition)) || 0
+  );
   const maximumDiscount = Math.max(0, Math.min(100, Number(settings.maxDiscountPercent || 100)));
   const discountPercent = Math.min(maximumDiscount, Math.max(0, rawDiscountNum));
   const siblingChild = Math.max(1, Number(settings.siblingDiscountChild || 3));
@@ -1595,13 +1623,17 @@ function calculateBillFromContext_(student, month, ctx, consumeReceipt) {
   const siblingDiscount = noFee ? 0 : Math.round(tuition * effectivePct / 100);
 
   const monthName = cleanMonth.split(' ')[0].toLowerCase();
-  const paperRates = matchingRate && matchingRate.paperFundRates ? matchingRate.paperFundRates : ctx.paperRatesSetting;
-  const examRates = matchingRate && matchingRate.examFeeRates ? matchingRate.examFeeRates : ctx.examRatesSetting;
+  const historyPaper = matchingRate && matchingRate.paperFundRates ? matchingRate.paperFundRates : null;
+  const historyExam = matchingRate && matchingRate.examFeeRates ? matchingRate.examFeeRates : null;
+  const paperRateResolved = lookupClassRate_(historyPaper, studentClass);
+  const storedPaperRate = lookupClassRate_(ctx.paperRatesSetting, studentClass);
+  const examRateResolved = lookupClassRate_(historyExam, studentClass);
+  const storedExamRate = lookupClassRate_(ctx.examRatesSetting, studentClass);
   const paperFund = !noFee && Array.isArray(ctx.paperMonths) && ctx.paperMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
-    ? Number(paperRates[student.Class] ?? settings.paperFundRate ?? settings.Paper_Fund_Rate ?? 0)
+    ? Number((paperRateResolved !== undefined ? paperRateResolved : (storedPaperRate !== undefined ? storedPaperRate : (settings.paperFundRate ?? settings.Paper_Fund_Rate ?? 0))) || 0)
     : 0;
   const examFee = !noFee && Array.isArray(ctx.examMonths) && ctx.examMonths.some(function (item) { return String(item).toLowerCase() === monthName; })
-    ? Number(examRates[student.Class] ?? settings.examFeeRate ?? settings.Exam_Fee_Rate ?? 0)
+    ? Number((examRateResolved !== undefined ? examRateResolved : (storedExamRate !== undefined ? storedExamRate : (settings.examFeeRate ?? settings.Exam_Fee_Rate ?? 0))) || 0)
     : 0;
 
   const prevBill = findLatestPriorBillInContext_(ctx, studentId, cleanMonth);
@@ -1640,17 +1672,22 @@ function generateBills(data, identity) {
   const month = normalizeMonthLabel_(data.month || '', ctx.tz);
   if (!month) throw new Error('Choose a month before making bills.');
 
+  const filterClass = String(data.className || '').trim();
   const students = ctx.activeStudents.filter(function (student) {
-    return !data.className || student.Class === data.className;
+    return !filterClass || String(student.Class || '').trim().toLowerCase() === filterClass.toLowerCase();
   });
 
   const newRows = [];
   const logEntries = [];
   let generated = 0;
+  let existingCount = 0;
 
   students.forEach(function (student) {
     const sid = String(student.Student_ID);
-    if (findStudentBillInContext_(ctx, sid, month)) return;
+    if (findStudentBillInContext_(ctx, sid, month)) {
+      existingCount += 1;
+      return;
+    }
     const ledgerId = sid + '-' + month.replace(/\s+/g, '-');
     const row = calculateBillFromContext_(student, month, ctx, true);
     row.Ledger_ID = ledgerId;
@@ -1685,7 +1722,12 @@ function generateBills(data, identity) {
       }
     }
   }
-  return { generated: generated, month: month };
+  return {
+    generated: generated,
+    existingCount: existingCount,
+    alreadyGenerated: generated === 0 && existingCount > 0,
+    month: month,
+  };
 }
 
 function calculateBill(student, month) {
@@ -2026,6 +2068,20 @@ function recordPaymentsBatch(data, identity) {
   };
 }
 
+function lookupClassFlag_(mapObj, className) {
+  if (!mapObj || typeof mapObj !== 'object') return { hasExplicit: false, value: false };
+  const target = String(className || '').trim().toLowerCase();
+  if (!target) return { hasExplicit: false, value: false };
+  const keys = Object.keys(mapObj);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (String(keys[i] || '').trim().toLowerCase() === target) {
+      const val = mapObj[keys[i]];
+      return { hasExplicit: true, value: val === true || String(val).toLowerCase() === 'true' };
+    }
+  }
+  return { hasExplicit: false, value: false };
+}
+
 function saveMarks(data, identity) {
   const marks = Array.isArray(data.marks) ? data.marks : [data.record || data];
   if (!marks.length) throw new Error('There are no marks to save.');
@@ -2039,41 +2095,58 @@ function saveMarks(data, identity) {
 
   const prepared = marks.map(function (source) {
     const mark = Object.assign({}, source);
+    mark.studentId = String(mark.studentId || '').trim();
     mark.className = String(mark.className || mark.Class || '').trim();
+    mark.term = String(mark.term || '').trim();
+    mark.subject = String(mark.subject || '').trim();
+    const classLower = mark.className.toLowerCase();
+    const subLower = mark.subject.toLowerCase();
     const written = Number(mark.written || 0);
     const oral = Number(mark.oral || 0);
-    let subject = subjectRows.find(function (item) {
-      return String(item.Class || '').trim() === mark.className
-        && String(item.Subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
+    const classConfiguredRows = subjectRows.filter(function (item) {
+      return String(item.Class || '').trim().toLowerCase() === classLower;
     });
-    const classHasConfiguredSubjects = subjectRows.some(function (item) {
-      return String(item.Class || '').trim() === mark.className;
+    let subject = classConfiguredRows.find(function (item) {
+      return String(item.Subject || '').trim().toLowerCase() === subLower;
     });
-    if (!subject && !classHasConfiguredSubjects) {
+    if (!subject && !classConfiguredRows.length) {
       const cfg = DEFAULT_SUBJECTS.find(function (s) {
-        return String(s.subject || '').trim().toLowerCase() === String(mark.subject || '').trim().toLowerCase();
+        return String(s.subject || '').trim().toLowerCase() === subLower;
       });
       if (cfg) {
         subject = { Class: mark.className, Subject: cfg.subject, Max_Written: cfg.maxWritten, Max_Oral: cfg.maxOral };
       }
     }
     if (!subject) throw new Error('This subject is not configured for the selected class.');
-    const hasExplicitOral = oralByClass && Object.prototype.hasOwnProperty.call(oralByClass, mark.className);
-    const oralEnabled = hasExplicitOral
-      ? Boolean(oralByClass[mark.className])
+    const explicitOral = lookupClassFlag_(oralByClass, mark.className);
+    const oralEnabled = explicitOral.hasExplicit
+      ? explicitOral.value
       : (mark.maxOral !== undefined
         ? (Number(mark.maxOral) > 0 || Number(mark.oral || 0) > 0)
         : Number(subject.Max_Oral || 0) > 0);
-    const maxWritten = Number(subject.Max_Written || 100);
-    const maxOral = oralEnabled ? (Number(subject.Max_Oral || 0) || Number(mark.maxOral || 50)) : 0;
+    const classHasPositiveSubOral = classConfiguredRows.length
+      ? classConfiguredRows.some(function (item) { return Number(item.Max_Oral || 0) > 0; })
+      : Number(subject.Max_Oral || 0) > 0;
+    const maxWritten = (subject.Max_Written !== undefined && subject.Max_Written !== '' && subject.Max_Written !== null)
+      ? Number(subject.Max_Written)
+      : 100;
+    const rawSubOral = Number(subject.Max_Oral || 0);
+    const maxOral = oralEnabled
+      ? (rawSubOral > 0 ? rawSubOral : (classHasPositiveSubOral ? 0 : ((mark.maxOral !== undefined && Number(mark.maxOral) > 0) ? Number(mark.maxOral) : 50)))
+      : 0;
     if (!mark.absent && (!Number.isFinite(written) || written < 0 || written > maxWritten)) throw new Error(mark.subject + ' Written marks must be between 0 and ' + maxWritten + '.');
-    if (!mark.absent && oralEnabled && oral > 0 && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) throw new Error(mark.subject + ' Oral marks must be between 0 and ' + maxOral + '.');
-    mark.session = normalizeSessionLabel_(mark.session || (classYears && classYears[mark.className]) || defaultSession, tz);
+    if (!mark.absent && oralEnabled && maxOral > 0 && (!Number.isFinite(oral) || oral < 0 || oral > maxOral)) throw new Error(mark.subject + ' Oral marks must be between 0 and ' + maxOral + '.');
+    let fallbackClassSession = '';
+    if (classYears && typeof classYears === 'object') {
+      const cyKey = Object.keys(classYears).find(function (k) { return String(k || '').trim().toLowerCase() === classLower; });
+      if (cyKey) fallbackClassSession = classYears[cyKey];
+    }
+    mark.session = normalizeSessionLabel_(mark.session || fallbackClassSession || defaultSession, tz);
     if (!mark.id) mark.id = [mark.studentId, mark.session, mark.term, mark.subject].join('-').replace(/\s+/g, '_');
     mark.maxWritten = maxWritten;
     mark.maxOral = maxOral;
     mark.written = mark.absent ? 0 : written;
-    mark.oral = (mark.absent || !oralEnabled) ? 0 : oral;
+    mark.oral = (mark.absent || !oralEnabled || maxOral <= 0) ? 0 : oral;
     mark.total = mark.written + mark.oral;
     mark.studentName = resolveStudentName_(mark.studentId, mark.studentName || studentNames[String(mark.studentId || '')]);
     return mark;
@@ -3914,21 +3987,23 @@ function normalizeSettings(settings, preRead) {
   const examFeeRates = {};
   const feeStructureRows = preRead && Array.isArray(preRead.feeRows) ? preRead.feeRows : records(sheetFor('Fee_Structure'));
   feeStructureRows.forEach(function (row) {
-    if (!row.Class) return;
-    feeRates[row.Class] = Number(row.Base_Tuition_Fee || 0);
-    paperFundRates[row.Class] = Number(row.Paper_Fund_Rate || 0);
-    examFeeRates[row.Class] = Number(row.Exam_Fee_Rate || 0);
+    const cls = String(row.Class || '').trim();
+    if (!cls) return;
+    feeRates[cls] = Number(row.Base_Tuition_Fee || 0);
+    paperFundRates[cls] = Number(row.Paper_Fund_Rate || 0);
+    examFeeRates[cls] = Number(row.Exam_Fee_Rate || 0);
   });
   const subjectRows = preRead && Array.isArray(preRead.subjectRows) ? preRead.subjectRows : records(sheetFor('Subjects_Config'));
   const subjectsByClass = {};
   SCHOOL_CLASSES.forEach(function (className) { subjectsByClass[className] = []; });
   subjectRows.forEach(function (row, index) {
-    const className = String(row.Class || '');
+    const className = String(row.Class || '').trim();
+    if (!className) return;
     if (!subjectsByClass[className]) subjectsByClass[className] = [];
     subjectsByClass[className].push({
-      subject: String(row.Subject || ''),
-      maxWritten: Number(row.Max_Written || 0),
-      maxOral: Number(row.Max_Oral || 0),
+      subject: String(row.Subject || '').trim(),
+      maxWritten: (row.Max_Written !== undefined && row.Max_Written !== '' && row.Max_Written !== null) ? Number(row.Max_Written) : 100,
+      maxOral: (row.Max_Oral !== undefined && row.Max_Oral !== '' && row.Max_Oral !== null) ? Number(row.Max_Oral) : 0,
       order: Number(row.Order || index + 1),
     });
   });
@@ -4031,7 +4106,26 @@ function normalizeBill(row, tz) {
 }
 
 function normalizeMark(row) {
-  return { id: row.Marks_ID, studentId: String(row.Student_ID), className: String(row.Class || '').trim(), session: normalizeSessionLabel_(row.Session), term: row.Term_Type, subject: row.Subject, written: Number(row.Written || 0), oral: Number(row.Oral || 0), total: Number(row.Total || 0), position: Number(row.Position || 0), absent: row.Absent === true || String(row.Absent).toLowerCase() === 'true', wholeTermAbsent: row.Whole_Term_Absent === true || String(row.Whole_Term_Absent).toLowerCase() === 'true' };
+  const isAbsent = row.Absent === true || String(row.Absent).toLowerCase() === 'true';
+  const wholeTermAbsent = row.Whole_Term_Absent === true || String(row.Whole_Term_Absent).toLowerCase() === 'true';
+  const isAb = isAbsent || wholeTermAbsent;
+  const written = isAb ? 0 : Number(row.Written || 0);
+  const oral = isAb ? 0 : Number(row.Oral || 0);
+  const total = isAb ? 0 : ((row.Total !== undefined && row.Total !== '' && row.Total !== null) ? Number(row.Total || 0) : (written + oral));
+  return {
+    id: String(row.Marks_ID || '').trim(),
+    studentId: String(row.Student_ID || '').trim(),
+    className: String(row.Class || '').trim(),
+    session: normalizeSessionLabel_(row.Session),
+    term: String(row.Term_Type || '').trim(),
+    subject: String(row.Subject || '').trim(),
+    written: written,
+    oral: oral,
+    total: total,
+    position: Number(row.Position || 0),
+    absent: isAbsent,
+    wholeTermAbsent: wholeTermAbsent,
+  };
 }
 
 function normalizePayment(row, tz) {
@@ -4060,7 +4154,7 @@ function mapRecord(sheetName, record) {
     Payments: { Payment_ID: record.Payment_ID || record.id, Family_ID: record.Family_ID || record.familyId, Student_ID: record.Student_ID || record.studentId, Student_Name: studentName, Month_Year: record.Month_Year || record.month, Amount: record.Amount ?? record.amount ?? 0, Date: record.Date || record.date, Time: record.Time || record.time || record.Updated_Time || '', Received_By: record.Received_By || record.receivedBy || record.Updated_By || '', Receipt_No: record.Receipt_No || record.receiptNo || '' },
     Families: { Family_ID: record.Family_ID || record.familyId || record.id, Father_Name: record.Father_Name || record.fatherName, Contact_No: record.Contact_No || record.contactNo, Address: record.Address || record.address, Created_On: record.Created_On || record.createdOn || new Date().toISOString() },
     Fee_Structure: { Class: record.Class || record.className, Base_Tuition_Fee: record.Base_Tuition_Fee ?? record.baseTuitionFee ?? 0, Paper_Fund_Rate: record.Paper_Fund_Rate ?? record.paperFundRate ?? 0, Exam_Fee_Rate: record.Exam_Fee_Rate ?? record.examFeeRate ?? 0 },
-    Subjects_Config: { Class: record.Class || record.className, Subject: record.Subject || record.subject, Max_Written: record.Max_Written ?? record.maxWritten ?? 100, Max_Oral: record.Max_Oral ?? record.maxOral ?? 50, Order: record.Order ?? record.order ?? 1 },
+    Subjects_Config: { Class: String(record.Class || record.className || '').trim(), Subject: String(record.Subject || record.subject || '').trim(), Max_Written: (record.Max_Written ?? record.maxWritten) !== undefined && (record.Max_Written ?? record.maxWritten) !== '' ? Number(record.Max_Written ?? record.maxWritten) : 100, Max_Oral: (record.Max_Oral ?? record.maxOral) !== undefined && (record.Max_Oral ?? record.maxOral) !== '' ? Number(record.Max_Oral ?? record.maxOral) : 0, Order: record.Order ?? record.order ?? 1 },
   };
   return mapping[sheetName] || record;
 }
@@ -4863,17 +4957,24 @@ function getTargetMarksSheetYears_(tz, extraYears) {
 
 function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjectsByClass, classAcademicYears, defaultSession, oralByClass, overallPassPercent, subjectPassPercent, parsedGrades, failedStudentsGetPosition, absentRule, tz) {
   const marksByStudentTerm = new Map();
+  const marksByStudentTermYear = new Map();
   const sessionsByTermClass = new Map();
   marksSubset.forEach(function (m) {
     const sid = String(m.Student_ID || '').trim();
     const termLower = String(m.Term_Type || '').trim().toLowerCase();
     const sess = normalizeSessionLabel_(m.Session || defaultSession, tz);
-    const cls = String(m.Class || '').trim();
+    const sessYr = extractMarksYear_(sess);
+    const clsLower = String(m.Class || '').trim().toLowerCase();
     if (!sid || !termLower) return;
-    const k = sid + '|' + termLower + '|' + sess;
+    const k = sid + '|' + termLower + '|' + sess.toLowerCase();
     if (!marksByStudentTerm.has(k)) marksByStudentTerm.set(k, []);
     marksByStudentTerm.get(k).push(m);
-    const tck = termLower + '|' + cls;
+    if (Number.isFinite(sessYr)) {
+      const yk = sid + '|' + termLower + '|yr:' + sessYr;
+      if (!marksByStudentTermYear.has(yk)) marksByStudentTermYear.set(yk, []);
+      marksByStudentTermYear.get(yk).push(m);
+    }
+    const tck = termLower + '|' + clsLower;
     if (!sessionsByTermClass.has(tck) || sess > sessionsByTermClass.get(tck)) {
       sessionsByTermClass.set(tck, sess);
     }
@@ -4887,39 +4988,58 @@ function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjects
     studentsByClass[cls].push(stu);
   });
 
+  const subjectsByClassLower = {};
+  Object.keys(subjectsByClass || {}).forEach(function (clsKey) {
+    subjectsByClassLower[String(clsKey || '').trim().toLowerCase()] = subjectsByClass[clsKey];
+  });
+
   const classHasPositiveOral = {};
   marksSubset.forEach(function (m) {
-    const cls = String(m.Class || '').trim();
-    if (Number(m.Oral || 0) > 0) classHasPositiveOral[cls] = true;
+    const clsLower = String(m.Class || '').trim().toLowerCase();
+    if (Number(m.Oral || 0) > 0) classHasPositiveOral[clsLower] = true;
   });
 
   terms.forEach(function (termName, termIdx) {
     const termLower = termName.toLowerCase();
     Object.keys(studentsByClass).forEach(function (cls) {
       const clsStudents = studentsByClass[cls];
-      const classSubs = (subjectsByClass[cls] && subjectsByClass[cls].length) ? subjectsByClass[cls] : DEFAULT_SUBJECTS;
-      const hasExplicitOral = Boolean(oralByClass && Object.prototype.hasOwnProperty.call(oralByClass, cls));
-      const useOralForClass = hasExplicitOral
-        ? Boolean(oralByClass[cls])
-        : Boolean(classHasPositiveOral[cls]);
+      const clsLower = String(cls || '').trim().toLowerCase();
+      const configuredSubs = subjectsByClass[cls] || subjectsByClassLower[clsLower];
+      const classSubs = (configuredSubs && configuredSubs.length) ? configuredSubs : DEFAULT_SUBJECTS;
+      const explicitOral = lookupClassFlag_(oralByClass, cls);
+      const useOralForClass = explicitOral.hasExplicit
+        ? explicitOral.value
+        : Boolean(classHasPositiveOral[clsLower]);
+      const classHasPositiveSubOral = classSubs.some(function (item) { return Number(item.maxOral || 0) > 0; });
       const classSubSet = new Set();
       const classSubMaxMap = {};
       classSubs.forEach(function (sCfg) {
         const subKey = String(sCfg.subject || '').trim().toLowerCase();
         if (!subKey) return;
         classSubSet.add(subKey);
-        const effectiveOral = useOralForClass ? (Number(sCfg.maxOral || 0) > 0 ? Number(sCfg.maxOral) : 50) : 0;
-        classSubMaxMap[subKey] = Number(sCfg.maxWritten || 0) + effectiveOral;
+        const rawSubOral = Number(sCfg.maxOral || 0);
+        const effectiveOral = useOralForClass ? (rawSubOral > 0 ? rawSubOral : (classHasPositiveSubOral ? 0 : 50)) : 0;
+        const maxWritten = (sCfg.maxWritten !== undefined && sCfg.maxWritten !== '' && sCfg.maxWritten !== null) ? Number(sCfg.maxWritten) : 100;
+        classSubMaxMap[subKey] = maxWritten + effectiveOral;
       });
-      const targetSession = normalizeSessionLabel_((classAcademicYears && classAcademicYears[cls]) || sessionsByTermClass.get(termLower + '|' + cls) || defaultSession, tz);
+      let classYearCfg = '';
+      if (classAcademicYears && typeof classAcademicYears === 'object') {
+        const cyKey = Object.keys(classAcademicYears).find(function (k) { return String(k || '').trim().toLowerCase() === clsLower; });
+        if (cyKey) classYearCfg = classAcademicYears[cyKey];
+      }
+      const targetSession = normalizeSessionLabel_(classYearCfg || sessionsByTermClass.get(termLower + '|' + clsLower) || defaultSession, tz);
+      const targetYear = extractMarksYear_(targetSession);
 
       const classEntries = [];
       clsStudents.forEach(function (stu) {
         const sid = String(stu.Student_ID || '').trim();
-        let stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + targetSession) || [];
+        let stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + targetSession.toLowerCase()) || [];
+        if (!stuMarks.length && Number.isFinite(targetYear)) {
+          stuMarks = marksByStudentTermYear.get(sid + '|' + termLower + '|yr:' + targetYear) || [];
+        }
         if (!stuMarks.length) {
-          const fallbackSess = sessionsByTermClass.get(termLower + '|' + cls);
-          if (fallbackSess) stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + fallbackSess) || [];
+          const fallbackSess = sessionsByTermClass.get(termLower + '|' + clsLower);
+          if (fallbackSess) stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + fallbackSess.toLowerCase()) || [];
         }
         if (!stuMarks.length) return;
 
@@ -4939,7 +5059,9 @@ function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjects
 
           const defaultSubMax = useOralForClass ? 150 : 100;
           const maxSub = classSubMaxMap[subKey] !== undefined ? classSubMaxMap[subKey] : defaultSubMax;
-          const obtained = isAb ? 0 : (Number(mRow.Total ?? (Number(mRow.Written || 0) + Number(mRow.Oral || 0))) || 0);
+          const writtenVal = Number(mRow.Written || 0) || 0;
+          const oralVal = useOralForClass ? (Number(mRow.Oral || 0) || 0) : 0;
+          const obtained = isAb ? 0 : (writtenVal + oralVal);
           const passMarks = Math.floor(maxSub * (subjectPassPercent / 100));
           const subFailed = isAb || obtained < passMarks;
           if (subFailed) hasSubjectFail = true;
@@ -5160,8 +5282,8 @@ function buildSubjectsLookup_(subjectsRows, allMarksRows, students, classOrderMa
     if (!subjectsByClass[cls]) subjectsByClass[cls] = [];
     subjectsByClass[cls].push({
       subject: sub,
-      maxWritten: Number(row.Max_Written ?? 100),
-      maxOral: Number(row.Max_Oral ?? 50),
+      maxWritten: (row.Max_Written !== undefined && row.Max_Written !== '' && row.Max_Written !== null) ? Number(row.Max_Written) : 100,
+      maxOral: (row.Max_Oral !== undefined && row.Max_Oral !== '' && row.Max_Oral !== null) ? Number(row.Max_Oral) : 0,
     });
     addOrderedSubject(sub);
   });

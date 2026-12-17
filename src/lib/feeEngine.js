@@ -205,6 +205,22 @@ export function previousMonthName(month) {
   return new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric' }).format(date)
 }
 
+export function lookupClassRate(ratesObj, className) {
+  if (!ratesObj || typeof ratesObj !== 'object') return undefined
+  const raw = String(className || '')
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (ratesObj[raw] !== undefined && ratesObj[raw] !== '') return ratesObj[raw]
+  if (ratesObj[trimmed] !== undefined && ratesObj[trimmed] !== '') return ratesObj[trimmed]
+  const lower = trimmed.toLowerCase()
+  for (const key of Object.keys(ratesObj)) {
+    if (String(key || '').trim().toLowerCase() === lower && ratesObj[key] !== undefined && ratesObj[key] !== '') {
+      return ratesObj[key]
+    }
+  }
+  return undefined
+}
+
 /**
  * Get effective fee schedule for a given month
  */
@@ -214,10 +230,21 @@ export function getEffectiveFeeSchedule(settings = DEFAULT_SETTINGS, month) {
     .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)))
   const monthDate = normalizeMonth(month)
   const matching = history.filter((entry) => normalizeMonth(entry.effectiveFrom) <= monthDate).at(-1)
-  return matching || {
-    feeRates: settings?.feeRates || DEFAULT_FEE_RATES,
-    paperFundRates: settings?.paperFundRates || settings?.paperFundRates || {},
-    examFeeRates: settings?.examFeeRates || {},
+  return {
+    ...(matching || {}),
+    feeRates: {
+      ...DEFAULT_FEE_RATES,
+      ...(settings?.feeRates || {}),
+      ...(matching?.feeRates || {}),
+    },
+    paperFundRates: {
+      ...(settings?.paperFundRates || {}),
+      ...(matching?.paperFundRates || {}),
+    },
+    examFeeRates: {
+      ...(settings?.examFeeRates || {}),
+      ...(matching?.examFeeRates || {}),
+    },
   }
 }
 
@@ -229,7 +256,11 @@ export function getStudentTuition(student, settings = DEFAULT_SETTINGS, month) {
   if (isNoFeeStudent(student, settings) || student?.tuitionWaived === true) return 0
   const className = student?.className || student?.class || ''
   const schedule = getEffectiveFeeSchedule(settings, month)
-  const rate = schedule.feeRates?.[className] ?? settings?.feeRates?.[className] ?? DEFAULT_FEE_RATES[className] ?? 0
+  const rate =
+    lookupClassRate(schedule.feeRates, className)
+    ?? lookupClassRate(settings?.feeRates, className)
+    ?? lookupClassRate(DEFAULT_FEE_RATES, className)
+    ?? 0
   return money(rate)
 }
 

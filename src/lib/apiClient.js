@@ -16,6 +16,55 @@ function createApiError(message, code = '', details = null) {
   return err
 }
 
+export function formatFriendlyError(error, forceOffline) {
+  const isOffline = typeof forceOffline === 'boolean'
+    ? forceOffline
+    : (typeof navigator !== 'undefined' && navigator.onLine === false)
+  const code = String(error?.code || '').toUpperCase()
+  const msg = String(error?.message ?? error ?? '').trim()
+
+  if (isOffline) {
+    return 'No internet connection. Please check your Wi-Fi or mobile data and try again.'
+  }
+  if (/^Signed in, but could not load school data from Google Sheet:/i.test(msg)) {
+    return msg
+  }
+  if (code === 'TIMEOUT' || /timed out|timeout|took too long/i.test(msg)) {
+    return 'Connection took too long. Please check your internet and try again.'
+  }
+  if (
+    code === 'NETWORK_ERROR'
+    || code === 'JSONP_LOAD_ERROR'
+    || /failed to fetch|networkerror|load failed|err_internet_disconnected|cannot reach google apps script|jsonp read failed|network error|responded to read test \(get\)|responded to write test \(post\)|browser write test \(post\) failed|read test \(get\/jsonp\) failed/i.test(msg)
+  ) {
+    return 'Unable to reach the school server. Please check your internet connection and try again.'
+  }
+  if (
+    code === 'ACCESS_DENIED'
+    || code === 'HTML_RESPONSE'
+    || code === 'HTTP_ERROR'
+    || code === 'INVALID_JSON'
+    || code === 'INVALID_RESPONSE'
+    || code === 'READ_ERROR'
+    || /redirected to google sign-in|html page instead of json|invalid json|invalid jsonp|who has access|apps script returned|google sheets request failed/i.test(msg)
+  ) {
+    return 'Could not connect to the school server. Please check your internet or contact your school admin.'
+  }
+  if (code === 'INVALID_URL' || /VITE_APPS_SCRIPT_URL/i.test(msg)) {
+    return 'School server link is not configured. Please contact your school admin.'
+  }
+  if (code === 'SESSION_EXPIRED' || /session expired/i.test(msg)) {
+    return 'Your session expired. Please sign in again.'
+  }
+  if (/quotaexceeded|storage.*full/i.test(msg)) {
+    return 'Device storage is full. Please free up space and try again.'
+  }
+  if (/^(typeerror|syntaxerror|referenceerror|rangeerror|urierror):/i.test(msg) || (msg.length > 160 && /->|https?:\/\//i.test(msg))) {
+    return 'Something went wrong. Please refresh the page and try again.'
+  }
+  return msg || 'Something went wrong. Please try again.'
+}
+
 function notifyIfSessionExpired(err, result) {
   const code = result?.code || err?.code || ''
   const msg = String(result?.error || err?.message || '')

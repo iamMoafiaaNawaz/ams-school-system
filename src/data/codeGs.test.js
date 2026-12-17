@@ -1083,4 +1083,54 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     expect(gas.sheetOrder[2]).toBe('Fee Register 2028')
     expect(gas.sheetOrder[3]).toBe('Result Register 2028')
   })
+
+  it('recomputes Result Register obtained marks from Written (+ Oral only if enabled) ignoring stale Total and keeps 45/100 as PASS', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    gas.callPost('restoreBackup', {
+      backup: {
+        settings: {
+          sessionLabel: '2026-27',
+          feeRates: { PGJ: 1200 },
+          paperFundMonths: [],
+          examFeeMonths: [],
+          oralMarksEnabledByClass: { PGJ: false },
+          subjectsByClass: {
+            PGJ: [
+              { subject: 'English', maxWritten: 100, maxOral: 0, order: 1 },
+              { subject: 'Mathematics', maxWritten: 100, maxOral: 0, order: 2 },
+              { subject: 'Urdu', maxWritten: 100, maxOral: 0, order: 3 },
+            ],
+          },
+        },
+        families: [{ Family_ID: 'F1', Father_Name: 'Fawad' }],
+        students: [
+          { id: '25062', regNo: '25062', name: 'Kiswah Fatima', fatherName: 'Fawad', familyId: 'F1', className: 'PGJ', rollNo: '1', sex: 'Female', status: 'Active' },
+        ],
+        bills: [],
+        payments: [],
+        marks: [],
+      },
+    }, token)
+
+    // Seed Exam Marks row with stale Total (75 = 45 + 30) and bare session '2026'
+    const marksSheet = gas.sheets.get('Exam Marks')
+    marksSheet.appendRow(['m-eng', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'English', 45, 30, 75, 0, false, false])
+    marksSheet.appendRow(['m-math', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'Mathematics', 67, 0, 67, 0, false, false])
+    marksSheet.appendRow(['m-urdu', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'Urdu', 87, 0, 87, 0, false, false])
+
+    gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
+    const rr = gas.sheets.get('Result Register 2026')
+    expect(rr).toBeDefined()
+    const hdr = rr._rows[2]
+    const row = rr._rows.slice(3).find((r) => r[1] === '25062')
+    expect(row).toBeDefined()
+    // Should ignore stale Oral (30) & stale Total (75) -> use Written only (45), 45 + 67 + 87 = 199 / 300 -> PASS!
+    expect(row[hdr.lastIndexOf('English')]).toBe(45)
+    expect(row[hdr.lastIndexOf('Obt.')]).toBe(199)
+    expect(row[hdr.lastIndexOf('Max')]).toBe(300)
+    expect(row[hdr.lastIndexOf('Result')]).toBe('PASS')
+  })
 })
