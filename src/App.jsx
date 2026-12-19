@@ -315,6 +315,7 @@ function AppContent() {
     window.addEventListener('offline', offlineHandler)
     return () => {
       cancelled = true
+      if (timeoutId !== null) window.clearTimeout(timeoutId)
       window.removeEventListener('online', online)
       window.removeEventListener('offline', offlineHandler)
       window.removeEventListener('ams-queue-change', queueChanged)

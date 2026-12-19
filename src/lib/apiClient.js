@@ -1,7 +1,7 @@
 export const APPS_SCRIPT_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/
 export const PENDING_WRITES_KEY = 'ams-pending-writes'
 export const DEFAULT_TIMEOUT_MS = 60000
-export const PING_TIMEOUT_MS = 12000
+export const PING_TIMEOUT_MS = 15000
 
 let sessionExpiredHandler = null
 
@@ -151,28 +151,58 @@ export function jsonpGet(rawUrl, params = {}, options = {}) {
     let timerId = null
     let script = null
 
-    const cleanup = () => {
+    const cleanup = ({ keepSilentStub = false } = {}) => {
       if (timerId !== null) {
         clearTimeout(timerId)
         timerId = null
       }
-      try {
-        delete window[cbName]
-      } catch {
-        window[cbName] = undefined
+      if (keepSilentStub && typeof Object.defineProperty === 'function') {
+        try {
+          Object.defineProperty(window, cbName, {
+            value: () => {
+              try {
+                delete window[cbName]
+              } catch {
+                window[cbName] = undefined
+              }
+            },
+            configurable: true,
+            enumerable: false,
+            writable: true,
+          })
+          setTimeout(() => {
+            try {
+              delete window[cbName]
+            } catch {
+              window[cbName] = undefined
+            }
+          }, 60000)
+        } catch {
+          try {
+            delete window[cbName]
+          } catch {
+            window[cbName] = undefined
+          }
+        }
+      } else {
+        try {
+          delete window[cbName]
+        } catch {
+          window[cbName] = undefined
+        }
       }
       if (script && script.parentNode) {
         script.parentNode.removeChild(script)
       }
     }
 
-    const finishError = (err) => {
+    const finishError = (err, keepSilentStub = false) => {
       if (settled) return
       settled = true
       try {
         reject(err)
       } finally {
-        cleanup()
+        cleanup({ keepSilentStub })
       }
     }
 
@@ -182,7 +212,7 @@ export function jsonpGet(rawUrl, params = {}, options = {}) {
       try {
         resolve(payload)
       } finally {
-        cleanup()
+        cleanup({ keepSilentStub: false })
       }
     }
 
@@ -214,16 +244,17 @@ export function jsonpGet(rawUrl, params = {}, options = {}) {
 
       script = document.createElement('script')
       script.async = true
+      script.crossOrigin = 'anonymous'
       script.src = targetUrl.toString()
       script.onerror = () => {
         finishError(createApiError(
           'JSONP read failed or was blocked (Apps Script may have returned an HTML sign-in page instead of JavaScript). Set Deploy -> Manage deployments -> "Who has access" to "Anyone".',
           'JSONP_LOAD_ERROR',
-        ))
+        ), true)
       }
 
       timerId = setTimeout(() => {
-        finishError(createApiError(`Google Sheet read timed out after ${Math.round(timeoutMs / 1000)} seconds.`, 'TIMEOUT'))
+        finishError(createApiError(`Google Sheet read timed out after ${Math.round(timeoutMs / 1000)} seconds.`, 'TIMEOUT'), true)
       }, timeoutMs)
 
       const parent = document.head || document.body || document.documentElement

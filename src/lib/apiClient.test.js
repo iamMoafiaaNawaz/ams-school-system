@@ -86,15 +86,24 @@ describe('apiClient — URL validation, JSONP reads, session expiry & failed-wri
     expect(Object.keys(window).filter((k) => k.startsWith('__amsJsonp_'))).toHaveLength(0)
   })
 
-  it('jsonpGet times out cleanly when script never responds', async () => {
+  it('jsonpGet times out cleanly when script never responds and ignores late callbacks without throwing Script error', async () => {
     vi.useFakeTimers()
-    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => script)
+    let capturedScript = null
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      capturedScript = script
+      return script
+    })
 
     const promise = jsonpGet(VALID_URL, { action: 'getAllData', token: 'tok' }, { timeoutMs: 2000 })
     const assertion = expect(promise).rejects.toThrow(/timed out/i)
     await vi.advanceTimersByTimeAsync(2100)
     await assertion
+    expect(capturedScript?.crossOrigin).toBe('anonymous')
     expect(Object.keys(window).filter((k) => k.startsWith('__amsJsonp_'))).toHaveLength(0)
+
+    const cbName = new URL(capturedScript.src).searchParams.get('callback')
+    expect(() => window[cbName]?.({ ok: true, data: {} })).not.toThrow()
+    expect(window[cbName]).toBeUndefined()
   })
 
   it('fires sessionExpiredHandler on SESSION_EXPIRED from both jsonpGet and postAction', async () => {
