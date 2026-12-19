@@ -640,23 +640,28 @@ function login(data) {
 
 function getDataVersion_(settingsObj) {
   try {
-    if (settingsObj && settingsObj.dataVersion !== undefined) {
-      const v = parseInt(settingsObj.dataVersion, 10);
-      return Number.isFinite(v) ? v : 0;
+    let sheetVer = 0;
+    if (settingsObj && settingsObj.dataVersion !== undefined && settingsObj.dataVersion !== '') {
+      const sv = parseInt(settingsObj.dataVersion, 10);
+      if (Number.isFinite(sv) && sv > 0) sheetVer = sv;
     }
+    let propVer = 0;
     const props = getScriptProps_();
     if (props) {
       const propVal = props.getProperty('ams_data_version');
       if (propVal !== null && propVal !== '') {
         const pv = parseInt(propVal, 10);
-        if (Number.isFinite(pv)) return pv;
+        if (Number.isFinite(pv) && pv > 0) propVer = pv;
       }
     }
-    const settingsSheet = sheetFor('Settings');
-    const found = findLastByKey_(settingsSheet, 'Key', 'dataVersion');
-    const parsed = found ? parseInt(found.record.Value, 10) : 0;
-    const clean = Number.isFinite(parsed) ? parsed : 0;
-    if (props && clean > 0) {
+    if (!sheetVer && (!settingsObj || settingsObj.dataVersion === undefined)) {
+      const settingsSheet = sheetFor('Settings');
+      const found = findLastByKey_(settingsSheet, 'Key', 'dataVersion');
+      const parsed = found ? parseInt(found.record.Value, 10) : 0;
+      if (Number.isFinite(parsed) && parsed > 0) sheetVer = parsed;
+    }
+    const clean = Math.max(propVer, sheetVer);
+    if (props && clean > propVer) {
       try { props.setProperty('ams_data_version', String(clean)); } catch (ignored) {}
     }
     return clean;
@@ -2788,7 +2793,43 @@ function saveSettings(data, identity) {
   }
   const logEntries = [];
 
-  if (settings.subjectsByClass) saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass, skipVisualSync: true }, identity);
+  if (settings.subjectsByClass) {
+    saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass, skipVisualSync: true }, identity);
+  } else if (settings.oralMarksEnabledByClass && typeof settings.oralMarksEnabledByClass === 'object') {
+    const subSheet = sheetFor('Subjects_Config');
+    const subValues = subSheet.getDataRange().getValues();
+    if (subValues.length > 1) {
+      const subHeaders = subValues[0].map(function (h) { return String(h || '').trim(); });
+      const clsCol = subHeaders.indexOf('Class');
+      const oralCol = subHeaders.indexOf('Max_Oral');
+      if (clsCol >= 0 && oralCol >= 0) {
+        const subRows = subValues.slice(1);
+        const classHasPos = {};
+        subRows.forEach(function (r) {
+          const c = String(r[clsCol] || '').trim().toLowerCase();
+          if (c && Number(r[oralCol] || 0) > 0) classHasPos[c] = true;
+        });
+        let changed = false;
+        const oralFlagMap = settings.oralMarksEnabledByClass;
+        subRows.forEach(function (r) {
+          const c = String(r[clsCol] || '').trim();
+          const flag = lookupClassFlag_(oralFlagMap, c);
+          if (!flag.hasExplicit) return;
+          const curOral = Number(r[oralCol] || 0);
+          if (flag.value === false && curOral !== 0) {
+            r[oralCol] = 0;
+            changed = true;
+          } else if (flag.value === true && !classHasPos[c.toLowerCase()] && curOral === 0) {
+            r[oralCol] = 50;
+            changed = true;
+          }
+        });
+        if (changed) {
+          subSheet.getRange(2, 1, subRows.length, subHeaders.length).setValues(subRows);
+        }
+      }
+    }
+  }
   if (settings.feeRates || settings.paperFundRates || settings.examFeeRates) {
     const feeSheet = sheetFor('Fee_Structure');
     const feeValues = feeSheet.getDataRange().getValues();

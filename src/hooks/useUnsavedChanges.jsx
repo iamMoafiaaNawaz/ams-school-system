@@ -82,13 +82,13 @@ export function DirtyProvider({ children }) {
     }, 3000)
   }, [])
 
-  const saveAll = useCallback(async () => {
+  const saveAll = useCallback(async (options = {}) => {
     const dirty = getDirtyRegistrations()
     if (!dirty.length) return true
     try {
       for (const item of dirty) {
         if (typeof item.save === 'function') {
-          const res = await item.save()
+          const res = await item.save(options)
           if (res === false) return false
         }
       }
@@ -166,7 +166,7 @@ export function DirtyProvider({ children }) {
   const handleDialogSaveAndContinue = useCallback(async () => {
     setDialogState((prev) => ({ ...prev, isSaving: true, saveError: '' }))
     try {
-      const success = await saveAll()
+      const success = await saveAll({ throwOnError: true, silentError: true })
       if (success === false) {
         setDialogState((prev) => ({
           ...prev,

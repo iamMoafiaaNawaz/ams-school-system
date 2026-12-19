@@ -2525,6 +2525,16 @@ export class SheetsAdapter extends LocalAdapter {
     return res
   }
 
+  setDataVersion(version) {
+    const next = Number(version || 0)
+    if (Number.isFinite(next) && next > 0) {
+      this.dataVersion = next
+      if (this.memory && typeof this.memory === 'object') {
+        this.memory.dataVersion = next
+      }
+    }
+  }
+
   async getState(options = {}) {
     if (!this.isOnline()) {
       if (!this.memory) await this.initialize()

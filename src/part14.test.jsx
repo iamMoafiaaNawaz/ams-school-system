@@ -65,10 +65,68 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(document.getElementById('score-0-oral')).toBeTruthy()
       expect(document.getElementById('score-1-oral')).toBeTruthy()
 
-      // Click again to turn OFF
+      // Wait for async save to finish, then click again to turn OFF
+      await waitFor(() => expect(screen.getByRole('button', { name: /Oral Included: ON/i }).disabled).toBe(false))
       fireEvent.click(screen.getByRole('button', { name: /Oral Included: ON/i }))
       expect(screen.getByRole('button', { name: /Enable Oral Exam/i }).getAttribute('aria-pressed')).toBe('false')
       expect(document.getElementById('score-0-oral')).toBeNull()
+      await waitFor(() => expect(screen.getByRole('button', { name: /Enable Oral Exam/i }).disabled).toBe(false))
+    })
+
+    it('persists both oralMarksEnabledByClass and subjectsByClass maxOral to settings and rolls back on save failure', async () => {
+      const saveSpy = vi.spyOn(dataAdapter, 'save')
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error('Network error'))
+      const flash = vi.fn()
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        oralMarksEnabledByClass: { PGJ: true },
+        subjectsByClass: {
+          ...DEFAULT_SETTINGS.subjectsByClass,
+          PGJ: [
+            { subject: 'English', maxWritten: 100, maxOral: 50, passMarks: 49, order: 1 },
+            { subject: 'Urdu', maxWritten: 100, maxOral: 50, order: 2 },
+          ],
+        },
+      }
+      const student = { id: 'p1', regNo: '26045', name: 'Ali Abbas', fatherName: 'Iqbal', className: 'PGJ', status: 'Active' }
+
+      render(
+        <ResultsPage
+          students={[student]}
+          state={{ students: [student], marks: [], settings }}
+          onSaveMarks={vi.fn()}
+          onPreview={vi.fn()}
+          classFilter="PGJ"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          flash={flash}
+          onDirtyChange={vi.fn()}
+          onProfile={vi.fn()}
+          refresh={vi.fn()}
+        />
+      )
+
+      // Initially ON -> click to disable Oral
+      const btn = screen.getByRole('button', { name: /Oral Included: ON/i })
+      fireEvent.click(btn)
+
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1))
+      const [resource, payload] = saveSpy.mock.calls[0]
+      expect(resource).toBe('settings')
+      expect(payload.oralMarksEnabledByClass.PGJ).toBe(false)
+      expect(payload.subjectsByClass.PGJ.every((s) => s.maxOral === 0)).toBe(true)
+      expect(document.getElementById('score-0-oral')).toBeNull()
+
+      // Second click (re-enable) rejects -> UI rolls back to OFF and shows friendly error
+      await waitFor(() => expect(screen.getByRole('button', { name: /Enable Oral Exam/i }).disabled).toBe(false))
+      fireEvent.click(screen.getByRole('button', { name: /Enable Oral Exam/i }))
+
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2))
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Enable Oral Exam/i }).getAttribute('aria-pressed')).toBe('false')
+        expect(flash).toHaveBeenCalledWith(expect.stringMatching(/Could not update oral setting/i), 'error')
+      })
     })
   })
 
@@ -622,13 +680,15 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
     })
   })
 
-  describe('14.7 Compact Login & End-to-End Dynamic Marks Synchronization', () => {
-    it('renders Login in compact split-card layout without founder hero image', () => {
+  describe('14.7 Founder Hero Login & End-to-End Dynamic Marks Synchronization', () => {
+    it('renders Login with founder hero portal layout, white-medallion crest, and mobile portrait banner', () => {
       const { container } = render(<Login onLogin={vi.fn()} settings={DEFAULT_SETTINGS} />)
-      expect(container.querySelector('.login-split-container')).toBeTruthy()
-      expect(container.querySelector('.login-brand-panel')).toBeTruthy()
-      expect(container.querySelector('.login-hero-shell')).toBeNull()
-      expect(container.querySelector('.login-hero-media')).toBeNull()
+      expect(container.querySelector('.login-portal-shell')).toBeTruthy()
+      expect(container.querySelector('.login-hero-img')).toBeTruthy()
+      expect(container.querySelector('.login-editorial-panel')).toBeTruthy()
+      expect(container.querySelector('.login-brand-logo img')).toBeTruthy()
+      expect(container.querySelector('.login-form-card')).toBeTruthy()
+      expect(container.querySelector('.login-mobile-portrait')).toBeTruthy()
     })
 
     it('synchronizes written-only class marks across ResultsPage and ProfilePage with dynamic pass marks (266/300 = 88.67%, 45/100 PASS)', () => {
@@ -735,6 +795,131 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(savedSettings.oralMarksEnabledByClass.PGJ).toBe(false)
       expect(savedSettings.subjectsByClass.PGJ[0].maxOral).toBe(0)
       expect(savedSettings.subjectsByClass.PGJ[0].passMarks).toBeUndefined()
+    })
+  })
+
+  describe('14.8 Family Grouping Visibility, Single Toast Discipline & Login Hero Polish', () => {
+    afterEach(() => {
+      setActiveSession(null)
+      localStorage.clear()
+      sessionStorage.clear()
+    })
+
+    it('visually separates expanded multi-child families in FeeRegister with family header & child markers', () => {
+      const students = [
+        { id: 's1', regNo: '26047', rollNo: '6', name: 'Shah Zain Abbas', fatherName: 'Azhar Ali', familyId: 'F297', className: 'PGJ', status: 'Active' },
+        { id: 's2', regNo: '26044', rollNo: '7', name: 'Hafsa Fatima', fatherName: 'Azhar Ali', familyId: 'F297', className: 'PGJ', status: 'Active' },
+        { id: 's3', regNo: '26001', rollNo: '8', name: 'Hafsa Shakeel', fatherName: 'Shakeel Ahmad', familyId: 'F0271', className: 'PGJ', status: 'Active' },
+        { id: 's4', regNo: '26002', rollNo: '9', name: 'Bilal Shakeel', fatherName: 'Shakeel Ahmad', familyId: 'F0271', className: 'PGJ', status: 'Active' },
+      ]
+      const bills = students.map((s) => ({
+        id: `b-${s.id}`,
+        studentId: s.id,
+        month: 'December 2026',
+        tuition: 1200,
+        charges: 0,
+        arrears: 0,
+        totalPayable: 1200,
+      }))
+      const billsMap = new Map(bills.map((b) => [b.studentId, b]))
+
+      render(
+        <FeeRegister
+          students={students}
+          allStudents={students}
+          state={{ students, bills, payments: [], settings: DEFAULT_SETTINGS, advanceCredits: [] }}
+          month="December 2026"
+          setMonth={vi.fn()}
+          classFilter="All Classes"
+          classes={['All Classes', 'PGJ']}
+          setClassFilter={vi.fn()}
+          bills={billsMap}
+          onSave={vi.fn()}
+          onSetReceived={vi.fn()}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          onProfile={vi.fn()}
+          expanded={{ F297: true }}
+          setExpanded={vi.fn()}
+          onPreview={vi.fn()}
+          onMakeBills={vi.fn()}
+          role="Owner"
+        />
+      )
+
+      const azharHeader = document.querySelector('[data-family-header="F297"]')
+      expect(azharHeader).toBeTruthy()
+      expect(document.querySelector('[data-family-header="F0271"]')).toBeTruthy()
+
+      const f297Children = document.querySelectorAll('[data-family-child="F297"]')
+      const f0271Children = document.querySelectorAll('[data-family-child="F0271"]')
+      expect(f297Children.length).toBe(2)
+      expect(f0271Children.length).toBe(2)
+      expect(screen.getAllByText(/Child of Azhar Ali \(F297\)/i).length).toBe(2)
+      expect(screen.getAllByText(/Child of Shakeel Ahmad \(F0271\)/i).length).toBe(2)
+      expect(f297Children[1].className).toContain('border-b-indigo-200')
+    })
+
+    it('renders Login hero headline and retouched founder portrait cleanly', () => {
+      render(
+        <Login
+          onLogin={vi.fn()}
+          settings={DEFAULT_SETTINGS}
+        />
+      )
+
+      const heading = screen.getByRole('heading', { level: 2, name: /Quality Education\.\s*Disciplined Future\./i })
+      expect(heading).toBeTruthy()
+      const founderImgs = screen.getAllByAltText(/AMS Model School Founder/i)
+      expect(founderImgs.length).toBeGreaterThan(0)
+      expect(founderImgs[0].getAttribute('src')).toContain('founder_portal_retouched')
+    })
+
+    it('emits only a single error toast when saving dirty Settings via Sticky Unsaved Bar fails, and clears it on success retry', async () => {
+      localStorage.clear()
+      sessionStorage.clear()
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+
+      localStorage.setItem('ams-sheets-token', 'tok-owner')
+      setActiveSession({ role: 'Owner', username: 'Owner User' })
+
+      vi.spyOn(dataAdapter, 'getState').mockResolvedValue({
+        students: [],
+        families: [],
+        bills: [],
+        payments: [],
+        marks: [],
+        history: [],
+        settings: DEFAULT_SETTINGS,
+      })
+      const updateSpy = vi.spyOn(dataAdapter, 'updateSettings')
+        .mockRejectedValueOnce(new Error('Use the school app or include a JSONP callback.'))
+        .mockResolvedValueOnce({ ...DEFAULT_SETTINGS, schoolName: 'AMS Model School Updated' })
+
+      render(<App />)
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /Settings/i })).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: /Settings/i }))
+
+      await waitFor(() => expect(screen.getByLabelText(/School name/i)).toBeTruthy())
+      fireEvent.change(screen.getByLabelText(/School name/i), { target: { value: 'AMS Model School Updated' } })
+
+      await waitFor(() => expect(document.querySelector('.btn-sticky-save')).toBeTruthy())
+      fireEvent.click(document.querySelector('.btn-sticky-save'))
+
+      await waitFor(() => {
+        const alerts = screen.getAllByText(/Could not save: The server redirected the save request\. Please try again\./i)
+        expect(alerts.length).toBe(1)
+      })
+      expect(screen.queryByText(/Could not save settings:/i)).toBeNull()
+
+      fireEvent.click(document.querySelector('.btn-sticky-save'))
+      await waitFor(() => {
+        expect(updateSpy).toHaveBeenCalledTimes(2)
+        expect(screen.getByText(/All changes saved successfully\./i)).toBeTruthy()
+      })
+      expect(screen.queryByText(/The server redirected the save request/i)).toBeNull()
     })
   })
 })

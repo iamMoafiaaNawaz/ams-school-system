@@ -39,6 +39,9 @@ export function formatFriendlyError(error, forceOffline) {
   ) {
     return 'Unable to reach the school server. Please check your internet connection and try again.'
   }
+  if (code === 'REDIRECT_ERROR' || /include a jsonp callback/i.test(msg)) {
+    return 'The server redirected the save request. Please try again.'
+  }
   if (
     code === 'ACCESS_DENIED'
     || code === 'HTML_RESPONSE'
@@ -238,6 +241,7 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
   }
 
   const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS)
+  const retryCount = Number(options._jsonpRedirectRetry || 0)
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
   const timerId = controller
     ? setTimeout(() => controller.abort(), timeoutMs)
@@ -249,6 +253,7 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action, data, token }),
+      cache: 'no-store',
       credentials: 'omit',
       redirect: 'follow',
       ...(controller ? { signal: controller.signal } : {}),
@@ -308,6 +313,16 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
   if (!result || !result.ok) {
     const sessionErr = notifyIfSessionExpired(null, result)
     if (sessionErr) throw sessionErr
+    if (/include a jsonp callback/i.test(String(result?.error || ''))) {
+      if (retryCount < 1) {
+        await new Promise((resolve) => setTimeout(resolve, 180))
+        return postAction(rawUrl, action, data, token, { ...options, _jsonpRedirectRetry: retryCount + 1 })
+      }
+      throw createApiError(
+        'The server redirected the save request. Please check your internet connection or refresh the page and try again.',
+        'REDIRECT_ERROR',
+      )
+    }
     throw createApiError(result?.error || 'The Google Sheets request was not successful.', result?.code || 'REMOTE_ERROR')
   }
 

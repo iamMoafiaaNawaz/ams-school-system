@@ -41,13 +41,12 @@ export default function StatCard({
         onClick ? `cursor-pointer hover:-translate-y-0.5 ${selected.cardHover}` : 'hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-6px_rgba(15,23,42,0.1)]'
       } ${className}`}
     >
-      <span className={`absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r ${selected.topLine} opacity-85`} aria-hidden="true" />
       {Icon && (
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${selected.bg}`}>
           <Icon size={20} strokeWidth={2.2} />
         </div>
       )}
-      <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">{title}</span>
+      <span className="text-xs font-bold text-slate-600">{title}</span>
       <strong className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight my-1.5 font-sans tabular-nums">
         {value}
       </strong>

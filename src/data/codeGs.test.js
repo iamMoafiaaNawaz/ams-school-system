@@ -808,6 +808,18 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     const dvRow = settingsRows.find((r) => r[0] === 'dataVersion')
     expect(dvRow?.[1]).toBe('1')
     expect(gas.callGet({ action: 'getVersion', token, callback: 'cbFastVer' }).data.dataVersion).toBe(2)
+
+    // Regression: getAllData must report version 2 (max of PropertiesService & Settings sheet) so writes never 409
+    const allAfter = gas.callGet({ action: 'getAllData', token, callback: 'cbAllAfterWrite' })
+    expect(allAfter.ok).toBe(true)
+    expect(allAfter.data.dataVersion).toBe(2)
+
+    const saveRes = gas.callPost('saveSettings', {
+      settings: { schoolName: 'AMS Model School', schoolMotto: 'Quality Education. Disciplined Future.' },
+      expectedDataVersion: allAfter.data.dataVersion,
+    }, token)
+    expect(saveRes.ok).toBe(true)
+    expect(saveRes.data.dataVersion).toBe(3)
   })
 
   it('supports login includeInitialData, respects oralMarksEnabledByClass in saveMarks, handles promoteClass graduation, and syncs yearly horizontal Marks 2026 & 2027 with Prev Yr % link', () => {

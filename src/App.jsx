@@ -8,6 +8,7 @@ import {
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { dataAdapter } from './data/adapter.js'
+import founderHeroImg from './assets/images/founder_portal_retouched_1797695985621.jpg'
 import { clearPendingWrites, formatFriendlyError, setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
 import {
   calculateClassResults,
@@ -190,8 +191,17 @@ function AppContent() {
   isDirtyRef.current = isDirty
 
   const flash = useCallback((message, type = 'success') => {
+    const text = String(message || '').trim()
+    if (!text) return
     const id = crypto.randomUUID()
-    setToasts((current) => [...current, { id, message, type }])
+    setToasts((current) => {
+      const normalized = text.toLowerCase()
+      const baseList = type === 'success'
+        ? current.filter((t) => t.type !== 'error')
+        : current
+      const filtered = baseList.filter((t) => !(t.type === type && String(t.message || '').trim().toLowerCase() === normalized))
+      return [...filtered, { id, message: text, type }].slice(-3)
+    })
   }, [])
   const dismissToast = useCallback((id) => setToasts((current) => current.filter((toast) => toast.id !== id)), [])
 
@@ -430,9 +440,18 @@ function AppContent() {
         if (Number.isFinite(remoteVersion) && remoteVersion > 0 && remoteVersion !== localVersion) {
           if (!isDirtyRef.current() && syncStatusRef.current !== 'syncing') {
             await refreshRef.current()
-            flash('School records synced with latest changes from Google Sheet.')
+            const afterRefreshVer = Number(typeof dataAdapter.getDataVersion === 'function' ? dataAdapter.getDataVersion() : 0)
+            if (afterRefreshVer < remoteVersion && typeof dataAdapter.setDataVersion === 'function') {
+              dataAdapter.setDataVersion(remoteVersion)
+            } else {
+              flash('School records synced with latest changes from Google Sheet.')
+            }
           } else {
-            setHasRemoteUpdates(true)
+            if (localVersion <= 1 && remoteVersion > localVersion && typeof dataAdapter.setDataVersion === 'function') {
+              dataAdapter.setDataVersion(remoteVersion)
+            } else {
+              setHasRemoteUpdates(true)
+            }
           }
         } else {
           setHasRemoteUpdates(false)
@@ -454,6 +473,7 @@ function AppContent() {
       }
     }
 
+    void checkVersion()
     const timer = window.setInterval(checkVersion, 25000)
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -689,14 +709,19 @@ function AppContent() {
     }
   }
 
-  const saveMarks = async (marks) => {
+  const saveMarks = async (marks, options = {}) => {
     try {
       await dataAdapter.saveMarks(marks, username)
       await refresh({ afterWrite: true })
-      flash('Marks saved successfully.')
+      if (!options?.silentSuccess) {
+        flash('Marks saved successfully.')
+      }
       return true
     } catch (error) {
-      flash(`Could not save marks: ${formatFriendlyError(error)}`, 'error')
+      if (!options?.silentError) {
+        flash(`Could not save marks: ${formatFriendlyError(error)}`, 'error')
+      }
+      if (options?.throwOnError) throw error
       return false
     }
   }
@@ -999,7 +1024,13 @@ function AppContent() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-block"><img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" /><span>{state.settings.schoolName || 'AMS Model School'}</span></div>
+        <div className="brand-block">
+          <img src={state.settings.logo || '/ams_logo.png'} alt="AMS logo" />
+          <div className="brand-title">
+            <span>{state.settings.schoolName || 'AMS Model School'}</span>
+            <small>Student Register</small>
+          </div>
+        </div>
         <nav>
           {NAVIGATION_MAIN.map(([label, Icon]) => (
             <button
@@ -1289,7 +1320,7 @@ function AppContent() {
 
       {/* Sticky Bar for Unsaved Changes */}
       {isDirty() && (
-        <div className="unsaved-sticky-bar fixed bottom-[62px] md:bottom-0 left-0 md:left-[220px] min-[1151px]:left-[248px] right-0 z-40 bg-amber-50/95 backdrop-blur-sm border-t-2 border-amber-400 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+        <div className="unsaved-sticky-bar fixed bottom-[60px] min-[821px]:bottom-0 left-0 min-[821px]:left-[220px] min-[1151px]:left-[248px] right-0 z-40 bg-amber-50/95 backdrop-blur-sm border-t-2 border-amber-400 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
           <div className="flex items-center gap-2">
             <AlertTriangle size={18} className="text-amber-600 shrink-0" />
             <span className="text-xs sm:text-sm font-bold text-amber-900">
@@ -1313,8 +1344,12 @@ function AppContent() {
               type="button"
               onClick={async () => {
                 try {
-                  const ok = await saveAll()
-                  if (ok !== false) flash('All changes saved successfully.')
+                  const ok = await saveAll({ throwOnError: true, silentSuccess: true, silentError: true })
+                  if (ok !== false) {
+                    flash('All changes saved successfully.')
+                  } else {
+                    flash('Please review invalid fields before saving.', 'error')
+                  }
                 } catch (err) {
                   flash(`Could not save: ${formatFriendlyError(err)}`, 'error')
                 }
@@ -1487,25 +1522,83 @@ function downloadClassResultCsv({ state, className = 'All Classes', term = 'Firs
   URL.revokeObjectURL(url)
 }
 
-function AuthBrandPanel({ settings }) {
-  const schoolTitle = settings.schoolName || 'AMS Model School'
+function AuthPortalLayout({ settings, children }) {
+  const schoolTitle = settings?.schoolName || 'AMS Model School'
+  const logoSrc = settings?.logo || '/ams_logo.png'
   return (
-    <div className="login-brand-panel">
-      <div className="brand-glow-circle" />
-      <div className="login-logo-wrap">
-        <img src={settings.logo || '/ams_logo.png'} alt={`${schoolTitle} emblem`} />
+    <div className="login-portal-shell">
+      <div className="login-hero-backdrop" aria-hidden="true">
+        <img
+          src={founderHeroImg}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="login-hero-img"
+        />
+        <div className="login-hero-scrim" />
       </div>
-      <div className="login-brand-content">
-        <h1>{schoolTitle}</h1>
-        <p className="login-brand-tagline">Student management made simple, private, and calm.</p>
-        <ul className="login-brand-points">
-          <li><CheckCircle2 size={16} /> Your records stay private</li>
-          <li><CheckCircle2 size={16} /> Works even without internet</li>
-          <li><CheckCircle2 size={16} /> Easy for everyone</li>
-        </ul>
-      </div>
-      <div className="login-brand-footer">
-        <span>{schoolTitle} · Offline-ready school register</span>
+
+      <div className="login-portal-grid">
+        <div className="login-editorial-panel">
+          <div className="login-portal-brand">
+            <div className="login-brand-logo">
+              <img src={logoSrc} alt={`${schoolTitle} emblem`} />
+            </div>
+            <div className="min-w-0">
+              <span className="login-portal-kicker">Official School Portal</span>
+              <h1 className="login-portal-school">{schoolTitle}</h1>
+            </div>
+          </div>
+
+          <div className="login-editorial-copy">
+            <h2>
+              Quality Education.<br />Disciplined Future.
+            </h2>
+            <p>
+              Unified school office register for student admissions, monthly fee billing, and official exam records.
+            </p>
+          </div>
+
+          <ul className="login-editorial-list">
+            <li>
+              <span className="login-feature-icon"><Users size={16} /></span>
+              <span>Student Register &amp; Family Profiles</span>
+            </li>
+            <li>
+              <span className="login-feature-icon"><CircleDollarSign size={16} /></span>
+              <span>Monthly Fee Vouchers &amp; Ledger</span>
+            </li>
+            <li>
+              <span className="login-feature-icon"><BookOpen size={16} /></span>
+              <span>Examinations &amp; Official Result Cards</span>
+            </li>
+          </ul>
+        </div>
+
+        <div className="login-form-card">
+          <div className="login-mobile-hero">
+            <img
+              src={founderHeroImg}
+              alt={`${schoolTitle} Founder`}
+              referrerPolicy="no-referrer"
+              className="login-mobile-portrait"
+            />
+            <div className="login-mobile-meta">
+              <div className="login-mobile-brand-row">
+                <img src={logoSrc} alt={`${schoolTitle} emblem`} className="login-mobile-crest" />
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-semibold text-blue-200 tracking-wide">Official Portal</span>
+                  <strong className="block text-sm font-extrabold text-white truncate">{schoolTitle}</strong>
+                </div>
+              </div>
+              <p className="text-base font-extrabold text-white m-0 leading-tight tracking-tight">
+                Quality Education. Disciplined Future.
+              </p>
+            </div>
+          </div>
+          <div className="login-card-content">
+            {children}
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -1611,15 +1704,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
   }
 
   return (
-    <div className="login-page">
-      <div className="login-split-container">
-        <AuthBrandPanel settings={{ ...settings, schoolName }} />
-        <div className="login-form-panel">
-          <div className="login-mobile-brand">
-            <img src={settings.logo || '/ams_logo.png'} alt="" />
-            <strong>{schoolName || 'AMS Model School'}</strong>
-          </div>
-          <div className="login-card-content">
+    <AuthPortalLayout settings={{ ...settings, schoolName }}>
             {/* 3-Step Indicator */}
             <div className="flex items-center gap-2 mb-2">
               <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
@@ -1867,10 +1952,7 @@ function FirstRunSetup({ settings = DEFAULT_SETTINGS, onComplete }) {
                 </div>
               </form>
             )}
-      </div>
-        </div>
-      </div>
-    </div>
+    </AuthPortalLayout>
   )
 }
 
@@ -2013,15 +2095,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
   const loginDisabled = lockout.isLocked || (!isSheetsMode && roleUsers.length === 0)
 
   return (
-    <div className="login-page">
-      <div className="login-split-container">
-        <AuthBrandPanel settings={settings} />
-        <div className="login-form-panel">
-          <div className="login-mobile-brand">
-            <img src={settings.logo || '/ams_logo.png'} alt="" />
-            <strong>{settings.schoolName || 'AMS Model School'}</strong>
-          </div>
-          <div className="login-card-content">
+    <AuthPortalLayout settings={settings}>
             <div className="login-form-header">
               <span className="eyebrow">SCHOOL OFFICE</span>
               <h2>Welcome back</h2>
@@ -2236,10 +2310,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                 <ChevronRight size={18} />
               </button>
             </form>
-          </div>
-        </div>
-      </div>
-    </div>
+    </AuthPortalLayout>
   )
 }
 
@@ -2269,11 +2340,11 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Enter marks', text: 'Record class exam marks', icon: BookOpen, onClick: () => onNavigate('Results'), className: 'qa-slate' },
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
-  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">YOUR SCHOOL, AT A GLANCE</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school office is ready to go.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /></div><div className="welcome-index">01 <span>/ 04</span></div></section>
-    <div className="section-title"><div><h2>Your school today</h2><p>A clear picture of how things are going.</p></div><span className="update-tag"><span /> LIVE SNAPSHOT</span></div>
+  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">SCHOOL OFFICE OVERVIEW</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school register is ready for admissions, fee billing, and results.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /></div></section>
+    <div className="section-title"><div><h2>Your school today</h2><p>A clear summary of student enrollment and monthly fee status.</p></div></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>
-    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row cursor-pointer" key={student.id} onClick={() => onProfile && onProfile(student)} title="Click to view student profile"><img src={student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button><span className="side-number">AMS</span></section></div>
+    <div className="dashboard-bottom"><section className="panel latest-panel"><div className="panel-heading"><div><h3>Recently enrolled</h3><p>The latest students added to your register.</p></div><button onClick={() => onNavigate('Students')}>View all <ChevronRight size={15} /></button></div><div className="recent-list">{students.slice(-5).reverse().map((student) => <div className="recent-row cursor-pointer" key={student.id} onClick={() => onProfile && onProfile(student)} title="Click to view student profile"><img src={student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'} alt="" /><span><strong>{student.name}</strong><small>{student.fatherName || 'Family'} · Reg. {student.regNo}</small></span><span className="class-tag">{student.className || '—'}</span></div>)}</div></section><section className="panel welcome-side"><div className="side-top"><div className="side-icon"><GraduationCap size={21} /></div><span>THE AMS PROMISE</span></div><h3>Good records.<br />Brighter futures.</h3><p>Keep admissions, fees and results together in one easy-to-use school register.</p><button onClick={() => onNavigate('Students')}>Explore your students <ChevronRight size={16} /></button></section></div>
     <div className="waived-note"><span className="waived-dot" />{waived} students currently have No Fee status</div>
   </div>
 }
@@ -5634,40 +5705,43 @@ export function FeeRegister({
                     return (
                       <Fragment key={familyId}>
                         <TableRow
-                          className={`font-bold border-t border-b border-slate-200 cursor-pointer transition-colors ${
+                          data-family-header={familyId}
+                          className={`font-bold border-t-2 border-t-indigo-200 border-b border-b-indigo-200/80 cursor-pointer transition-colors ${
                             allPaid
-                              ? 'bg-emerald-50/60 hover:bg-emerald-100/70 border-l-4 border-l-emerald-600'
+                              ? 'bg-emerald-50/80 hover:bg-emerald-100/80'
                               : somePaid
-                              ? 'bg-amber-50/50 hover:bg-amber-100/60 border-l-4 border-l-amber-500'
-                              : 'bg-slate-50/90 hover:bg-slate-100 border-l-4 border-l-rose-400'
+                              ? 'bg-amber-50/80 hover:bg-amber-100/80'
+                              : 'bg-indigo-50/80 hover:bg-indigo-100/80'
                           }`}
                           onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
                         >
                           <TableCell>
                             <div className="flex flex-col">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
-                                  className="flex items-center gap-1.5 font-bold text-slate-900 hover:text-blue-700 text-left"
+                                  className="flex items-center gap-1.5 font-extrabold text-slate-900 hover:text-blue-700 text-left"
                                 >
-                                  {familyOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-white border border-indigo-200 text-indigo-700 shrink-0 shadow-2xs">
+                                    {familyOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                  </span>
                                   <span>{group[0].fatherName || 'Family'}</span>
                                 </button>
-                                <Badge variant="neutral" className="text-[11px] font-mono">
+                                <span className="text-[11px] font-mono font-bold text-indigo-900 bg-white/90 border border-indigo-200/90 px-1.5 py-0.5 rounded">
                                   Family {group[0].familyId || familyId}
-                                </Badge>
-                                <span className="text-[11px] text-slate-500 font-normal">
-                                  ({group.length} children)
+                                </span>
+                                <span className="text-xs font-medium text-slate-600">
+                                  · {group.length} children
                                 </span>
                               </div>
-                              <div className="mt-1.5 w-full max-w-xs space-y-1">
+                              <div className="mt-1.5 pl-6 w-full max-w-xs space-y-1">
                                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                                   <span data-family-paid-count={paidCount}>{paidCount} of {totalBillable} students paid</span>
                                   <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}>
                                     {formatMoney(familyRemaining)} remaining
                                   </span>
                                 </div>
-                                <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div className="w-full h-1.5 bg-white/90 border border-slate-200/70 rounded-full overflow-hidden">
                                   <div
                                     className={`h-full ${progressBarColor} transition-all duration-300`}
                                     style={{ width: `${progressPercent}%` }}
@@ -5725,7 +5799,7 @@ export function FeeRegister({
                         </TableRow>
 
                         {familyOpen &&
-                          visibleGroup.map((student) => {
+                          visibleGroup.map((student, childIdx) => {
                             const acc = studentAccountData.get(student.id)
                             if (!acc) return null
                             const {
@@ -5745,36 +5819,46 @@ export function FeeRegister({
 
                             const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
                             const paymentDate = latestPayment?.date || bill.paymentDate
+                            const isLastChild = childIdx === visibleGroup.length - 1
 
                             return (
                               <TableRow
                                 key={student.id}
                                 data-student-id={student.id}
                                 data-student-status={status}
-                                className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                                data-family-child={group[0].familyId || familyId}
+                                className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/75' : status === 'Paid' ? 'bg-emerald-50/35' : 'bg-indigo-50/25 hover:bg-indigo-50/45'} ${isLastChild ? 'border-b-2 border-b-indigo-200' : 'border-b border-b-slate-200/80'} transition-colors`}
                               >
-                                <TableCell className="pl-8">
-                                  <div className="flex flex-col">
-                                    <button
-                                      type="button"
-                                      onClick={() => onProfile && onProfile(student)}
-                                      className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
-                                      title="Click to view student profile"
-                                    >
-                                      {student.name}
-                                    </button>
-                                    <span className="text-xs text-slate-400">
-                                      Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
-                                    </span>
-                                    {isNoFee ? (
-                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
-                                        100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
+                                <TableCell className="pl-7 relative">
+                                  <div className="flex items-start gap-2.5">
+                                    <span className="mt-1 text-indigo-400 font-bold text-xs select-none shrink-0" aria-hidden="true">↳</span>
+                                    <div className="flex flex-col min-w-0">
+                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => onProfile && onProfile(student)}
+                                          className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
+                                          title="Click to view student profile"
+                                        >
+                                          {student.name}
+                                        </button>
+                                        <span className="text-[11px] font-semibold text-indigo-700/85">
+                                          · Child of {group[0].fatherName || 'Family'} ({group[0].familyId || familyId})
+                                        </span>
+                                      </div>
+                                      <span className="text-xs text-slate-500">
+                                        Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
                                       </span>
-                                    ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
-                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
-                                        Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
-                                      </span>
-                                    ))}
+                                      {isNoFee ? (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
+                                          100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
+                                        </span>
+                                      ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
+                                          Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
+                                        </span>
+                                      ))}
+                                    </div>
                                   </div>
                                 </TableCell>
 
@@ -6805,19 +6889,28 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
   const [missingMarksModal, setMissingMarksModal] = useState(null)
 
   const [oralOverrides, setOralOverrides] = useState({})
+  const [subjectsOverrides, setSubjectsOverrides] = useState(null)
+  const [togglingOral, setTogglingOral] = useState(false)
   useEffect(() => {
     setOralOverrides({})
-  }, [state.settings?.oralMarksEnabledByClass])
+    setSubjectsOverrides(null)
+  }, [state.settings?.oralMarksEnabledByClass, state.settings?.subjectsByClass])
 
   const effectiveOralMap = useMemo(() => ({
     ...(settings.oralMarksEnabledByClass || {}),
     ...oralOverrides,
   }), [settings.oralMarksEnabledByClass, oralOverrides])
 
+  const effectiveSubjectsMap = useMemo(() => ({
+    ...(settings.subjectsByClass || {}),
+    ...(subjectsOverrides || {}),
+  }), [settings.subjectsByClass, subjectsOverrides])
+
   const effectiveSettings = useMemo(() => ({
     ...settings,
     oralMarksEnabledByClass: effectiveOralMap,
-  }), [settings, effectiveOralMap])
+    subjectsByClass: effectiveSubjectsMap,
+  }), [settings, effectiveOralMap, effectiveSubjectsMap])
 
   const termLower = String(term || '').trim().toLowerCase()
   const sessionNorm = String(selectedSession || '').trim()
@@ -6918,7 +7011,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         setOriginalMarks(rows)
       }
     } else {
-      // Only activeStudentOralEnabled toggled: update maxOral & oral columns while keeping any unsaved written edits
+      // Only activeStudentOralEnabled or subject maxOral toggled: update maxOral & oral columns while keeping unsaved written edits
       setDraftMarks((current) => rows.map((row, idx) => {
         const prev = current[idx]
         if (!prev || prev.subject !== row.subject) return row
@@ -6930,27 +7023,58 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       }))
       setOriginalMarks(rows)
     }
-  }, [baseSelectionKey, activeStudentOralEnabled, state.marks])
+  }, [baseSelectionKey, activeStudentOralEnabled, state.marks, subjects.map((s) => `${s.subject}:${s.maxWritten}:${s.maxOral}`).join('|')])
 
   const handleToggleOralMarks = async () => {
+    if (togglingOral) return
+    const prevOralOverrides = oralOverrides
+    const prevSubjectsOverrides = subjectsOverrides
     const nextEnabled = !oralMarksEnabled
+    const targetClasses = className === 'All Classes' ? classListForAll : [className]
     const nextMap = { ...effectiveOralMap }
-    if (className === 'All Classes') {
-      classListForAll.forEach((cls) => {
-        nextMap[cls] = nextEnabled
+    const nextSubjectsByClass = { ...effectiveSubjectsMap }
+    const passRatio = Math.max(0, Math.min(100, Number(settings.subjectPassPercentage ?? 33))) / 100
+
+    targetClasses.forEach((cls) => {
+      nextMap[cls] = nextEnabled
+      const existingSubs = lookupSubjectsForClass(effectiveSettings, cls)
+      const baseSubs = existingSubs.length ? existingSubs : DEFAULT_SUBJECTS
+      nextSubjectsByClass[cls] = baseSubs.map((sub, idx) => {
+        const maxWritten = Number(sub.maxWritten ?? 100)
+        const prevTotal = maxWritten + Number(sub.maxOral || 0)
+        const nextOral = nextEnabled ? (Number(sub.maxOral || 0) > 0 ? Number(sub.maxOral) : 50) : 0
+        const nextTotal = maxWritten + nextOral
+        const hadManualPass = sub.passMarks !== undefined && sub.passMarks !== null && Number(sub.passMarks) !== Math.floor(prevTotal * passRatio)
+        const adjustedPass = hadManualPass ? Math.min(Number(sub.passMarks), nextTotal) : undefined
+        return {
+          ...sub,
+          maxWritten,
+          maxOral: nextOral,
+          order: sub.order || idx + 1,
+          ...(adjustedPass !== undefined ? { passMarks: adjustedPass } : { passMarks: undefined }),
+        }
       })
-    } else {
-      nextMap[className] = nextEnabled
-    }
+    })
+
     setOralOverrides(nextMap)
+    setSubjectsOverrides(nextSubjectsByClass)
+    setTogglingOral(true)
     try {
-      await dataAdapter.save('settings', { oralMarksEnabledByClass: nextMap }, username || getActiveSession()?.username || 'Owner')
+      await dataAdapter.save(
+        'settings',
+        { oralMarksEnabledByClass: nextMap, subjectsByClass: nextSubjectsByClass },
+        username || getActiveSession()?.username || role || 'Owner',
+      )
       flash(nextEnabled
         ? `Oral marks enabled for ${className === 'All Classes' ? 'all classes' : className}.`
         : `Oral marks disabled for ${className === 'All Classes' ? 'all classes' : className} (Written only).`)
       if (refresh) await refresh({ afterWrite: true })
     } catch (err) {
-      flash(`Could not save setting: ${err.message}`, 'error')
+      setOralOverrides(prevOralOverrides)
+      setSubjectsOverrides(prevSubjectsOverrides)
+      flash(`Could not update oral setting: ${formatFriendlyError(err)}`, 'error')
+    } finally {
+      setTogglingOral(false)
     }
   }
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
@@ -7133,7 +7257,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
     })
   }
 
-  const saveCurrent = async () => {
+  const saveCurrent = async (options = {}) => {
+    const { silentSuccess = false, silentError = false, throwOnError = false } = options || {}
     if (!activeStudent || fieldErrors) return false
     try {
       setSaving(true)
@@ -7168,7 +7293,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
       })
       // Arm justSavedRef BEFORE awaiting onSaveMarks because onSaveMarks triggers refresh() synchronously updating state.marks
       justSavedRef.current = true
-      const success = await onSaveMarks(records)
+      const success = await onSaveMarks(records, { silentSuccess: true, silentError, throwOnError })
       if (success) {
         const normalizedSavedRows = draftMarks.map((mark) => ({
           ...mark,
@@ -7183,7 +7308,9 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         setErrors({})
         onDirtyChange(false)
         setSavedBanner(true)
-        flash(wasPreviouslySaved ? `Marks updated for ${activeStudent.name}.` : `Marks saved for ${activeStudent.name}.`)
+        if (!silentSuccess) {
+          flash(wasPreviouslySaved ? `Marks updated for ${activeStudent.name}.` : `Marks saved for ${activeStudent.name}.`)
+        }
       } else {
         justSavedRef.current = false
       }
@@ -7208,8 +7335,8 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
         page: 'Results',
         isDirty: () => dirty,
         count: () => 1,
-        save: async () => {
-          const res = await saveCurrentRef.current()
+        save: async (opts = {}) => {
+          const res = await saveCurrentRef.current(opts)
           return res !== false
         },
         discard: () => {
@@ -7309,9 +7436,11 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                 variant={oralMarksEnabled ? 'primary' : 'secondary'}
                 size="sm"
                 icon={Mic}
+                loading={togglingOral}
+                disabled={togglingOral}
                 onClick={handleToggleOralMarks}
                 aria-pressed={oralMarksEnabled}
-                className={`whitespace-nowrap ${oralMarksEnabled ? 'ring-2 ring-blue-500/30 shadow-sm' : 'border-slate-300'}`}
+                className={`whitespace-nowrap shrink-0 ${oralMarksEnabled ? 'ring-2 ring-blue-500/25' : 'border-slate-300'}`}
                 title="Click to enable or disable oral marks for this class"
               >
                 {oralMarksEnabled ? 'Oral Included: ON' : 'Enable Oral Exam (OFF)'}
@@ -7509,7 +7638,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                       const maximum = mark.maxWritten + mark.maxOral
                       const isRowDirty = mark.written !== (originalMarks[index]?.written ?? '') || mark.oral !== (originalMarks[index]?.oral ?? '') || mark.absent !== Boolean(originalMarks[index]?.absent)
                       return (
-                        <TableRow key={mark.subject} isZebra={index % 2 === 1} className={isRowDirty ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : ''}>
+                        <TableRow key={mark.subject} isZebra={index % 2 === 1} className={isRowDirty ? 'bg-amber-50/80' : ''}>
                           <TableCell className="font-bold text-slate-800">{mark.subject}</TableCell>
                           <TableCell>
                             <div className="space-y-1">
@@ -7680,7 +7809,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     icon={Save}
                     loading={saving}
                     disabled={!dirty || fieldErrors}
-                    onClick={saveCurrent}
+                    onClick={() => saveCurrent()}
                   >
                     {hasSavedMarksForActive ? 'Update Marks' : 'Save Marks'}
                   </Button>
@@ -9539,7 +9668,8 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     update('classOrder', next)
   }
 
-  const executeSave = async (skipFeesPrompt = false, throwOnError = false) => {
+  const executeSave = async (skipFeesPrompt = false, throwOnError = false, options = {}) => {
+    const { silentSuccess = false, silentError = false } = options || {}
     try {
       setSaving(true)
       const subjectsByClass = draft.subjectsByClass || DEFAULT_SETTINGS.subjectsByClass
@@ -9634,10 +9764,10 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       setDraft(freshSettings)
       setSettingsSavedFlag(true)
       setTimeout(() => setSettingsSavedFlag(false), 3000)
-      flash('Settings saved successfully.')
+      if (!silentSuccess) flash('Settings saved successfully.')
       return true
     } catch (error) {
-      flash(`Could not save settings: ${error.message}`, 'error')
+      if (!silentError) flash(`Could not save settings: ${formatFriendlyError(error)}`, 'error')
       if (throwOnError) throw error
       return false
     } finally {
@@ -9645,7 +9775,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     }
   }
 
-  const save = (throwOnError = false) => executeSave(false, throwOnError)
+  const save = (throwOnError = false) => executeSave(false, throwOnError === true)
 
   const toggleMonth = (key, month) => update(key, (draft[key] || []).includes(month)
     ? draft[key].filter((item) => item !== month)
@@ -9680,8 +9810,8 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         page: 'Settings',
         isDirty: () => sectionChanged(section),
         count: () => 1,
-        save: async () => {
-          return await executeSaveRef.current(true, true)
+        save: async (opts = {}) => {
+          return await executeSaveRef.current(true, Boolean(opts?.throwOnError), opts)
         },
         discard: () => {
           setDraft((current) => ({ ...current, ...Object.fromEntries((keysBySection[section] || []).map((key) => [key, savedRef.current[key]])) }))
@@ -11190,7 +11320,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                       icon={Save}
                       loading={saving}
                       disabled={!currentChanged || saving}
-                      onClick={save}
+                      onClick={() => save(false)}
                     >
                       {saving ? 'Saving...' : 'Save Settings'}
                     </Button>
