@@ -244,7 +244,6 @@ export function jsonpGet(rawUrl, params = {}, options = {}) {
 
       script = document.createElement('script')
       script.async = true
-      script.crossOrigin = 'anonymous'
       script.src = targetUrl.toString()
       script.onerror = () => {
         finishError(createApiError(

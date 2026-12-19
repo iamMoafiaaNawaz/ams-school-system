@@ -8,7 +8,7 @@ import {
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { dataAdapter } from './data/adapter.js'
-import founderHeroImg from './assets/images/founder_studio_groomed_1797698954792.jpg'
+import founderHeroImg from './assets/images/founder_centered_makeup_1797699534404.jpg'
 import { clearPendingWrites, formatFriendlyError, setSessionExpiredHandler, testPingGet, testPingPost, validateAppsScriptUrl } from './lib/apiClient.js'
 import {
   calculateClassResults,

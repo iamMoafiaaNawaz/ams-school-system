@@ -872,7 +872,7 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(heading).toBeTruthy()
       const founderImgs = screen.getAllByAltText(/AMS Model School Founder/i)
       expect(founderImgs.length).toBeGreaterThan(0)
-      expect(founderImgs[0].getAttribute('src')).toContain('founder_studio_groomed')
+      expect(founderImgs[0].getAttribute('src')).toContain('founder_centered_makeup')
     })
 
     it('emits only a single error toast when saving dirty Settings via Sticky Unsaved Bar fails, and clears it on success retry', async () => {

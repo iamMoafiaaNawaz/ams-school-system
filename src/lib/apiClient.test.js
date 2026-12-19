@@ -98,7 +98,6 @@ describe('apiClient — URL validation, JSONP reads, session expiry & failed-wri
     const assertion = expect(promise).rejects.toThrow(/timed out/i)
     await vi.advanceTimersByTimeAsync(2100)
     await assertion
-    expect(capturedScript?.crossOrigin).toBe('anonymous')
     expect(Object.keys(window).filter((k) => k.startsWith('__amsJsonp_'))).toHaveLength(0)
 
     const cbName = new URL(capturedScript.src).searchParams.get('callback')
