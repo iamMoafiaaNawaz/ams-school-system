@@ -262,6 +262,32 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(screen.queryByText(/hasAdmin/i)).toBeNull()
     })
 
+    it('shows Apps Script New version notice instead of Unable to Connect when backend responds on v1.0.0', async () => {
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+      vi.spyOn(dataAdapter, 'checkConnection').mockResolvedValue({
+        connected: false,
+        offline: false,
+        accessError: false,
+        outdatedBackend: true,
+        urlValid: true,
+        host: 'script.google.com',
+        version: '1.0.0',
+        sheetsReady: null,
+        get: { ok: true, version: '1.0.0', latencyMs: 95 },
+        post: { ok: false, version: '', error: 'Sign in to the school office to continue.', latencyMs: 110 },
+        message: 'Apps Script Web App is still on v1.0.0. In Google Sheet -> Extensions -> Apps Script, save the latest Code.gs (v2.5.0), then click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.',
+      })
+
+      render(<Login onLogin={vi.fn()} settings={DEFAULT_SETTINGS} />)
+
+      await waitFor(() => {
+        expect(screen.getByText(/Google Sheet Script Update Needed \(v1\.0\.0\)/i)).toBeTruthy()
+        expect(screen.getByText(/Version: New version/i)).toBeTruthy()
+      })
+      expect(screen.queryByText(/Unable to reach the school server/i)).toBeNull()
+    })
+
     it('lets Owner run GET and POST Connection diagnostics inside SettingsPage', async () => {
       vi.stubEnv('VITE_DATA_MODE', 'sheets')
       vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
@@ -392,7 +418,7 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       fireEvent(document, new Event('visibilitychange'))
 
       await waitFor(() => {
-        expect(screen.getByText(/Google Apps Script is still on v2\.0\.0/i)).toBeTruthy()
+        expect(screen.getByText(/Google Apps Script is running an older deployment version/i)).toBeTruthy()
       })
       expect(screen.queryByText(/^Unknown read action\.$/i)).toBeNull()
 

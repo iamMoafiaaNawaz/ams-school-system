@@ -2241,13 +2241,19 @@ export class SheetsAdapter extends LocalAdapter {
       testPingPost(check.url),
     ])
 
+    const ver = String(getPing.version || postPing.version || '').trim()
+    const isLegacyPingAuthError = Boolean(
+      getPing.ok && !postPing.ok && /sign in to the school office/i.test(String(postPing.error || '')),
+    )
+    const isOutdatedBackend = Boolean(
+      getPing.ok && (/^1\./.test(ver) || /^2\.0\./.test(ver) || isLegacyPingAuthError),
+    )
     const connected = Boolean(getPing.ok && postPing.ok)
-    const isOutdatedBackend = getPing.ok && /^2\.0\./.test(getPing.version || '')
     const isOfflineNow = !this.isOnline()
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${getPing.version}. In Apps Script, paste backend/Code.gs (v2.5.0), click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${ver || '1.0.0'}. In Google Sheet -> Extensions -> Apps Script, save the latest Code.gs (v2.5.0), then click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
           : (!getPing.ok && postPing.ok)
@@ -2257,7 +2263,7 @@ export class SheetsAdapter extends LocalAdapter {
     return {
       connected,
       offline: isOfflineNow,
-      accessError: !connected && !isOfflineNow,
+      accessError: !connected && !isOfflineNow && !isOutdatedBackend,
       outdatedBackend: isOutdatedBackend,
       urlValid: true,
       host: check.host,

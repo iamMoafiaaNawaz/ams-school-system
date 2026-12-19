@@ -947,8 +947,27 @@ describe('student persistence', () => {
     const diag = await sheets.checkConnection()
     expect(diag.connected).toBe(false)
     expect(diag.outdatedBackend).toBe(true)
+    expect(diag.accessError).toBe(false)
     expect(diag.message).toMatch(/v2\.0\.0/i)
     expect(diag.message).toMatch(/New version/i)
+
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      const cbName = new URL(script.src).searchParams.get('callback')
+      setTimeout(() => window[cbName]({ ok: true, version: '1.0.0' }), 0)
+      return script
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://script.google.com/macros/s/test/exec',
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ ok: false, error: 'Sign in to the school office to continue.' }),
+    }))
+    const v1Diag = await sheets.checkConnection()
+    expect(v1Diag.connected).toBe(false)
+    expect(v1Diag.outdatedBackend).toBe(true)
+    expect(v1Diag.accessError).toBe(false)
+    expect(v1Diag.message).toMatch(/v1\.0\.0/i)
+    expect(v1Diag.message).toMatch(/New version/i)
 
     // Online write error must reject immediately and NOT stack into ams-pending-writes
     vi.stubGlobal('navigator', { onLine: true })

@@ -1241,8 +1241,8 @@ function AppContent() {
                 role="status"
                 title="Google Sheet script update needed"
                 message={role === 'Owner'
-                  ? 'Google Apps Script is still on v2.0.0. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.4.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
-                  : 'Google Sheet script needs a New version update by the School Owner (currently running v2.0.0).'}
+                  ? 'Google Apps Script is running an older deployment version. In Google Sheet → Extensions → Apps Script, paste backend/Code.gs (v2.5.0), click Deploy → Manage deployments → Edit → Version: New version → Deploy.'
+                  : 'Google Sheet script needs a New version update by the School Owner.'}
                 actions={(
                   <Button
                     variant="secondary"
@@ -1971,6 +1971,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     connected: null,
     offline: false,
     accessError: false,
+    outdatedBackend: false,
     version: '',
     sheetsReady: null,
     message: '',
@@ -1984,6 +1985,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
       connected: Boolean(res?.connected),
       offline: Boolean(res?.offline),
       accessError: Boolean(res?.accessError),
+      outdatedBackend: Boolean(res?.outdatedBackend),
       version: res?.version || '',
       sheetsReady: res?.sheetsReady ?? null,
       message: res?.message || '',
@@ -2139,12 +2141,14 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                   </div>
                 ) : (
                   <AlertBox
-                    type="error"
+                    type={sheetsStatus.outdatedBackend ? 'warning' : 'error'}
                     role="alert"
                     className="mt-3"
                     title={sheetsStatus.offline || (typeof navigator !== 'undefined' && navigator.onLine === false)
                       ? 'No Internet Connection'
-                      : 'Unable to Connect'}
+                      : sheetsStatus.outdatedBackend
+                        ? `Google Sheet Script Update Needed${sheetsStatus.version ? ` (v${sheetsStatus.version})` : ''}`
+                        : 'Unable to Connect'}
                     message={sheetsStatus.outdatedBackend
                       ? sheetsStatus.message
                       : formatFriendlyError(sheetsStatus.message, Boolean(sheetsStatus.offline))}
@@ -11241,9 +11245,13 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                         {diag && (
                           <div className="space-y-4">
                             <AlertBox
-                              type={diag.connected ? 'success' : 'error'}
+                              type={diag.connected ? 'success' : diag.outdatedBackend ? 'warning' : 'error'}
                               role={diag.connected ? 'status' : 'alert'}
-                              title={diag.connected ? 'Google Sheet Connected' : 'Connection Check Failed'}
+                              title={diag.connected
+                                ? 'Google Sheet Connected'
+                                : diag.outdatedBackend
+                                  ? 'Apps Script Version Update Needed'
+                                  : 'Connection Check Failed'}
                               message={diag.connected
                                 ? `Connected cleanly · Script v${diag.version || 'unknown'} · Sheets ${diag.sheetsReady ? 'Ready' : 'Not initialized'}`
                                 : (diag.message || 'Connection test failed.')}
