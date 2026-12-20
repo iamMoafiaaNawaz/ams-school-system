@@ -189,6 +189,8 @@ function AppContent() {
   const fetchingAllYearsRef = useRef(false)
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
+  const userMenuRef = useRef(null)
+  const mobileMenuRef = useRef(null)
 
   const flash = useCallback((message, type = 'success') => {
     const text = String(message || '').trim()
@@ -223,6 +225,39 @@ function AppContent() {
     document.documentElement.setAttribute('data-text-size', textSize)
     localStorage.setItem('ams-text-size', textSize)
   }, [textSize])
+
+  useEffect(() => {
+    if (!userMenuOpen && !mobileMenuOpen) return undefined
+    const handleOutside = (event) => {
+      if (event.type === 'keydown') {
+        if (event.key === 'Escape') {
+          setUserMenuOpen(false)
+          setMobileMenuOpen(false)
+        }
+        return
+      }
+      const target = event.target
+      if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setUserMenuOpen(false)
+      }
+      if (
+        mobileMenuOpen &&
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(target) &&
+        !(target && typeof target.closest === 'function' && target.closest('.mobile-menu'))
+      ) {
+        setMobileMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handleOutside, true)
+    document.addEventListener('touchstart', handleOutside, { capture: true, passive: true })
+    document.addEventListener('keydown', handleOutside)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true)
+      document.removeEventListener('touchstart', handleOutside, true)
+      document.removeEventListener('keydown', handleOutside)
+    }
+  }, [userMenuOpen, mobileMenuOpen])
 
   useEffect(() => {
     const handleKeyDown = (event) => {
@@ -945,7 +980,7 @@ function AppContent() {
     page,
     selectedStudent,
     students: state?.students || [],
-    hasOverlay: Boolean(appConfirm || preview || readmittingStudent || editingStudent || showAdmission || mobileMenuOpen),
+    hasOverlay: Boolean(appConfirm || preview || readmittingStudent || editingStudent || showAdmission || userMenuOpen || mobileMenuOpen),
   }
 
   useEffect(() => {
@@ -963,6 +998,7 @@ function AppContent() {
         else if (readmittingStudent) setReadmittingStudent(null)
         else if (editingStudent) setEditingStudent(null)
         else if (showAdmission) setShowAdmission(false)
+        else if (userMenuOpen) setUserMenuOpen(false)
         else if (mobileMenuOpen) setMobileMenuOpen(false)
         pushAppHistory(snap.page, snap.selectedStudent?.id || null)
         return
@@ -1012,6 +1048,7 @@ function AppContent() {
     readmittingStudent,
     editingStudent,
     showAdmission,
+    userMenuOpen,
     mobileMenuOpen,
     confirmNavigation,
     applyPageState,
@@ -1231,14 +1268,14 @@ function AppContent() {
               </div>
             )}
             <span className="top-divider" />
-            <div className="user-menu-wrap">
-              <button className="user-menu-btn" onClick={() => setUserMenuOpen(!userMenuOpen)} aria-label="User menu" aria-expanded={userMenuOpen}>
+            <div className="user-menu-wrap" ref={userMenuRef}>
+              <button type="button" className="user-menu-btn" onClick={() => setUserMenuOpen((open) => !open)} aria-label="User menu" aria-expanded={userMenuOpen}>
                 <span className="user-avatar">{(username || 'U')[0]}</span>
                 <span className="user-label">{username || 'User'}<small>{role}</small></span>
                 <ChevronDown size={14} className="text-slate-400" />
               </button>
               {userMenuOpen && (
-                <div className="user-dropdown">
+                <div className="user-dropdown" role="menu" aria-label="Account and display preferences">
                   <div className="user-dropdown-header">
                     <strong className="text-sm text-slate-800">{username}</strong>
                     <span className="text-xs text-slate-500 font-medium">{role} Access</span>
@@ -1246,9 +1283,9 @@ function AppContent() {
                   <div className="text-size-section">
                     <span className="text-size-title">Text Size</span>
                     <div className="text-size-options">
-                      <button type="button" className={`text-size-opt ${textSize === 'normal' ? 'active' : ''}`} onClick={() => setTextSize('normal')}>Normal</button>
-                      <button type="button" className={`text-size-opt ${textSize === 'large' ? 'active' : ''}`} onClick={() => setTextSize('large')}>Large</button>
-                      <button type="button" className={`text-size-opt ${textSize === 'xlarge' ? 'active' : ''}`} onClick={() => setTextSize('xlarge')}>Extra Large</button>
+                      <button type="button" className={`text-size-opt ${textSize === 'normal' ? 'active' : ''}`} onClick={() => { setTextSize('normal'); setUserMenuOpen(false) }}>Normal</button>
+                      <button type="button" className={`text-size-opt ${textSize === 'large' ? 'active' : ''}`} onClick={() => { setTextSize('large'); setUserMenuOpen(false) }}>Large</button>
+                      <button type="button" className={`text-size-opt ${textSize === 'xlarge' ? 'active' : ''}`} onClick={() => { setTextSize('xlarge'); setUserMenuOpen(false) }}>Extra Large</button>
                     </div>
                   </div>
                   <button type="button" className="signout-item" onClick={() => {
@@ -1261,7 +1298,7 @@ function AppContent() {
           </div>
         </header>
 
-        {mobileMenuOpen && <div className="mobile-menu-panel">{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
+        {mobileMenuOpen && <div className="mobile-menu-panel" ref={mobileMenuRef}>{visibleNavigation.map(([label, Icon]) => <button key={label} onClick={() => { if (label === 'Settings') setSettingsInitialSection(''); if (navigate(label)) setMobileMenuOpen(false) }}><Icon size={17} />{label}</button>)}</div>}
         {((role === 'Owner' && !nameBannerDismissed && migrationCount > 0) || offline || (!offline && queuedWrites > 0) || (!offline && backendOutdated) || (!offline && hasRemoteUpdates) || (!offline && syncStatus === 'error' && syncError)) && (
           <div className="global-alerts-stack">
             {role === 'Owner' && !nameBannerDismissed && migrationCount > 0 && (
@@ -2460,7 +2497,7 @@ export function Dashboard({ students, bills, payments = [], month = '', advanceC
     { title: 'Enter marks', text: 'Record class exam marks', icon: BookOpen, onClick: () => onNavigate('Results'), className: 'qa-slate' },
     { title: 'Find a student', text: 'Search your register', icon: Search, onClick: onSearch, className: 'qa-slate' },
   ]
-  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">SCHOOL OFFICE OVERVIEW</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school register is ready for admissions, fee billing, and results.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" /></div></section>
+  return <div className="dashboard-content"><section className="welcome-banner"><div><span className="welcome-label">SCHOOL OFFICE OVERVIEW</span><h2>A great day to make a difference.</h2><p>Welcome back. Your school register is ready for admissions, fee billing, and results.</p><button onClick={() => onNavigate('Students')}>View student register <ChevronRight size={17} /></button></div><div className="welcome-showcase" aria-hidden="true"><div className="welcome-aura" /><div className="welcome-orbit welcome-orbit-outer" /><div className="welcome-orbit welcome-orbit-inner" /><svg className="welcome-stars" viewBox="0 0 260 200" fill="none"><path className="welcome-star star-gold star-a" d="M44 38 L47 47 L56 50 L47 53 L44 62 L41 53 L32 50 L41 47 Z" /><path className="welcome-star star-light star-b" d="M214 28 L216.2 34.8 L223 37 L216.2 39.2 L214 46 L211.8 39.2 L205 37 L211.8 34.8 Z" /><path className="welcome-star star-gold star-c" d="M226 144 L228.5 151.5 L236 154 L228.5 156.5 L226 164 L223.5 156.5 L216 154 L223.5 151.5 Z" /><path className="welcome-star star-light star-d" d="M56 152 L57.8 157.2 L63 159 L57.8 160.8 L56 166 L54.2 160.8 L49 159 L54.2 157.2 Z" /><path className="welcome-star star-gold star-e" d="M180 18 L181.6 22.4 L186 24 L181.6 25.6 L180 30 L178.4 25.6 L174 24 L178.4 22.4 Z" /><circle className="welcome-sparkle sp-1" cx="76" cy="28" r="2.2" /><circle className="welcome-sparkle sp-2" cx="238" cy="92" r="2" /><circle className="welcome-sparkle sp-3" cx="26" cy="108" r="1.8" /><circle className="welcome-sparkle sp-4" cx="192" cy="176" r="2.3" /><circle className="welcome-sparkle sp-5" cx="96" cy="174" r="1.6" /></svg><div className="welcome-art"><img src={settings.logo || '/ams_logo.png'} alt="" referrerPolicy="no-referrer" /></div></div></section>
     <div className="section-title"><div><h2>Your school today</h2><p>A clear summary of student enrollment and monthly fee status.</p></div></div>
     <section className="stat-grid">{cardData.map(({ title, value, foot, icon: Icon, accent }) => <article className="stat-card" key={title}><div className={`stat-icon ${accent}`}><Icon size={19} /></div><span className="stat-label">{title}</span><strong>{value}</strong><small>{foot}</small></article>)}</section>
     <section className="quick-section"><div className="section-title"><div><h2>What would you like to do?</h2><p>Your everyday school tasks, all in one place.</p></div></div><div className="quick-grid">{quickActions.map(({ title, text, icon: Icon, onClick, className }) => <button className={`quick-card ${className}`} key={title} onClick={onClick}><div className="quick-icon"><Icon size={20} /></div><span><strong>{title}</strong><small>{text}</small></span><ChevronRight size={18} className="quick-chevron" /></button>)}</div></section>

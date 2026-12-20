@@ -1003,7 +1003,29 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(screen.queryByText(/Opening your school register/i)).toBeNull()
       expect(screen.queryByRole('heading', { level: 2, name: /Quality Education\./i })).toBeNull()
 
-      // Case 3: Explicit Sign out transitions cleanly to Login
+      // Case 3: User menu Text Size selection and outside/Escape dismissal + Dashboard star showcase
+      expect(document.querySelector('.welcome-showcase .welcome-stars')).toBeTruthy()
+      expect(document.querySelector('.welcome-art img')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: /User menu/i }))
+      expect(document.querySelector('.user-dropdown')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Extra Large' }))
+      await waitFor(() => {
+        expect(document.documentElement.getAttribute('data-text-size')).toBe('xlarge')
+        expect(document.querySelector('.user-dropdown')).toBeNull()
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: /User menu/i }))
+      expect(document.querySelector('.user-dropdown')).toBeTruthy()
+      fireEvent(document.body, new Event('touchstart', { bubbles: true }))
+      await waitFor(() => expect(document.querySelector('.user-dropdown')).toBeNull())
+
+      fireEvent.click(screen.getByRole('button', { name: /User menu/i }))
+      expect(document.querySelector('.user-dropdown')).toBeTruthy()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(document.querySelector('.user-dropdown')).toBeNull())
+
+      // Case 4: Explicit Sign out transitions cleanly to Login
       fireEvent.click(screen.getByRole('button', { name: /User menu/i }))
       const signOutBtn = document.querySelector('.signout-item')
       expect(signOutBtn).toBeTruthy()
