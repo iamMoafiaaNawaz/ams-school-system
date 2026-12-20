@@ -282,22 +282,22 @@ function createAppsScriptHarness() {
   }
 }
 
-describe('backend/Code.gs v2.5.0 simulation', () => {
+describe('backend/Code.gs v2.6.0 simulation', () => {
   it('exposes minimal public ping without hasOwner/hasAdmin, supports Owner/Admin login, synthetic restore, and settings sync', () => {
     const gas = createAppsScriptHarness()
 
     const initialPing = gas.callGet({ action: 'ping' })
-    expect(initialPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: false })
+    expect(initialPing).toEqual({ ok: true, version: '2.6.0', sheetsReady: false })
     expect(initialPing.hasOwner).toBeUndefined()
     expect(initialPing.hasAdmin).toBeUndefined()
 
     const initialJsonpPing = gas.callGet({ action: 'ping', callback: 'cbTest' })
-    expect(initialJsonpPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: false })
+    expect(initialJsonpPing).toEqual({ ok: true, version: '2.6.0', sheetsReady: false })
 
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const readyPing = gas.callGet({ action: 'ping' })
-    expect(readyPing).toEqual({ ok: true, version: '2.5.0', sheetsReady: true })
-    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.5.0', sheetsReady: true })
+    expect(readyPing).toEqual({ ok: true, version: '2.6.0', sheetsReady: true })
+    expect(gas.callPost('ping')).toEqual({ ok: true, version: '2.6.0', sheetsReady: true })
 
     // Rejects wrong password and cross-role login
     expect(gas.callPost('login', { name: 'Rizwan', password: 'wrong', role: 'Owner' }).ok).toBe(false)
@@ -614,31 +614,25 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     expect(ayeshaPayRow[payTimeIdx]).toMatch(/\d{1,2}:\d{2}/)
     expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
 
-    // Verify Fee Register 2026 & Fee Register 2027 horizontal visual sheets exist in advance and synced incrementally
-    const sheet2026 = gas.sheets.get('Fee Register 2026')
-    const sheet2027 = gas.sheets.get('Fee Register 2027')
-    expect(sheet2026).toBeDefined()
-    expect(sheet2027).toBeDefined()
-    expect(sheet2026._rows[0][8]).toBe('JANUARY')
-    expect(String(sheet2026._rows[1][8])).toMatch(/^=SUM\(/)
-    expect(sheet2026._rows[2]).toHaveLength(115)
-    const ayeshaRow2026 = sheet2026._rows.slice(3).find((r) => r[1] === '26501')
-    const bilalRow2026 = sheet2026._rows.slice(3).find((r) => r[1] === '26502')
-    expect(ayeshaRow2026).toBeDefined()
-    const novRcvCol = sheet2026._rows[2].indexOf('NOV Rcv')
-    const novBalCol = sheet2026._rows[2].indexOf('NOV Bal')
-    const novDateCol = sheet2026._rows[2].indexOf('NOV Date')
-    const novByCol = sheet2026._rows[2].indexOf('NOV Received By')
-    const decArrsCol = sheet2026._rows[2].indexOf('DEC Arrs')
-    expect(ayeshaRow2026[novRcvCol]).toBe(1000)
-    expect(ayeshaRow2026[novBalCol]).toBe(500)
-    expect(ayeshaRow2026[novDateCol]).toBe('2026-11-15')
-    expect(ayeshaRow2026[novByCol]).toContain('Rizwan')
-    expect(ayeshaRow2026[decArrsCol]).toBe(500)
-    expect(bilalRow2026[novRcvCol]).toBe(1600)
-    expect(bilalRow2026[novBalCol]).toBe(0)
+    // Confirm NO redundant visual/mirror tabs are created (single source of truth in 10 canonical sheets)
+    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Fee Register 2027')).toBeUndefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Result Register 2027')).toBeUndefined()
+    expect(gas.sheets.get('Sheet Check')).toBeUndefined()
+    expect(gas.sheetOrder).toHaveLength(10)
 
-    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name, and syncs Result Register 2026 (no duplicate Result_Register)
+    // Verify Monthly Billing ledger holds updated Received/Remaining directly without duplicate yearly mirror
+    const billingSheetPreCheck = gas.sheets.get('Monthly Billing')
+    const bHdrs = billingSheetPreCheck._rows[0]
+    const ayeshaNovBillRow = billingSheetPreCheck._rows.slice(1).find(
+      (r) => r[bHdrs.indexOf('Student_ID')] === '26501' && r[bHdrs.indexOf('Month_Year')] === 'November 2026'
+    )
+    expect(ayeshaNovBillRow).toBeDefined()
+    expect(ayeshaNovBillRow[bHdrs.indexOf('Received')]).toBe(1000)
+    expect(ayeshaNovBillRow[bHdrs.indexOf('Remaining')]).toBe(500)
+
+    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name cleanly in Exam Marks only
     const marksRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26501-2026-27-1st-English', studentId: '26501', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 70, oral: 35 },
@@ -654,27 +648,9 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     const marksRow = marksSheet._rows[1]
     expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
-
-    // Verify horizontal Result Register 2026 sheet created with Term banners, subject marks, Obt., Max, %, Grade, Pos, Result — and no duplicate Result_Register
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    const marks2026Sheet = gas.sheets.get('Result Register 2026')
-    expect(marks2026Sheet).toBeDefined()
-    expect(marks2026Sheet._rows[0]).toContain('1ST TERM')
-    expect(marks2026Sheet._rows[0]).toContain('2ND TERM')
-    expect(marks2026Sheet._rows[0]).toContain('FINAL TERM')
-    expect(String(marks2026Sheet._rows[1][8])).toMatch(/^=IFERROR\(ROUND\(AVERAGE\(/)
-    const ayeshaResRow = marks2026Sheet._rows.slice(3).find((r) => r[1] === '26501')
-    expect(ayeshaResRow).toBeDefined()
-    const firstEngCol = marks2026Sheet._rows[2].indexOf('English')
-    const firstObtCol = marks2026Sheet._rows[2].indexOf('Obt.')
-    const firstResCol = marks2026Sheet._rows[2].indexOf('Result')
-    expect(ayeshaResRow[firstEngCol]).toBe(105)
-    expect(ayeshaResRow[firstObtCol]).toBe(105)
-    expect(ayeshaResRow[firstResCol]).toBe('PASS')
-    const finalEngCol = marks2026Sheet._rows[2].lastIndexOf('English')
-    const finalResCol = marks2026Sheet._rows[2].lastIndexOf('Result')
-    expect(ayeshaResRow[finalEngCol]).toBe(123)
-    expect(ayeshaResRow[finalResCol]).toBe('PASS')
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Marks 2026')).toBeUndefined()
 
     // Verify Students and Monthly Billing have clean headers too
     expect(gas.sheets.get('Students')._rows[0]).not.toContain('Updated_By')
@@ -710,7 +686,7 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     expect(allYearsData.bills.some((b) => b.month === 'January 2024')).toBe(true)
   })
 
-  it('carries arrears forward across year boundaries and skipped months in bills, cascading payments, getAllData, and 2027 Fee Register', () => {
+  it('carries arrears forward across year boundaries and skipped months in Monthly Billing & cascading payments while cleaning obsolete mirror tabs', () => {
     const gas = createAppsScriptHarness()
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
@@ -734,13 +710,8 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     }, token)
     expect(restoreRes.ok).toBe(true)
 
-    // 1. Even before January 2027 bills are generated, sheet 'Fee Register 2027' JAN Arrs previews the closing 2026 arrears (900)
-    const sheet2027Before = gas.sheets.get('Fee Register 2027')
-    const janArrsCol = sheet2027Before._rows[2].indexOf('JAN Arrs')
-    const janBalCol = sheet2027Before._rows[2].indexOf('JAN Bal')
-    const zainRowBefore = sheet2027Before._rows.slice(3).find((r) => r[1] === '26801')
-    expect(zainRowBefore[janArrsCol]).toBe(900)
-    expect(zainRowBefore[janBalCol]).toBe(900)
+    // 1. No redundant yearly mirror sheet is generated on restore
+    expect(gas.sheets.get('Fee Register 2027')).toBeUndefined()
 
     // 2. getAllData(year=2027) must preserve Zain's latest closing 2026 bill (Nov 2026) even though Dec 2026 was skipped
     const data2027 = gas.callGet({ action: 'getAllData', year: '2027', token, callback: 'cb2027' }).data
@@ -767,14 +738,22 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
       expect.objectContaining({ month: 'February 2027', arrears: 2000, totalPayable: 3500, remaining: 3500 }),
     ]))
 
-    // 5. Refresh visual sheets removes any legacy Result_Register and returns Result Register 2026 & Result Register 2027
-    gas.api.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Result_Register')
+    // 5. Clean Duplicates removes legacy duplicate/visual mirror sheets while keeping all 10 canonical tabs
+    const ss = gas.api.SpreadsheetApp.getActiveSpreadsheet()
+    ss.insertSheet('Result_Register')
+    ss.insertSheet('Result Register 2026')
+    ss.insertSheet('Fee Register 2026')
+    ss.insertSheet('Marks_2026')
+    ss.insertSheet('Sheet Check')
     const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
     expect(refreshRes.refreshed).toBe(true)
-    expect(refreshRes.marksTabs).toEqual(expect.arrayContaining(['Result Register 2026', 'Result Register 2027']))
+    expect(refreshRes.removedTabs).toEqual(expect.arrayContaining(['Result_Register', 'Result Register 2026', 'Fee Register 2026', 'Marks_2026', 'Sheet Check']))
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
-    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Marks_2026')).toBeUndefined()
+    expect(gas.sheets.get('Sheet Check')).toBeUndefined()
+    expect(gas.sheetOrder).toHaveLength(10)
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
@@ -789,7 +768,7 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     }
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     expect(propsStore.get('ams_data_version')).toBe('1')
-    expect(gas.cache.get('ams-hdr-2.5.0-Students')).toBe('1')
+    expect(gas.cache.get('ams-hdr-2.6.0-Students')).toBe('1')
 
     const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
     const flushesBeforeWrite = gas.getFlushCount()
@@ -822,7 +801,7 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     expect(saveRes.data.dataVersion).toBe(3)
   })
 
-  it('supports login includeInitialData, respects oralMarksEnabledByClass in saveMarks, handles promoteClass graduation, and syncs yearly horizontal Marks 2026 & 2027 with Prev Yr % link', () => {
+  it('supports login includeInitialData, respects oralMarksEnabledByClass in saveMarks, and handles promoteClass graduation without creating duplicate register sheets', () => {
     const gas = createAppsScriptHarness()
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
 
@@ -883,34 +862,9 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     }, token)
     expect(marksOneRes.ok).toBe(true)
     expect(marksOneRes.data.marks[0]).toMatchObject({ written: 80, oral: 0, total: 80 })
-
-    // Verify Result Register 2026 horizontal register: One uses 100 max per term (300 Annual Max), obt = 80+70+90 = 240, Annual % = 80.0
-    const marks2026 = gas.sheets.get('Result Register 2026')
-    expect(marks2026).toBeDefined()
-    expect(marks2026._rows[0]).toContain('1ST TERM')
-    expect(marks2026._rows[0]).toContain('2ND TERM')
-    expect(marks2026._rows[0]).toContain('FINAL TERM')
-    expect(marks2026._rows[0].some((cell) => String(cell).startsWith('ANNUAL LINK'))).toBe(true)
-    const hina2026Row = marks2026._rows.slice(3).find((r) => r[1] === '26911')
-    expect(hina2026Row).toBeDefined()
-    const hdr2026 = marks2026._rows[2]
-    expect(hina2026Row[hdr2026.indexOf('Annual Obt.')]).toBe(240)
-    expect(hina2026Row[hdr2026.indexOf('Annual Max')]).toBe(300)
-    expect(hina2026Row[hdr2026.indexOf('Annual %')]).toBe(80)
-    expect(hina2026Row[hdr2026.indexOf('Annual Status')]).toBe('PASS')
-
-    // Also save 2027-28 marks for student 26911 (in Two, oral disabled by fallback or enabled by explicit/positive oral) -> check Result Register 2027 links Prev Yr % = 80
-    const marks2027Save = gas.callPost('saveMarks', {
-      marks: [
-        { id: '26911-2027-28-1st-English', studentId: '26911', className: 'Two', session: '2027-28', term: '1st', subject: 'English', written: 85, oral: 0 },
-      ],
-    }, token)
-    expect(marks2027Save.ok).toBe(true)
-    const marks2027 = gas.sheets.get('Result Register 2027')
-    expect(marks2027).toBeDefined()
-    const hdr2027 = marks2027._rows[2]
-    const hina2027Row = marks2027._rows.slice(3).find((r) => r[1] === '26911')
-    expect(hina2027Row[hdr2027.indexOf('Prev Yr %')]).toBe(80)
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Marks 2026')).toBeUndefined()
+    expect(gas.sheets.get('Exam Marks')._rows.slice(1)).toHaveLength(3)
 
     // 3. promoteClass handles normal promotion (Eight -> Nine) and graduation (Ten -> Passed Out)
     const promoNormal = gas.callPost('promoteClass', { fromClass: 'Eight', toClass: 'Nine', holdStudentIds: [] }, token)
@@ -927,7 +881,8 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     expect(afterPromoData.settings.classPromotions.Ten.count).toBe(1)
 
     const refreshAll = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
-    expect(refreshAll.marksYears).toEqual(expect.arrayContaining([2026, 2027]))
+    expect(refreshAll.canonicalTabs).toHaveLength(10)
+    expect(refreshAll.removedTabs).toEqual([])
   })
 
   it('shows N/A for unconfigured class subjects, computes 300 Max when Oral is OFF, and deduplicates edited marks regardless of Marks_ID', () => {
@@ -992,42 +947,34 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     const engMarks = reloaded.marks.filter((m) => m.studentId === '26045' && m.term === 'Final' && m.subject === 'English')
     expect(engMarks).toHaveLength(1)
     expect(engMarks[0].written).toBe(77)
-
-    // Verify Result Register 2026 shows N/A for non-PGJ subjects (both empty 1st term & filled Final term) and Max = 300 (Oral OFF)
-    const marks2026 = gas.sheets.get('Result Register 2026')
-    expect(marks2026).toBeDefined()
-    const hdr = marks2026._rows[2]
-    const aliRow = marks2026._rows.slice(3).find((r) => r[1] === '26045')
-    expect(aliRow).toBeDefined()
-    // 1st term (no marks yet): PGJ subjects blank, non-PGJ subjects = 'N/A'
-    expect(aliRow[hdr.indexOf('English')]).toBe('')
-    expect(aliRow[hdr.indexOf('Islamic Studies')]).toBe('N/A')
-    expect(aliRow[hdr.indexOf('Science')]).toBe('N/A')
-    expect(aliRow[hdr.indexOf('Social Studies')]).toBe('N/A')
-    // Final term: English = 77, Islamic Studies = 'N/A', Obt. = 253, Max = 300
-    expect(aliRow[hdr.lastIndexOf('English')]).toBe(77)
-    expect(aliRow[hdr.lastIndexOf('Islamic Studies')]).toBe('N/A')
-    expect(aliRow[hdr.lastIndexOf('Science')]).toBe('N/A')
-    expect(aliRow[hdr.lastIndexOf('Social Studies')]).toBe('N/A')
-    expect(aliRow[hdr.lastIndexOf('Obt.')]).toBe(253)
-    expect(aliRow[hdr.lastIndexOf('Max')]).toBe(300)
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
   })
 
-  it('eliminates Settings structural redundancy, migrates legacy tabs cleanly, puts current-year tabs first, and runs automatic January rollover', () => {
+  it('eliminates Settings structural and synonymous key redundancy, migrates legacy Marks/Monthly_Billing without data loss, and cleans duplicate mirror tabs automatically', () => {
     const gas = createAppsScriptHarness()
     gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
     const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
 
-    // 1. Seed Settings with legacy redundant structural JSON blobs alongside canonical Fee Structure & Subjects Config
+    // 1. Seed Settings with legacy redundant structural blobs + synonymous duplicate keys
     const settingsSheet = gas.sheets.get('Settings')
     settingsSheet.appendRow(['feeRates', JSON.stringify({ One: 9999 })])
     settingsSheet.appendRow(['paperFundRates', JSON.stringify({ One: 999 })])
     settingsSheet.appendRow(['examFeeRates', JSON.stringify({ One: 888 })])
     settingsSheet.appendRow(['subjectsByClass', JSON.stringify({ One: [{ subject: 'OldBlobSubject', maxWritten: 50, maxOral: 0 }] })])
+    settingsSheet.appendRow(['passPercentage', '41'])
+    settingsSheet.appendRow(['subjectPassPercentage', '36'])
+    settingsSheet.appendRow(['Receipt_Counter', '3'])
+    settingsSheet.appendRow(['receiptCounter', '17'])
+    settingsSheet.appendRow(['Session', '2025-26'])
 
     const saveRes = gas.callPost('saveSettings', {
       settings: {
         schoolName: 'AMS Clean Campus',
+        overallPassPercentage: 45,
+        passPercentage: 45,
+        defaultSubjectPassPercent: 40,
+        subjectPassPercentage: 40,
+        sessionLabel: '2026-27',
         feeRates: { One: 1700 },
         paperFundRates: { One: 400 },
         examFeeRates: { One: 300 },
@@ -1036,11 +983,20 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     }, token)
     expect(saveRes.ok).toBe(true)
 
-    const settingsKeys = gas.sheets.get('Settings')._rows.map((r) => r[0])
+    const settingsRows = gas.sheets.get('Settings')._rows
+    const settingsKeys = settingsRows.slice(1).map((r) => r[0])
     expect(settingsKeys).not.toContain('feeRates')
     expect(settingsKeys).not.toContain('paperFundRates')
     expect(settingsKeys).not.toContain('examFeeRates')
     expect(settingsKeys).not.toContain('subjectsByClass')
+    expect(settingsKeys).not.toContain('passPercentage')
+    expect(settingsKeys).not.toContain('subjectPassPercentage')
+    expect(settingsKeys).not.toContain('Receipt_Counter')
+    expect(settingsKeys).not.toContain('Session')
+    expect(settingsRows.find((r) => r[0] === 'receiptCounter')?.[1]).toBe('17')
+    expect(settingsRows.find((r) => r[0] === 'sessionLabel')?.[1]).toBe('2026-27')
+    // Ensure every key in Settings is strictly unique
+    expect(new Set(settingsKeys).size).toBe(settingsKeys.length)
 
     // Verify canonical tables hold authoritative rates & subjects
     const feeRows = gas.sheets.get('Fee Structure')._rows
@@ -1048,101 +1004,49 @@ describe('backend/Code.gs v2.5.0 simulation', () => {
     const subRows = gas.sheets.get('Subjects Config')._rows
     expect(subRows.some((r) => r[0] === 'One' && r[1] === 'English')).toBe(true)
 
-    // 2. Simulate legacy tab names + empty Sheet1 + Result_Register and verify migration & tab order (current year first)
+    // 2. Simulate legacy Marks / Monthly_Billing data plus duplicate mirror tabs & confirm zero data loss after cleanup
     const ss = gas.api.SpreadsheetApp.getActiveSpreadsheet()
-    ss.deleteSheet(gas.sheets.get('Fee Register 2026'))
-    ss.deleteSheet(gas.sheets.get('Result Register 2026'))
-    const legacyFee = ss.insertSheet('2026')
-    legacyFee.appendRow(['Status', 'Reg. No.'])
-    const legacyMarks = ss.insertSheet('Marks 2026')
-    legacyMarks.appendRow(['Status', 'Reg. No.'])
+    const legacyMarks = ss.insertSheet('Marks')
+    legacyMarks.appendRow(['Marks_ID', 'Student_ID', 'Student_Name', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent'])
+    legacyMarks.appendRow(['25062-2026-27-Final-English', '25062', 'Kiswah Fatima', 'PGJ', '2026-27', 'Final', 'English', 88, 0, 88, 1, false, false])
+    ss.insertSheet('Fee Register 2026')
+    ss.insertSheet('Result Register 2026')
+    ss.insertSheet('Marks 2026')
+    ss.insertSheet('Marks_2026')
+    ss.insertSheet('2026')
+    ss.insertSheet('Sheet Check')
     ss.insertSheet('Sheet1')
     ss.insertSheet('Result_Register')
 
-    const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
-    expect(refreshRes.refreshed).toBe(true)
-    expect(gas.sheets.get('2026')).toBeUndefined()
+    // Force fresh v2.6.0 rollover + cleanup
+    gas.cache.set('ams-rollover-marker', '2.5.0:2026')
+    const afterCleanupLoad = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbClean' })
+    expect(afterCleanupLoad.ok).toBe(true)
+    expect(afterCleanupLoad.data.marks.some((m) => m.studentId === '25062' && m.written === 88)).toBe(true)
+    expect(afterCleanupLoad.data.settings.overallPassPercentage).toBe(45)
+    expect(afterCleanupLoad.data.settings.passPercentage).toBe(45)
+
+    // All redundant mirror/legacy/empty tabs are gone; only the 10 canonical tabs remain cleanly ordered
+    expect(gas.sheets.get('Marks')).toBeUndefined()
+    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
     expect(gas.sheets.get('Marks 2026')).toBeUndefined()
+    expect(gas.sheets.get('Marks_2026')).toBeUndefined()
+    expect(gas.sheets.get('2026')).toBeUndefined()
+    expect(gas.sheets.get('Sheet Check')).toBeUndefined()
     expect(gas.sheets.get('Sheet1')).toBeUndefined()
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    expect(gas.sheets.get('Fee Register 2026')).toBeDefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
-    expect(gas.sheetOrder[0]).toBe('Fee Register 2026')
-    expect(gas.sheetOrder[1]).toBe('Result Register 2026')
-    expect(gas.sheetOrder[2]).toBe('Fee Register 2027')
-    expect(gas.sheetOrder[3]).toBe('Result Register 2027')
-
-    // 3. Simulate New Year (January 2, 2027): getAllData triggers automatic rollover -> creates 2028 advance sheets & moves 2027 tabs first
-    const RealDate = Date
-    const jan2027Ms = new RealDate('2027-01-02T09:00:00+05:00').getTime()
-    gas.api.Date = class extends RealDate {
-      constructor(...args) {
-        super(...(args.length ? args : [jan2027Ms]))
-      }
-      static now() {
-        return jan2027Ms
-      }
-    }
-
-    const janLoad = gas.callGet({ action: 'getAllData', token, callback: 'cbJan2027' })
-    expect(janLoad.ok).toBe(true)
-    expect(gas.sheets.get('Fee Register 2027')).toBeDefined()
-    expect(gas.sheets.get('Fee Register 2028')).toBeDefined()
-    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
-    expect(gas.sheets.get('Result Register 2028')).toBeDefined()
-    expect(gas.sheetOrder[0]).toBe('Fee Register 2027')
-    expect(gas.sheetOrder[1]).toBe('Result Register 2027')
-    expect(gas.sheetOrder[2]).toBe('Fee Register 2028')
-    expect(gas.sheetOrder[3]).toBe('Result Register 2028')
-  })
-
-  it('recomputes Result Register obtained marks from Written (+ Oral only if enabled) ignoring stale Total and keeps 45/100 as PASS', () => {
-    const gas = createAppsScriptHarness()
-    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
-    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
-
-    gas.callPost('restoreBackup', {
-      backup: {
-        settings: {
-          sessionLabel: '2026-27',
-          feeRates: { PGJ: 1200 },
-          paperFundMonths: [],
-          examFeeMonths: [],
-          oralMarksEnabledByClass: { PGJ: false },
-          subjectsByClass: {
-            PGJ: [
-              { subject: 'English', maxWritten: 100, maxOral: 0, order: 1 },
-              { subject: 'Mathematics', maxWritten: 100, maxOral: 0, order: 2 },
-              { subject: 'Urdu', maxWritten: 100, maxOral: 0, order: 3 },
-            ],
-          },
-        },
-        families: [{ Family_ID: 'F1', Father_Name: 'Fawad' }],
-        students: [
-          { id: '25062', regNo: '25062', name: 'Kiswah Fatima', fatherName: 'Fawad', familyId: 'F1', className: 'PGJ', rollNo: '1', sex: 'Female', status: 'Active' },
-        ],
-        bills: [],
-        payments: [],
-        marks: [],
-      },
-    }, token)
-
-    // Seed Exam Marks row with stale Total (75 = 45 + 30) and bare session '2026'
-    const marksSheet = gas.sheets.get('Exam Marks')
-    marksSheet.appendRow(['m-eng', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'English', 45, 30, 75, 0, false, false])
-    marksSheet.appendRow(['m-math', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'Mathematics', 67, 0, 67, 0, false, false])
-    marksSheet.appendRow(['m-urdu', '25062', 'Kiswah Fatima', 'PGJ', '2026', 'Final', 'Urdu', 87, 0, 87, 0, false, false])
-
-    gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
-    const rr = gas.sheets.get('Result Register 2026')
-    expect(rr).toBeDefined()
-    const hdr = rr._rows[2]
-    const row = rr._rows.slice(3).find((r) => r[1] === '25062')
-    expect(row).toBeDefined()
-    // Should ignore stale Oral (30) & stale Total (75) -> use Written only (45), 45 + 67 + 87 = 199 / 300 -> PASS!
-    expect(row[hdr.lastIndexOf('English')]).toBe(45)
-    expect(row[hdr.lastIndexOf('Obt.')]).toBe(199)
-    expect(row[hdr.lastIndexOf('Max')]).toBe(300)
-    expect(row[hdr.lastIndexOf('Result')]).toBe('PASS')
+    expect(gas.sheetOrder).toEqual([
+      'Students',
+      'Families',
+      'Monthly Billing',
+      'Payments',
+      'Exam Marks',
+      'Fee Structure',
+      'Subjects Config',
+      'Users',
+      'Settings',
+      'Activity History',
+    ])
   })
 })

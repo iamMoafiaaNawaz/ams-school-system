@@ -896,6 +896,9 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
 
       const heading = screen.getByRole('heading', { level: 2, name: /Quality Education\.\s*Disciplined Future\./i })
       expect(heading).toBeTruthy()
+      const accent = document.querySelector('.login-headline-accent')
+      expect(accent).toBeTruthy()
+      expect(accent.textContent).toMatch(/Disciplined Future\./i)
       const founderImgs = screen.getAllByAltText(/AMS Model School Founder/i)
       expect(founderImgs.length).toBeGreaterThan(0)
       expect(founderImgs[0].getAttribute('src')).toContain('founder_centered_makeup')
@@ -946,6 +949,69 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
         expect(screen.getByText(/All changes saved successfully\./i)).toBeTruthy()
       })
       expect(screen.queryByText(/The server redirected the save request/i)).toBeNull()
+    })
+
+    it('returns to Dashboard on mobile/browser Back (popstate) while signed in and only opens Login on Sign out', async () => {
+      localStorage.clear()
+      sessionStorage.clear()
+      window.history.replaceState(null, '')
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+
+      localStorage.setItem('ams-sheets-token', 'tok-owner')
+      setActiveSession({ role: 'Owner', username: 'Owner User' })
+
+      vi.spyOn(dataAdapter, 'getState').mockResolvedValue({
+        students: [],
+        families: [],
+        bills: [],
+        payments: [],
+        marks: [],
+        history: [],
+        settings: DEFAULT_SETTINGS,
+      })
+
+      render(<App />)
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /Settings/i })).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: /Settings/i }))
+
+      await waitFor(() => expect(screen.getByLabelText(/School name/i)).toBeTruthy())
+
+      // Case 1: popstate with __amsNav history state pointing back to Dashboard
+      fireEvent(window, new PopStateEvent('popstate', {
+        state: { __amsNav: true, page: 'Dashboard', studentId: null },
+      }))
+
+      await waitFor(() => {
+        expect(screen.queryByLabelText(/School name/i)).toBeNull()
+        expect(document.querySelector('.nav-link.active')?.textContent).toContain('Dashboard')
+      })
+      expect(screen.queryByText(/Opening your school register/i)).toBeNull()
+      expect(screen.queryByRole('heading', { level: 2, name: /Quality Education\./i })).toBeNull()
+
+      // Case 2: Navigate to Settings again and dispatch null-state popstate (e.g., initial history entry on mobile)
+      fireEvent.click(screen.getByRole('button', { name: /Settings/i }))
+      await waitFor(() => expect(screen.getByLabelText(/School name/i)).toBeTruthy())
+
+      fireEvent(window, new PopStateEvent('popstate', { state: null }))
+
+      await waitFor(() => {
+        expect(screen.queryByLabelText(/School name/i)).toBeNull()
+        expect(document.querySelector('.nav-link.active')?.textContent).toContain('Dashboard')
+      })
+      expect(screen.queryByText(/Opening your school register/i)).toBeNull()
+      expect(screen.queryByRole('heading', { level: 2, name: /Quality Education\./i })).toBeNull()
+
+      // Case 3: Explicit Sign out transitions cleanly to Login
+      fireEvent.click(screen.getByRole('button', { name: /User menu/i }))
+      const signOutBtn = document.querySelector('.signout-item')
+      expect(signOutBtn).toBeTruthy()
+      fireEvent.click(signOutBtn)
+
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 2, name: /Quality Education\.\s*Disciplined Future\./i })).toBeTruthy()
+      })
     })
   })
 })

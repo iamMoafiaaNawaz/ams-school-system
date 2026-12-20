@@ -691,12 +691,39 @@ function AppContent() {
   const expected = visibleStudents.reduce((sum, student) => sum + billFor(student).totalPayable, 0)
   const receivedTotal = visibleStudents.reduce((sum, student) => sum + Number(billFor(student).received || 0), 0)
   const waived = visibleStudents.filter((student) => billFor(student).noFee).length
+  const pushAppHistory = useCallback((targetPage, studentId = null, mode = 'push') => {
+    if (typeof window === 'undefined' || !window.history) return
+    const nextHistoryState = {
+      __amsNav: true,
+      page: targetPage || 'Dashboard',
+      studentId: studentId || null,
+    }
+    try {
+      if (mode === 'replace') window.history.replaceState(nextHistoryState, '')
+      else window.history.pushState(nextHistoryState, '')
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, [])
+
+  const applyPageState = useCallback((nextPage, studentObj = null) => {
+    const safePage = nextPage || 'Dashboard'
+    setPage(safePage)
+    setTab(safePage)
+    if (safePage === 'Student Profile' && studentObj) {
+      setSelectedStudent(studentObj)
+    } else if (safePage !== 'Student Profile') {
+      setSelectedStudent(null)
+    }
+  }, [])
+
   const navigate = (nextPage) => {
     if (nextPage === page) return true
     return confirmNavigation(() => {
       setSettingsDirty(false)
       setResultsDirty(false)
-      setPage(nextPage)
+      applyPageState(nextPage)
+      pushAppHistory(nextPage)
     })
   }
 
@@ -751,7 +778,8 @@ function AppContent() {
         admissionDate: new Date().toISOString().slice(0, 10),
       }, username, 'create')
       await refresh({ afterWrite: true })
-      setPage('Students')
+      applyPageState('Students')
+      if (page !== 'Students') pushAppHistory('Students')
       setQuery('')
       setClassFilter('All Classes')
       setShowAdmission(false)
@@ -800,7 +828,8 @@ function AppContent() {
     try {
       await dataAdapter.setStudentStatus(student.id, status, reason, username, role)
       await refresh({ afterWrite: true })
-      setPage('Students')
+      applyPageState('Students')
+      if (page !== 'Students') pushAppHistory('Students')
       flash(`${student.name} marked as ${status}.`)
     } catch (error) {
       flash(`Could not update student status: ${formatFriendlyError(error)}`, 'error')
@@ -832,8 +861,8 @@ function AppContent() {
     try {
       await dataAdapter.removeStudent(student.id, username, role)
       await refresh({ afterWrite: true })
-      setSelectedStudent(null)
-      setPage('Students')
+      applyPageState('Students')
+      if (page !== 'Students') pushAppHistory('Students')
       flash(`${student.name} was deleted.`)
     } catch (error) {
       flash(`Could not delete student: ${formatFriendlyError(error)}`, 'error')
@@ -910,14 +939,99 @@ function AppContent() {
     })
   }
 
+  const navSnapshotRef = useRef({})
+  navSnapshotRef.current = {
+    signedIn: Boolean(role && state),
+    page,
+    selectedStudent,
+    students: state?.students || [],
+    hasOverlay: Boolean(appConfirm || preview || readmittingStudent || editingStudent || showAdmission || mobileMenuOpen),
+  }
+
+  useEffect(() => {
+    if (!role || !state) return undefined
+    const curState = typeof window !== 'undefined' ? window.history?.state : null
+    if (!curState || !curState.__amsNav) {
+      pushAppHistory(page || 'Dashboard', selectedStudent?.id || null, 'replace')
+    }
+    const handlePopState = (event) => {
+      const snap = navSnapshotRef.current
+      if (!snap.signedIn) return
+      if (snap.hasOverlay) {
+        if (appConfirm && !appConfirmBusy) setAppConfirm(null)
+        else if (preview) setPreview(null)
+        else if (readmittingStudent) setReadmittingStudent(null)
+        else if (editingStudent) setEditingStudent(null)
+        else if (showAdmission) setShowAdmission(false)
+        else if (mobileMenuOpen) setMobileMenuOpen(false)
+        pushAppHistory(snap.page, snap.selectedStudent?.id || null)
+        return
+      }
+      const histState = event.state
+      const rawTargetPage = histState?.__amsNav ? (histState.page || 'Dashboard') : 'Dashboard'
+      const targetStudent = rawTargetPage === 'Student Profile' && histState?.studentId
+        ? snap.students.find((s) => String(s.id) === String(histState.studentId)) || null
+        : null
+      const resolvedPage = (rawTargetPage === 'Student Profile' && !targetStudent) ? 'Students' : rawTargetPage
+
+      if (!histState?.__amsNav) {
+        if (snap.page !== 'Dashboard') {
+          confirmNavigation(() => {
+            setSettingsDirty(false)
+            setResultsDirty(false)
+            applyPageState('Dashboard')
+            pushAppHistory('Dashboard')
+          }) || pushAppHistory(snap.page, snap.selectedStudent?.id || null)
+        } else {
+          pushAppHistory('Dashboard')
+        }
+        return
+      }
+
+      if (resolvedPage === snap.page && (!targetStudent || targetStudent.id === snap.selectedStudent?.id)) {
+        return
+      }
+
+      const proceeded = confirmNavigation(() => {
+        setSettingsDirty(false)
+        setResultsDirty(false)
+        applyPageState(resolvedPage, targetStudent)
+      })
+      if (!proceeded) {
+        pushAppHistory(snap.page, snap.selectedStudent?.id || null)
+      }
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [
+    role,
+    Boolean(state),
+    appConfirm,
+    appConfirmBusy,
+    preview,
+    readmittingStudent,
+    editingStudent,
+    showAdmission,
+    mobileMenuOpen,
+    confirmNavigation,
+    applyPageState,
+    pushAppHistory,
+  ])
+
   const handleSignOut = () => {
     setActiveSession(null)
     try {
       localStorage.removeItem('ams-sheets-token')
       localStorage.removeItem('ams-sheets-user')
     } catch {}
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      try { window.history.replaceState(null, '') } catch {}
+    }
     setRole('')
     setUsername('')
+    setSelectedStudent(null)
+    setPage('Dashboard')
+    setTab('Dashboard')
     setUserMenuOpen(false)
   }
 
@@ -1011,8 +1125,8 @@ function AppContent() {
   const visibleNavigation = NAVIGATION.filter(([label]) => !(label === 'History' && role !== 'Owner'))
   const openProfile = (student) => {
     confirmNavigation(() => {
-      setSelectedStudent(student)
-      setPage('Student Profile')
+      applyPageState('Student Profile', student)
+      pushAppHistory('Student Profile', student?.id || null)
     })
   }
 
@@ -1295,7 +1409,7 @@ function AppContent() {
         )}
         <ToastViewport toasts={toasts} onClose={dismissToast} />
         <main className={`page-content${toasts.length ? ' has-toasts' : ''}`} style={toasts.length ? { '--toast-count': Math.min(toasts.length, 5) } : undefined}>
-          <ErrorBoundary key={page} pageName={page} onReset={() => setPage('Dashboard')}>
+          <ErrorBoundary key={page} pageName={page} onReset={() => { applyPageState('Dashboard'); pushAppHistory('Dashboard') }}>
             {page === 'Dashboard' && <Dashboard students={activeStudents} bills={currentBills} payments={state.payments || []} month={month} advanceCredits={state.advanceCredits || []} expected={expected} received={receivedTotal} waived={waived} settings={state.settings} onNavigate={navigate} onAdd={() => setShowAdmission(true)} onSearch={() => document.querySelector('.top-search input')?.focus()} onProfile={openProfile} />}
             {page === 'Students' && <StudentsPage students={visibleStudentRecords} totalStudentsCount={allStudents.length} classes={classes} classFilter={classFilter} setClassFilter={setClassFilter} onProfile={openProfile} onNavigate={navigate} onAdd={() => setShowAdmission(true)} bills={currentBills} payments={state.payments || []} month={month} settings={state.settings} advanceCredits={state.advanceCredits || []} />}
             {page === 'Student Profile' && selectedStudent && <ProfilePage student={selectedStudent} state={state} month={month} billsMap={currentBills} onPreview={setPreview} onBack={() => navigate('Students')} onSelectStudent={setSelectedStudent} onEditStudent={() => setEditingStudent(selectedStudent)} onReadmit={(student) => setReadmittingStudent(student)} role={role} username={username} onChangeStatus={changeStudentStatus} onDeleteStudent={deleteStudent} refresh={refresh} flash={flash} />}
@@ -1552,7 +1666,8 @@ function AuthPortalLayout({ settings, children }) {
 
           <div className="login-editorial-copy">
             <h2>
-              Quality Education.<br />Disciplined Future.
+              Quality Education.
+              <span className="login-headline-accent">Disciplined Future.</span>
             </h2>
             <p>
               Unified school office register for student admissions, monthly fee billing, and official exam records.
@@ -1561,15 +1676,15 @@ function AuthPortalLayout({ settings, children }) {
 
           <ul className="login-editorial-list">
             <li>
-              <span className="login-feature-icon"><Users size={16} /></span>
+              <span className="login-feature-index">01</span>
               <span>Student Register &amp; Family Profiles</span>
             </li>
             <li>
-              <span className="login-feature-icon"><CircleDollarSign size={16} /></span>
+              <span className="login-feature-index">02</span>
               <span>Monthly Fee Vouchers &amp; Ledger</span>
             </li>
             <li>
-              <span className="login-feature-icon"><BookOpen size={16} /></span>
+              <span className="login-feature-index">03</span>
               <span>Examinations &amp; Official Result Cards</span>
             </li>
           </ul>
@@ -2186,7 +2301,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                     type="button"
                     onClick={() => switchRole('Owner')}
                     disabled={lockout.isLocked}
-                    className={`role-card-owner p-3 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[76px] ${
+                    className={`role-card-owner p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[68px] ${
                       role === 'Owner'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -2214,7 +2329,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                     type="button"
                     onClick={() => switchRole('Admin')}
                     disabled={lockout.isLocked}
-                    className={`role-card-admin p-3 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[76px] ${
+                    className={`role-card-admin p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between min-h-[68px] ${
                       role === 'Admin'
                         ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-sm'
                         : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
