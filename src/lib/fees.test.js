@@ -85,14 +85,14 @@ describe('school fee calculations', () => {
     expect(getPaymentStatus(100, 0).paymentStatus).toBe('Unpaid')
   })
 
-  it('ranks ties as 1, 2, 2, 4 and computes grade and average', () => {
+  it('ranks ties as 1, 2, 2, 3 (dense ranking without skipped positions) and computes grade and average', () => {
     const results = [
       { id: 'a', marks: [{ written: 90, oral: 10, maxWritten: 100, maxOral: 50 }] },
       { id: 'b', marks: [{ written: 80, oral: 10, maxWritten: 100, maxOral: 50 }] },
       { id: 'c', marks: [{ written: 80, oral: 10, maxWritten: 100, maxOral: 50 }] },
       { id: 'd', marks: [{ written: 70, oral: 10, maxWritten: 100, maxOral: 50 }] },
     ]
-    expect(calculateClassResults(results).map((result) => result.position)).toEqual([1, 2, 2, 4])
+    expect(calculateClassResults(results).map((result) => result.position)).toEqual([1, 2, 2, 3])
     expect(calculateGrade(92)).toBe('A+')
     expect(calculateClassResults(results)[0].classAverage).toBe(60)
   })

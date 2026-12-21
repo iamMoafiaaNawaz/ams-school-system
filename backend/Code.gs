@@ -5345,12 +5345,15 @@ function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjects
 
       const passing = classEntries.filter(function (e) { return e.isPassed; })
         .sort(function (a, b) { return b.totalObtained - a.totalObtained || b.pct - a.pct; });
-      let prevTot;
+      let prevScoreKey = null;
       let rank = 0;
-      passing.forEach(function (e, i) {
-        if (e.totalObtained !== prevTot) rank = i + 1;
+      passing.forEach(function (e) {
+        const scoreKey = String(e.totalObtained) + '|' + Number(e.pct || 0).toFixed(2);
+        if (scoreKey !== prevScoreKey) {
+          rank += 1;
+          prevScoreKey = scoreKey;
+        }
         e.position = rank;
-        prevTot = e.totalObtained;
       });
 
       if (failedStudentsGetPosition) {
@@ -5359,12 +5362,15 @@ function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjects
           if (!a.isAllAbsent && b.isAllAbsent) return -1;
           return b.totalObtained - a.totalObtained || b.pct - a.pct;
         });
-        let failRank = passing.length;
-        let prevFailTot;
-        failing.forEach(function (e, i) {
-          if (e.totalObtained !== prevFailTot) failRank = passing.length + i + 1;
+        let failRank = rank;
+        let prevFailScoreKey = null;
+        failing.forEach(function (e) {
+          const failKey = String(e.totalObtained) + '|' + Number(e.pct || 0).toFixed(2);
+          if (failKey !== prevFailScoreKey) {
+            failRank += 1;
+            prevFailScoreKey = failKey;
+          }
           e.position = failRank;
-          prevFailTot = e.totalObtained;
         });
       }
 

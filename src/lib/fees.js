@@ -530,18 +530,19 @@ export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.gra
   const passingStudents = normalized.filter((item) => item.isPassed)
   const failedStudents = normalized.filter((item) => !item.isPassed)
 
-  // Rank passing students: highest total first (with competition tie ranking: 1, 2, 2, 4)
+  // Rank passing students: highest total/percentage first (dense tie ranking: 1, 1, 2, 3)
   passingStudents.sort((a, b) => b.total - a.total || b.percentage - a.percentage)
   const positions = new Map()
-  let prevTotal
+  let prevScoreKey = null
   let currentRank = 0
 
-  passingStudents.forEach((item, index) => {
-    if (item.total !== prevTotal) {
-      currentRank = index + 1
+  passingStudents.forEach((item) => {
+    const scoreKey = `${item.total}|${item.percentage.toFixed(2)}`
+    if (scoreKey !== prevScoreKey) {
+      currentRank += 1
+      prevScoreKey = scoreKey
     }
     positions.set(item.id, currentRank)
-    prevTotal = item.total
   })
 
   // Failed students ranking
@@ -551,14 +552,15 @@ export function calculateClassResults(results, gradeBands = DEFAULT_SETTINGS.gra
       if (!a.isAllAbsent && b.isAllAbsent) return -1
       return b.total - a.total || b.percentage - a.percentage
     })
-    let failedRank = passingStudents.length
-    let prevFailTotal
-    failedStudents.forEach((item, index) => {
-      if (item.total !== prevFailTotal) {
-        failedRank = passingStudents.length + index + 1
+    let failedRank = currentRank
+    let prevFailScoreKey = null
+    failedStudents.forEach((item) => {
+      const failKey = `${item.total}|${item.percentage.toFixed(2)}`
+      if (failKey !== prevFailScoreKey) {
+        failedRank += 1
+        prevFailScoreKey = failKey
       }
       positions.set(item.id, failedRank)
-      prevFailTotal = item.total
     })
   } else {
     failedStudents.forEach((item) => {
@@ -598,9 +600,13 @@ export function calculateClassStats(classResults = []) {
     ? Math.min(...appeared.map((r) => r.percentage || 0))
     : 0
 
-  // Top 3 passed students
+  // Top 3 passed students and all students holding 1st, 2nd, or 3rd position (including ties)
   const sortedPassed = [...passed].sort((a, b) => b.total - a.total || b.percentage - a.percentage)
   const top3 = sortedPassed.slice(0, 3)
+  const topPositions = sortedPassed.filter((r) => {
+    const pos = Number(r.position)
+    return Number.isFinite(pos) && pos >= 1 && pos <= 3
+  })
 
   // Percentage distribution bins
   const distribution = {
@@ -633,6 +639,7 @@ export function calculateClassStats(classResults = []) {
     highestScore,
     lowestScore,
     top3,
+    topPositions,
     distribution,
   }
 }

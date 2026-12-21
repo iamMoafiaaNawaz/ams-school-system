@@ -16,13 +16,36 @@ A responsive React/Vite school office application for student admissions, monthl
 
 ---
 
-## Google Sheet Architecture (Zero Core Redundancy + Automatic Yearly Registers)
+## Google Sheet Architecture (Visual Schema + Single-Source-of-Truth Ledgers)
+
+```mermaid
+flowchart LR
+  App["AMS Web App (Desktop / Mobile)"] -->|"All Saves & Edits (One-Way Sync)"| Core
+
+  subgraph Core["10 Core Ledger Tabs (Authoritative Source of Truth)"]
+    direction TB
+    C1["Students · Families · Users · Settings"]
+    C2["Fee Structure · Monthly Billing · Payments"]
+    C3["Subjects Config · Exam Marks · Activity History"]
+  end
+
+  Core -->|"Live Fee Sync"| FeeReg["Fee Register YYYY (e.g. 2026, 2027)\nSESSION 2026-2027"]
+  Core -->|"Live Marks Sync"| ResReg["Result Register YYYY (e.g. 2026, 2027)\n1st · 2nd · Final · ANNUAL LINK (2026-2027)"]
+  Core -->|"Nightly 11 PM + On-Demand"| Backup["AMS School Backups (Google Drive + .xlsx)"]
+```
+
+**Workbook Tab Order (Current Year Automatically First):**
+```text
+[Fee Register 2026] → [Result Register 2026] → [Fee Register 2027] → [Result Register 2027]
+  → Students → Families → Monthly Billing → Payments → Exam Marks
+  → Fee Structure → Subjects Config → Users → Settings → Activity History
+```
 
 All data is stored in **10 single-source-of-truth core ledger tabs** plus **automatic yearly register tabs** (`Fee Register YYYY` and `Result Register YYYY`) that stay live-synced from the core ledgers:
 
 ### 1. Automatic Yearly Register Tabs (Ordered First)
 - **`Fee Register YYYY`** (e.g. `Fee Register 2026`, `Fee Register 2027`) — Clean 12-month billing ledger per student with previous-year opening balance, monthly billed/received/balance columns, and Row 1 session banner (`AMS MODEL SCHOOL — FEE REGISTER 2026 (SESSION 2026-2027)`).
-- **`Result Register YYYY`** (e.g. `Result Register 2026`, `Result Register 2027`) — Term-wise (`1st`, `2nd`, `Final`) and `ANNUAL LINK (2026-2027)` consolidated exam register pulled directly from `Exam Marks` with totals, percentages, grades, and positions.
+- **`Result Register YYYY`** (e.g. `Result Register 2026`, `Result Register 2027`) — Term-wise (`1st`, `2nd`, `Final`) and `ANNUAL LINK (2026-2027)` consolidated exam register pulled directly from `Exam Marks` with totals, percentages, grades, and dense class positions (`1, 1, 2, 3`).
 - **Automatic New-Year Creation:** Whenever a new calendar year begins (or on Apps Script setup/upgrade), the backend automatically creates and orders that year's `Fee Register YYYY` and `Result Register YYYY` plus the upcoming `YYYY+1` register tabs ahead of the core tabs—no manual tab creation required.
 
 ### 2. Core Ledger Tabs (Single Source of Truth)

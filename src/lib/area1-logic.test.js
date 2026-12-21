@@ -216,7 +216,7 @@ describe('Area 1: Core Logic & Calculations', () => {
   })
 
   describe('1.5 Examination results, Absent rules, and tie ranking', () => {
-    it('ranks ties with next position skipped (e.g., ties at 1 share #1, next is #3)', () => {
+    it('assigns equal position on ties without skipping 2nd position (e.g., 1, 1, 2, 3)', () => {
       const results = [
         { id: 's1', marks: [{ written: 95, oral: 0, maxWritten: 100, maxOral: 0 }] }, // 95
         { id: 's2', marks: [{ written: 95, oral: 0, maxWritten: 100, maxOral: 0 }] }, // 95
@@ -227,8 +227,8 @@ describe('Area 1: Core Logic & Calculations', () => {
       const ranked = calculateClassResults(results)
       expect(ranked.find((r) => r.id === 's1').position).toBe(1)
       expect(ranked.find((r) => r.id === 's2').position).toBe(1)
-      expect(ranked.find((r) => r.id === 's3').position).toBe(3) // Skipped #2!
-      expect(ranked.find((r) => r.id === 's4').position).toBe(4)
+      expect(ranked.find((r) => r.id === 's3').position).toBe(2) // 2nd position preserved!
+      expect(ranked.find((r) => r.id === 's4').position).toBe(3)
     })
 
     it('handles Absenteeism under both "zero" and "excluded" settings rules', () => {

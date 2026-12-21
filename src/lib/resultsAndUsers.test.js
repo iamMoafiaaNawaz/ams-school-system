@@ -104,7 +104,7 @@ describe('PART 2: Results Pass / Fail Rules & Class Performance', () => {
 
     expect(resNoPos.find((s) => s.id === 's1').position).toBe(1)
     expect(resNoPos.find((s) => s.id === 's2').position).toBe(1) // Tie at 1
-    expect(resNoPos.find((s) => s.id === 's3').position).toBe(3) // Next is 3 (skip 2)
+    expect(resNoPos.find((s) => s.id === 's3').position).toBe(2) // 2nd position follows cleanly
     expect(resNoPos.find((s) => s.id === 's4').position).toBe('-')
 
     // With failedStudentsGetPosition = true
@@ -112,29 +112,35 @@ describe('PART 2: Results Pass / Fail Rules & Class Performance', () => {
       overallPassPercentage: 33,
       failedStudentsGetPosition: true,
     })
-    expect(resWithPos.find((s) => s.id === 's4').position).toBe(4) // Ranked after passing
+    expect(resWithPos.find((s) => s.id === 's4').position).toBe(3) // Ranked sequentially after passing
   })
 
-  it('calculates class performance statistics and distribution correctly', () => {
+  it('calculates class performance statistics, topPositions (including ties), and distribution correctly', () => {
     const results = [
-      { id: '1', percentage: 85, isPassed: true, isAllAbsent: false, total: 510 },
-      { id: '2', percentage: 72, isPassed: true, isAllAbsent: false, total: 432 },
-      { id: '3', percentage: 55, isPassed: true, isAllAbsent: false, total: 330 },
-      { id: '4', percentage: 25, isPassed: false, isAllAbsent: false, total: 150 },
-      { id: '5', percentage: 0, isPassed: false, isAllAbsent: true, total: 0 },
+      { id: '1', percentage: 86.67, isPassed: true, isAllAbsent: false, total: 260, position: 1 },
+      { id: '1b', percentage: 86.67, isPassed: true, isAllAbsent: false, total: 260, position: 1 },
+      { id: '2', percentage: 83.33, isPassed: true, isAllAbsent: false, total: 250, position: 2 },
+      { id: '3', percentage: 55, isPassed: true, isAllAbsent: false, total: 330, position: 3 },
+      { id: '4', percentage: 25, isPassed: false, isAllAbsent: false, total: 150, position: '-' },
+      { id: '5', percentage: 0, isPassed: false, isAllAbsent: true, total: 0, position: '-' },
     ]
 
     const stats = calculateClassStats(results)
-    expect(stats.total).toBe(5)
-    expect(stats.appearedCount).toBe(4)
-    expect(stats.passedCount).toBe(3)
+    expect(stats.total).toBe(6)
+    expect(stats.appearedCount).toBe(5)
+    expect(stats.passedCount).toBe(4)
     expect(stats.failedCount).toBe(1)
     expect(stats.absentCount).toBe(1)
-    expect(stats.passPercentage).toBe(75) // 3 / 4 * 100
+    expect(stats.passPercentage).toBe(80)
     expect(stats.top3).toHaveLength(3)
-    expect(stats.top3[0].id).toBe('1')
+    expect(stats.topPositions.map((r) => ({ id: r.id, pos: r.position }))).toEqual([
+      { id: '3', pos: 3 },
+      { id: '1', pos: 1 },
+      { id: '1b', pos: 1 },
+      { id: '2', pos: 2 },
+    ])
     expect(stats.distribution.under33).toBe(1)
-    expect(stats.distribution.from80plus).toBe(1)
+    expect(stats.distribution.from80plus).toBe(3)
   })
 })
 

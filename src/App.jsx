@@ -8081,14 +8081,36 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
               <Award className="text-amber-500" size={20} /> Top 3 Students · {className} ({term})
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {classStats.top3 && classStats.top3.length > 0 ? (
-                classStats.top3.map((studentResult, idx) => {
-                  const medals = ['🥇 1st Position', '🥈 2nd Position', '🥉 3rd Position']
-                  const borders = ['border-amber-300 bg-amber-50/50', 'border-slate-300 bg-slate-50/50', 'border-orange-300 bg-orange-50/50']
+              {(() => {
+                const topHolders = (classStats.topPositions && classStats.topPositions.length > 0)
+                  ? classStats.topPositions
+                  : (classStats.top3 || [])
+                if (!topHolders.length) {
                   return (
-                    <div key={studentResult.id} className={`p-4 border rounded-xl space-y-2 ${borders[idx] || 'border-slate-200'}`}>
+                    <div className="col-span-3 text-center p-6 text-slate-500 text-sm">
+                      No passing students recorded yet for this class and term.
+                    </div>
+                  )
+                }
+                const positionLabels = {
+                  1: '🥇 1st Position',
+                  2: '🥈 2nd Position',
+                  3: '🥉 3rd Position',
+                }
+                const positionBorders = {
+                  1: 'border-amber-300 bg-amber-50/50',
+                  2: 'border-slate-300 bg-slate-50/50',
+                  3: 'border-orange-300 bg-orange-50/50',
+                }
+                return topHolders.map((studentResult, idx) => {
+                  const posNum = Number(studentResult.position)
+                  const rankNum = Number.isFinite(posNum) && posNum > 0 ? posNum : (idx + 1)
+                  const label = positionLabels[rankNum] || `#${rankNum} Position`
+                  const borderCls = positionBorders[rankNum] || 'border-slate-200'
+                  return (
+                    <div key={studentResult.id} className={`p-4 border rounded-xl space-y-2 ${borderCls}`}>
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-700">{medals[idx]}</span>
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-700">{label}</span>
                         <Badge variant="blue">Reg. {studentResult.student.regNo}</Badge>
                       </div>
                       <h5 className="text-lg font-black text-slate-900">{studentResult.student.name}</h5>
@@ -8099,11 +8121,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     </div>
                   )
                 })
-              ) : (
-                <div className="col-span-3 text-center p-6 text-slate-500 text-sm">
-                  No passing students recorded yet for this class and term.
-                </div>
-              )}
+              })()}
             </div>
           </div>
 
@@ -8187,6 +8205,12 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                     })
                     const stats = calculateClassStats(clsResults)
                     const topStudent = stats.top3?.[0]
+                    const firstPlaceHolders = (stats.topPositions || []).filter((r) => Number(r.position) === 1)
+                    const topStudentText = firstPlaceHolders.length > 1
+                      ? `${firstPlaceHolders.map((r) => r.student.name).join(' & ')} (${firstPlaceHolders[0].percentage.toFixed(1)}%)`
+                      : topStudent
+                        ? `${topStudent.student.name} (${topStudent.percentage.toFixed(1)}%)`
+                        : '—'
 
                     return (
                       <tr key={clsName}>
@@ -8197,7 +8221,7 @@ export function ResultsPage({ students, state, onSaveMarks, onPreview, classFilt
                         <td className="text-rose-700 font-bold">{stats.failedCount}</td>
                         <td><strong>{stats.passPercentage.toFixed(1)}%</strong></td>
                         <td><strong>{stats.classAverage.toFixed(2)}%</strong></td>
-                        <td>{topStudent ? `${topStudent.student.name} (${topStudent.percentage.toFixed(1)}%)` : '—'}</td>
+                        <td>{topStudentText}</td>
                         <td className="text-right">
                           <Button
                             variant="secondary"
