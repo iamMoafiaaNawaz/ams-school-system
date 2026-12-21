@@ -1196,5 +1196,53 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(histAfter).toHaveLength(1)
     expect(histAfter[0][histAfter[0].length - 4]).toBe('Settings/schoolAddress')
   })
+
+  it('updates only session banners on sessionLabel change (including en-dash) and appends new students & bills incrementally', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    // Create initial student so Fee Register 2026 & Result Register 2026 have row 4 populated
+    const stu1 = gas.callPost('saveStudent', {
+      mode: 'create',
+      student: { regNo: '26001', name: 'Amina Tariq', fatherName: 'Tariq Mehmood', sex: 'Female', className: 'One', rollNo: '1', status: 'Active' },
+    }, token)
+    expect(stu1.ok).toBe(true)
+
+    // Place a sentinel in row 4 col 9 (Jan Arrs) on Fee Register 2026 and col 9 on Result Register 2026
+    const fee2026 = gas.sheets.get('Fee Register 2026')
+    const res2026 = gas.sheets.get('Result Register 2026')
+    fee2026._rows[3][8] = 'KEEP_ROW4'
+    res2026._rows[3][8] = 'KEEP_RES4'
+
+    // Changing sessionLabel to en-dash '2026–27' updates Row 1/2 banners WITHOUT rebuilding row 4+
+    const sessSave = gas.callPost('saveSettings', {
+      settings: { sessionLabel: '2026–27', schoolAddress: 'Ada Lona Mor' },
+    }, token)
+    expect(sessSave.ok).toBe(true)
+    expect(fee2026._rows[3][8]).toBe('KEEP_ROW4')
+    expect(res2026._rows[3][8]).toBe('KEEP_RES4')
+    expect(String(fee2026._rows[0][0])).toContain('2026-2027')
+    expect(String(res2026._rows[0][0])).toContain('2026-2027')
+
+    // Adding a second student appends row 5 incrementally WITHOUT overwriting row 4 sentinel
+    const stu2 = gas.callPost('saveStudent', {
+      mode: 'create',
+      student: { regNo: '26002', name: 'Bilal Khan', fatherName: 'Imran Khan', sex: 'Male', className: 'One', rollNo: '2', status: 'Active' },
+    }, token)
+    expect(stu2.ok).toBe(true)
+    expect(fee2026._rows[3][8]).toBe('KEEP_ROW4')
+    expect(fee2026._rows[4][1]).toBe('26002')
+    expect(res2026._rows[3][8]).toBe('KEEP_RES4')
+    expect(res2026._rows[4][1]).toBe('26002')
+
+    // Generating May 2026 bills updates ONLY May block (col index 8 + 4*9 = 44) without wiping Jan sentinel
+    const genRes = gas.callPost('generateBills', { month: 'May 2026' }, token)
+    expect(genRes.ok).toBe(true)
+    expect(genRes.data.generated).toBe(2)
+    expect(fee2026._rows[3][8]).toBe('KEEP_ROW4')
+    expect(Number(fee2026._rows[3][45])).toBeGreaterThan(0)
+    expect(Number(fee2026._rows[4][45])).toBeGreaterThan(0)
+  })
 })
 

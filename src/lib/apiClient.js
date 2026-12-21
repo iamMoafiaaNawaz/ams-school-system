@@ -1,6 +1,6 @@
 export const APPS_SCRIPT_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/
 export const PENDING_WRITES_KEY = 'ams-pending-writes'
-export const DEFAULT_TIMEOUT_MS = 60000
+export const DEFAULT_TIMEOUT_MS = 90000
 export const PING_TIMEOUT_MS = 20000
 
 let sessionExpiredHandler = null
@@ -560,7 +560,7 @@ export function clearPendingWrites() {
   savePendingWrites([])
 }
 
-export const EXPORT_TIMEOUT_MS = 60000
+export const EXPORT_TIMEOUT_MS = 90000
 
 export async function retryFailedWrites(rawUrl, token) {
   const queue = getPendingWrites()

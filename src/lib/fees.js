@@ -95,7 +95,7 @@ export function nextRegistrationNumber(students = [], year = new Date().getFullY
 }
 
 export function nextAcademicYear(yearLabel) {
-  const match = String(yearLabel || '').match(/^(\d{4})-(\d{2,4})$/)
+  const match = String(yearLabel || '').match(/^(\d{4})\s*[-\u2013\u2014]\s*(\d{2,4})$/)
   if (match) {
     const start = parseInt(match[1], 10) + 1
     const end = parseInt(match[2], 10) + 1
