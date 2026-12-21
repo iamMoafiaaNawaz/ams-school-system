@@ -1154,5 +1154,47 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(usersSheet._rows[2][hashCol]).toBeTruthy()
     expect(usersSheet._rows[2][activeCol]).toBe('true')
   })
+
+  it('skips yearly register rebuilds and flushes when saveSettings only updates non-structural fields like schoolAddress', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    // Baseline settings payload containing unchanged sessionLabel, classOrder, grades, feeRates, subjectsByClass
+    const baseline = {
+      schoolName: 'AMS Model School',
+      schoolAddress: 'Ada Lona Mor',
+      schoolPhone: '+92 3011234567',
+      sessionLabel: '2026-27',
+      classOrder: ['Nursery', 'KG', 'PGJ', 'PGS', 'One', 'Two'],
+      grades: [{ grade: 'A+', minimum: 80 }, { grade: 'A', minimum: 70 }, { grade: 'F', minimum: 0 }],
+      overallPassPercentage: 33,
+      feeRates: { One: 1500 },
+      subjectsByClass: { One: [{ subject: 'English', maxWritten: 100, maxOral: 0 }] },
+    }
+    expect(gas.callPost('saveSettings', { settings: baseline }, token).ok).toBe(true)
+
+    const histBefore = gas.sheets.get('Activity History')._rows.length
+    const flushesBefore = gas.getFlushCount()
+    // Simulate sentinel marker in Fee Register 2026 cell Z4 — if full rebuild ran, Z4 would be overwritten
+    const fee2026 = gas.sheets.get('Fee Register 2026')
+    fee2026._rows[0][0] = 'SENTINEL_KEEP'
+
+    // Resend full baseline object with ONLY schoolAddress changed
+    const quickSave = gas.callPost('saveSettings', {
+      settings: {
+        ...baseline,
+        schoolAddress: 'Ada Lona Mor near Fast University',
+      },
+    }, token)
+    expect(quickSave.ok).toBe(true)
+    expect(gas.getFlushCount()).toBe(flushesBefore)
+    // Fee Register 2026 was NOT rebuilt because sessionLabel & classOrder were unchanged
+    expect(fee2026._rows[0][0]).toBe('SENTINEL_KEEP')
+    // Only 1 Activity History entry (for schoolAddress), not 10+ unchanged keys or Subjects_Config
+    const histAfter = gas.sheets.get('Activity History')._rows.slice(histBefore)
+    expect(histAfter).toHaveLength(1)
+    expect(histAfter[0][histAfter[0].length - 4]).toBe('Settings/schoolAddress')
+  })
 })
 

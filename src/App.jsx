@@ -9986,12 +9986,20 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       }
 
       const keys = keysBySection[section].filter((key) => key !== 'effectiveFromMonth' && key !== 'feeRateHistory')
-      const payload = Object.fromEntries(keys.map((key) => [key, draft[key]]))
+      const changedSectionKeys = keys.filter((key) => JSON.stringify(draft[key]) !== JSON.stringify(saved[key]))
+      const effectiveKeys = changedSectionKeys.length > 0 ? changedSectionKeys : keys.filter((key) => key !== 'logo')
+      const payload = Object.fromEntries(effectiveKeys.map((key) => [key, draft[key]]))
       if (section === 'Fees') {
         payload.effectiveFromMonth = effectiveFromMonth
-        payload.feeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.feeRates?.[cls] ?? DEFAULT_FEE_RATES[cls] ?? 1200)]))
-        payload.paperFundRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.paperFundRates?.[cls] ?? draft.paperFundRate ?? 500)]))
-        payload.examFeeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.examFeeRates?.[cls] ?? draft.examFeeRate ?? 0)]))
+        if (changedSectionKeys.includes('feeRates') || !changedSectionKeys.length) {
+          payload.feeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.feeRates?.[cls] ?? DEFAULT_FEE_RATES[cls] ?? 1200)]))
+        }
+        if (changedSectionKeys.includes('paperFundRates') || !changedSectionKeys.length) {
+          payload.paperFundRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.paperFundRates?.[cls] ?? draft.paperFundRate ?? 500)]))
+        }
+        if (changedSectionKeys.includes('examFeeRates') || !changedSectionKeys.length) {
+          payload.examFeeRates = Object.fromEntries(classOrder.map((cls) => [cls, Number(draft.examFeeRates?.[cls] ?? draft.examFeeRate ?? 0)]))
+        }
       }
       if (section === 'Users and security') {
         setRememberMeEnabled(Boolean(draft.rememberMe))

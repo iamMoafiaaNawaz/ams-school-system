@@ -512,8 +512,8 @@ function setupSchoolSheets() {
     if (s) applyCleanSheetVisuals_(s, name);
   });
   const preloadedSetup = buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: true });
-  const feeYears = syncAllTargetFeeSheets_(preloadedSetup);
-  const marksYears = syncAllTargetMarksSheets_(preloadedSetup);
+  const feeYears = syncAllTargetFeeSheets_(preloadedSetup, { forceFormat: true });
+  const marksYears = syncAllTargetMarksSheets_(preloadedSetup, { forceFormat: true });
   cleanupObsoleteVisualSheets_(spreadsheet, feeYears.concat(marksYears));
   reorderSheetsCurrentYearFirst_(spreadsheet, tz);
   markRolloverCompleted_(curYr);
@@ -2940,8 +2940,10 @@ function saveSettings(data, identity) {
   }
   const logEntries = [];
 
+  let changedSubjects = false;
   if (settings.subjectsByClass) {
-    saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass, skipVisualSync: true }, identity);
+    const subSaveRes = saveSubjectsConfig({ subjectsByClass: settings.subjectsByClass, skipVisualSync: true }, identity);
+    changedSubjects = Boolean(subSaveRes && subSaveRes.changed);
   } else if (settings.oralMarksEnabledByClass && typeof settings.oralMarksEnabledByClass === 'object') {
     const subSheet = sheetFor('Subjects_Config');
     const subValues = subSheet.getDataRange().getValues();
@@ -2973,6 +2975,7 @@ function saveSettings(data, identity) {
         });
         if (changed) {
           subSheet.getRange(2, 1, subRows.length, subHeaders.length).setValues(subRows);
+          changedSubjects = true;
         }
       }
     }
@@ -3006,6 +3009,13 @@ function saveSettings(data, identity) {
         Exam_Fee_Rate: nextExam,
       };
       if (existingEntry) {
+        if (
+          Number(cur.Base_Tuition_Fee || 0) === nextBase &&
+          Number(cur.Paper_Fund_Rate ?? 500) === nextPaper &&
+          Number(cur.Exam_Fee_Rate ?? 0) === nextExam
+        ) {
+          return;
+        }
         existingFeeData[existingEntry.idx] = rowFromRecord_(feeHeaders, nextRec, existingFeeData[existingEntry.idx]);
         updatedExistingFees = true;
       } else {
@@ -3088,6 +3098,12 @@ function saveSettings(data, identity) {
     }
   });
 
+  const normSettingVal_ = function (raw) {
+    const str = String(raw ?? '');
+    try { return JSON.stringify(JSON.parse(str)); } catch (_ignored) { return str; }
+  };
+  const changedKeys = new Set();
+
   Object.keys(canonicalIncoming).forEach(function (key) {
     const rawVal = canonicalIncoming[key];
     const value = typeof rawVal === 'string' ? rawVal : JSON.stringify(rawVal);
@@ -3100,6 +3116,11 @@ function saveSettings(data, identity) {
     });
     allMatches.sort(function (a, b) { return a - b; });
     const old = allMatches.length ? String(existingSData[allMatches[allMatches.length - 1]][valCol] ?? '') : '';
+    const valueChanged = !allMatches.length || normSettingVal_(old) !== normSettingVal_(value);
+    const needsRowCollapse = allMatches.length > 1 || (allMatches.length === 1 && String(existingSData[allMatches[0]][keyCol] || '') !== key);
+    if (!valueChanged && !needsRowCollapse) {
+      return;
+    }
     const recordObj = { Key: key, Value: value };
     if (allMatches.length) {
       const targetIdx = allMatches[0];
@@ -3111,12 +3132,15 @@ function saveSettings(data, identity) {
     } else {
       newSettingsRows.push(rowFromRecord_(sHeaders, recordObj));
     }
-    logEntries.push({
-      action: 'Updated setting',
-      record: 'Settings/' + key,
-      oldValue: old,
-      newValue: value,
-    });
+    if (valueChanged) {
+      changedKeys.add(key);
+      logEntries.push({
+        action: 'Updated setting',
+        record: 'Settings/' + key,
+        oldValue: old,
+        newValue: value,
+      });
+    }
   });
 
   if (updatedSettingsSheet && existingSData.length) {
@@ -3129,12 +3153,12 @@ function saveSettings(data, identity) {
     sheet.getRange(sheet.getLastRow() + 1, 1, newSettingsRows.length, sHeaders.length).setValues(newSettingsRows);
   }
   if (logEntries.length) appendLogsBatch_(identity, logEntries);
-  const needsFeeSync = settings.classOrder !== undefined || settings.sessionLabel !== undefined || settings.session !== undefined;
-  const needsMarksSync = needsFeeSync || settings.termNames !== undefined || settings.subjectsByClass !== undefined
-    || settings.grades !== undefined || settings.overallPassPercentage !== undefined || settings.passPercentage !== undefined
-    || settings.defaultSubjectPassPercent !== undefined || settings.subjectPassPercentage !== undefined
-    || settings.failedStudentsGetPosition !== undefined || settings.absentRule !== undefined
-    || settings.oralMarksEnabledByClass !== undefined || settings.classAcademicYears !== undefined;
+  const needsFeeSync = changedKeys.has('classOrder') || changedKeys.has('sessionLabel') || changedKeys.has('session');
+  const needsMarksSync = changedSubjects || needsFeeSync || changedKeys.has('termNames')
+    || changedKeys.has('grades') || changedKeys.has('overallPassPercentage') || changedKeys.has('passPercentage')
+    || changedKeys.has('defaultSubjectPassPercent') || changedKeys.has('subjectPassPercentage')
+    || changedKeys.has('failedStudentsGetPosition') || changedKeys.has('absentRule')
+    || changedKeys.has('oralMarksEnabledByClass') || changedKeys.has('classAcademicYears');
   if (needsFeeSync || needsMarksSync) {
     const preSync = buildYearlyPreloadedData_(getSheetTimeZone_(), {
       includeFeeData: needsFeeSync,
@@ -3143,7 +3167,6 @@ function saveSettings(data, identity) {
     if (needsFeeSync) syncAllTargetFeeSheets_(preSync);
     if (needsMarksSync) syncAllTargetMarksSheets_(preSync);
   }
-  SpreadsheetApp.flush();
   return settings;
 }
 
@@ -3173,11 +3196,28 @@ function saveSubjectsConfig(data, identity) {
       }));
     });
   });
-  const oldValue = JSON.stringify(records(sheet));
-  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
-  if (rows.length) sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+  const oldRecords = records(sheet);
+  const normSubList = function (list) {
+    return list.map(function (r) {
+      return [
+        String(r.Class || '').trim(),
+        String(r.Subject || '').trim(),
+        Number(r.Max_Written || 0),
+        Number(r.Max_Oral || 0),
+        Number(r.Order || 0),
+      ];
+    });
+  };
+  const newRecordsLike = rows.map(function (r) { return rowToObject_(headers, r); });
+  const isSameConfig = JSON.stringify(normSubList(oldRecords)) === JSON.stringify(normSubList(newRecordsLike));
   const settings = sheetFor('Settings');
   const initialized = findByKey(settings, 'Key', 'Subjects_Config_Initialized');
+  if (isSameConfig && initialized && String(initialized.record.Value || '') === 'true') {
+    return { saved: rows.length, changed: false };
+  }
+  const oldValue = JSON.stringify(oldRecords);
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
+  if (rows.length) sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
   if (!initialized) {
     appendMapped(settings, { Key: 'Subjects_Config_Initialized', Value: 'true' });
   } else if (String(initialized.record.Value || '') !== 'true') {
@@ -3185,7 +3225,7 @@ function saveSubjectsConfig(data, identity) {
   }
   if (!data || !data.skipVisualSync) syncAllTargetMarksSheets_();
   logActivity(identity, 'Updated class subjects', 'Subjects_Config', oldValue, JSON.stringify(rows));
-  return { saved: rows.length };
+  return { saved: rows.length, changed: true };
 }
 
 function nextAcademicYear_(yearLabel) {
@@ -4901,7 +4941,7 @@ function computeYearlyMonthTuple_(billObj, paymentInfo, carryForwardArrs) {
   return ['', '', '', '', '', '', '', ''];
 }
 
-function syncYearlyFeeSheet_(yearArg, preloaded) {
+function syncYearlyFeeSheet_(yearArg, preloaded, options) {
   const year = Number(yearArg);
   if (!Number.isFinite(year) || year < 2024) return null;
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -4911,6 +4951,7 @@ function syncYearlyFeeSheet_(yearArg, preloaded) {
 
   const tabName = feeRegisterTabName_(year);
   let sheet = ss.getSheetByName(tabName);
+  let isNewSheet = false;
   if (!sheet) {
     const legacyFee = ss.getSheetByName(String(year));
     if (legacyFee) {
@@ -4918,6 +4959,7 @@ function syncYearlyFeeSheet_(yearArg, preloaded) {
       sheet = legacyFee;
     } else {
       sheet = ss.insertSheet(tabName);
+      isNewSheet = true;
     }
   }
 
@@ -5080,69 +5122,96 @@ function syncYearlyFeeSheet_(yearArg, preloaded) {
   });
 
   const existingLastRow = sheet.getLastRow();
+  const existingLastCol = sheet.getLastColumn();
+  const existingA3 = existingLastRow >= 3 ? String(sheet.getRange(3, 1).getValue() || '').trim() : '';
+  const needsFullFormat = Boolean(
+    isNewSheet ||
+    (options && options.forceFormat) ||
+    existingA3 !== 'Status' ||
+    existingLastCol < TOTAL_COLS ||
+    existingLastRow < 4
+  );
+
   if (existingLastRow > grid.length) {
     sheet.getRange(grid.length + 1, 1, existingLastRow - grid.length, TOTAL_COLS).clearContent();
   }
   sheet.getRange(1, 1, grid.length, TOTAL_COLS).setValues(grid);
 
   try {
-    safeCall_(sheet, 'setFrozenRows', [3]);
-    safeCall_(sheet, 'setFrozenColumns', [8]);
-    safeCall_(sheet, 'setTabColor', [year === getCurrentYearInTz_(tz) ? '#15803D' : '#0284C7']);
-    const existingFilter = safeCall_(sheet, 'getFilter', []);
-    if (existingFilter) {
-      const filterRange = safeCall_(existingFilter, 'getRange', []);
-      if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
-        safeCall_(existingFilter, 'remove', []);
-      }
-    }
-    if (!safeCall_(sheet, 'getFilter', [])) {
-      safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
-    }
-
     const fullRange = sheet.getRange(1, 1, grid.length, TOTAL_COLS);
     safeCall_(fullRange, 'setBackgrounds', [bgGrid]);
     safeCall_(fullRange, 'setFontColors', [fgGrid]);
-    safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
-    safeCall_(fullRange, 'setFontSize', [10]);
-    safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
 
-    safeCall_(sheet, 'setRowHeight', [1, 36]);
-    safeCall_(sheet, 'setRowHeight', [2, 28]);
-    safeCall_(sheet, 'setRowHeight', [3, 28]);
-    safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
-    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
-    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+    if (needsFullFormat) {
+      safeCall_(sheet, 'setFrozenRows', [3]);
+      safeCall_(sheet, 'setFrozenColumns', [8]);
+      safeCall_(sheet, 'setTabColor', [year === getCurrentYearInTz_(tz) ? '#15803D' : '#0284C7']);
+      const existingFilter = safeCall_(sheet, 'getFilter', []);
+      if (existingFilter) {
+        const filterRange = safeCall_(existingFilter, 'getRange', []);
+        if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
+          safeCall_(existingFilter, 'remove', []);
+        }
+      }
+      if (!safeCall_(sheet, 'getFilter', [])) {
+        safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
+      }
 
-    safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
-    safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
-    safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
-    for (let m = 0; m < 12; m += 1) {
-      const sc = yearlyFeeMonthStartCol_(m);
-      safeCall_(sheet.getRange(1, sc, 1, 8), 'mergeAcross', []);
-    }
+      safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
+      safeCall_(fullRange, 'setFontSize', [10]);
+      safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
 
-    const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
-    idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
-    for (let m = 0; m < 12; m += 1) {
-      const sc = yearlyFeeMonthStartCol_(m);
-      const mWidths = [74, 74, 80, 74, 76, 94, 90, 132];
-      mWidths.forEach(function (w, off) { safeCall_(sheet, 'setColumnWidth', [sc + off, w]); });
-      if (m < 11) safeCall_(sheet, 'setColumnWidth', [sc + 8, 10]);
-      safeCall_(sheet.getRange(2, sc, grid.length - 1, 5), 'setNumberFormat', ['#,##0']);
-    }
-    if (sortedStudents.length > 0) {
-      safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
-      safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
-      safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
-      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
-      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+      safeCall_(sheet, 'setRowHeight', [1, 36]);
+      safeCall_(sheet, 'setRowHeight', [2, 28]);
+      safeCall_(sheet, 'setRowHeight', [3, 28]);
+      safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
+      safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+
+      safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
+      safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
+      safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
+      for (let m = 0; m < 12; m += 1) {
+        const sc = yearlyFeeMonthStartCol_(m);
+        safeCall_(sheet.getRange(1, sc, 1, 8), 'mergeAcross', []);
+      }
+
+      const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
+      idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
+      for (let m = 0; m < 12; m += 1) {
+        const sc = yearlyFeeMonthStartCol_(m);
+        const mWidths = [74, 74, 80, 74, 76, 94, 90, 132];
+        mWidths.forEach(function (w, off) { safeCall_(sheet, 'setColumnWidth', [sc + off, w]); });
+        if (m < 11) safeCall_(sheet, 'setColumnWidth', [sc + 8, 10]);
+        safeCall_(sheet.getRange(2, sc, grid.length - 1, 5), 'setNumberFormat', ['#,##0']);
+      }
+      if (sortedStudents.length > 0) {
+        safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+      }
+    } else if (grid.length > existingLastRow && sortedStudents.length > 0) {
+      const addedStart = Math.max(4, existingLastRow + 1);
+      const addedCount = grid.length - addedStart + 1;
+      if (addedCount > 0) {
+        const addedRange = sheet.getRange(addedStart, 1, addedCount, TOTAL_COLS);
+        safeCall_(addedRange, 'setVerticalAlignment', ['middle']);
+        safeCall_(addedRange, 'setFontSize', [10]);
+        safeCall_(addedRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
+        safeCall_(sheet.getRange(addedStart, 2, addedCount, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(addedStart, 6, addedCount, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(addedStart, 1, addedCount, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(addedStart, 4, addedCount, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(addedStart, 4, addedCount, 1), 'setHorizontalAlignment', ['center']);
+      }
     }
   } catch (ignored) {}
   return tabName;
 }
 
-function syncAllTargetFeeSheets_(preloaded) {
+function syncAllTargetFeeSheets_(preloaded, options) {
   const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
   const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: false });
   const extraYears = [];
@@ -5155,7 +5224,7 @@ function syncAllTargetFeeSheets_(preloaded) {
     if (p) extraYears.push(p.year);
   });
   const years = getTargetFeeSheetYears_(tz, extraYears);
-  years.forEach(function (yr) { syncYearlyFeeSheet_(yr, data); });
+  years.forEach(function (yr) { syncYearlyFeeSheet_(yr, data, options); });
   return years;
 }
 
@@ -5555,7 +5624,7 @@ function buildSubjectsLookup_(subjectsRows, allMarksRows, students, classOrderMa
   return { subjectsByClass: subjectsByClass, orderedUniqueSubjects: orderedUniqueSubjects };
 }
 
-function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
+function syncYearlyMarksSheet_(yearArg, preloaded, customTabName, options) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) return null;
@@ -5570,6 +5639,7 @@ function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
     const targetYear = (parsedYearArg !== null && Number.isFinite(parsedYearArg) && parsedYearArg >= 2024) ? parsedYearArg : fallbackYrNum;
     const tabName = customTabName || resultRegisterTabName_(targetYear);
     let sheet = ss.getSheetByName(tabName);
+    let isNewSheet = false;
     if (!sheet && !customTabName) {
       const legacyMarks = ss.getSheetByName('Marks ' + targetYear);
       if (legacyMarks) {
@@ -5577,7 +5647,10 @@ function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
         sheet = legacyMarks;
       }
     }
-    if (!sheet) sheet = ss.insertSheet(tabName);
+    if (!sheet) {
+      sheet = ss.insertSheet(tabName);
+      isNewSheet = true;
+    }
 
     const parsedTerms = parseJsonSetting(settingsObj.termNames, ['1st', '2nd', 'Final']);
     const terms = [];
@@ -5807,6 +5880,19 @@ function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
 
     const existingLastRow = sheet.getLastRow();
     const existingLastCol = sheet.getLastColumn();
+    const existingA3 = existingLastRow >= 3 ? String(sheet.getRange(3, 1).getValue() || '').trim() : '';
+    const existingRow1Ann = (existingLastRow >= 1 && existingLastCol >= annualStartCol)
+      ? String(sheet.getRange(1, annualStartCol).getValue() || '').trim()
+      : '';
+    const needsFullFormat = Boolean(
+      isNewSheet ||
+      (options && options.forceFormat) ||
+      existingA3 !== 'Status' ||
+      existingLastCol !== TOTAL_COLS ||
+      existingLastRow < 4 ||
+      existingRow1Ann.indexOf('ANNUAL LINK') !== 0
+    );
+
     if (existingLastRow > 0 && existingLastCol > TOTAL_COLS) {
       const staleColsRange = sheet.getRange(1, TOTAL_COLS + 1, existingLastRow, existingLastCol - TOTAL_COLS);
       safeCall_(staleColsRange, 'breakApart', []);
@@ -5818,77 +5904,101 @@ function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
     }
     sheet.getRange(1, 1, grid.length, TOTAL_COLS).setValues(grid);
 
-    safeCall_(sheet, 'setFrozenRows', [3]);
-    safeCall_(sheet, 'setFrozenColumns', [8]);
-    safeCall_(sheet, 'setTabColor', [targetYear === null ? '#4F46E5' : (targetYear === curYr ? '#0D9488' : '#0284C7')]);
-    const existingFilter = safeCall_(sheet, 'getFilter', []);
-    if (existingFilter) {
-      const filterRange = safeCall_(existingFilter, 'getRange', []);
-      if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
-        safeCall_(existingFilter, 'remove', []);
-      }
-    }
-    if (!safeCall_(sheet, 'getFilter', [])) {
-      safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
-    }
-
     const fullRange = sheet.getRange(1, 1, grid.length, TOTAL_COLS);
     safeCall_(fullRange, 'setBackgrounds', [bgGrid]);
     safeCall_(fullRange, 'setFontColors', [fgGrid]);
-    safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
-    safeCall_(fullRange, 'setFontSize', [10]);
-    safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
 
-    safeCall_(sheet, 'setRowHeight', [1, 36]);
-    safeCall_(sheet, 'setRowHeight', [2, 28]);
-    safeCall_(sheet, 'setRowHeight', [3, 28]);
-    safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
-    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
-    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+    if (needsFullFormat) {
+      safeCall_(sheet, 'setFrozenRows', [3]);
+      safeCall_(sheet, 'setFrozenColumns', [8]);
+      safeCall_(sheet, 'setTabColor', [targetYear === null ? '#4F46E5' : (targetYear === curYr ? '#0D9488' : '#0284C7')]);
+      const existingFilter = safeCall_(sheet, 'getFilter', []);
+      if (existingFilter) {
+        const filterRange = safeCall_(existingFilter, 'getRange', []);
+        if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
+          safeCall_(existingFilter, 'remove', []);
+        }
+      }
+      if (!safeCall_(sheet, 'getFilter', [])) {
+        safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
+      }
 
-    safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
-    safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
-    safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
-    terms.forEach(function (_termName, tIdx) {
-      const sc = termStartCol(tIdx);
-      safeCall_(sheet.getRange(1, sc, 1, termSpan), 'mergeAcross', []);
-    });
-    safeCall_(sheet.getRange(1, annualStartCol, 1, annualSpan), 'mergeAcross', []);
+      safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
+      safeCall_(fullRange, 'setFontSize', [10]);
+      safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
 
-    const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
-    idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
-    terms.forEach(function (_termName, tIdx) {
-      const sc = termStartCol(tIdx);
-      orderedUniqueSubjects.forEach(function (_s, sIdx) {
-        safeCall_(sheet, 'setColumnWidth', [sc + sIdx, 68]);
-        safeCall_(sheet.getRange(2, sc + sIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
+      safeCall_(sheet, 'setRowHeight', [1, 36]);
+      safeCall_(sheet, 'setRowHeight', [2, 28]);
+      safeCall_(sheet, 'setRowHeight', [3, 28]);
+      safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
+      safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+
+      safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
+      safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
+      safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
+      terms.forEach(function (_termName, tIdx) {
+        const sc = termStartCol(tIdx);
+        safeCall_(sheet.getRange(1, sc, 1, termSpan), 'mergeAcross', []);
       });
-      const tailWidths = [62, 58, 56, 56, 50, 74];
-      tailWidths.forEach(function (w, off) {
-        const colIdx = sc + orderedUniqueSubjects.length + off;
-        safeCall_(sheet, 'setColumnWidth', [colIdx, w]);
-        safeCall_(sheet.getRange(2, colIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
+      safeCall_(sheet.getRange(1, annualStartCol, 1, annualSpan), 'mergeAcross', []);
+
+      const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
+      idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
+      if (TOTAL_COLS > 8) {
+        safeCall_(sheet.getRange(2, 9, grid.length - 1, TOTAL_COLS - 8), 'setHorizontalAlignment', ['center']);
+      }
+      terms.forEach(function (_termName, tIdx) {
+        const sc = termStartCol(tIdx);
+        if (orderedUniqueSubjects.length > 0) {
+          if (typeof sheet.setColumnWidths === 'function') {
+            safeCall_(sheet, 'setColumnWidths', [sc, orderedUniqueSubjects.length, 68]);
+          } else {
+            orderedUniqueSubjects.forEach(function (_s, sIdx) {
+              safeCall_(sheet, 'setColumnWidth', [sc + sIdx, 68]);
+            });
+          }
+        }
+        const tailWidths = [62, 58, 56, 56, 50, 74];
+        tailWidths.forEach(function (w, off) {
+          safeCall_(sheet, 'setColumnWidth', [sc + orderedUniqueSubjects.length + off, w]);
+        });
+        safeCall_(sheet.getRange(2, sc + orderedUniqueSubjects.length + 2, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+        safeCall_(sheet.getRange(1, sc + termSpan, 1, 1), 'setBackground', ['#000000']);
+        safeCall_(sheet, 'setColumnWidth', [sc + termSpan, 10]);
       });
-      safeCall_(sheet.getRange(2, sc + orderedUniqueSubjects.length + 2, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
-      safeCall_(sheet.getRange(1, sc + termSpan, 1, 1), 'setBackground', ['#000000']);
-      safeCall_(sheet, 'setColumnWidth', [sc + termSpan, 10]);
-    });
 
-    const annWidths = [68, 76, 76, 68, 80, 88];
-    annWidths.forEach(function (w, off) {
-      const colIdx = annualStartCol + off;
-      safeCall_(sheet, 'setColumnWidth', [colIdx, w]);
-      safeCall_(sheet.getRange(2, colIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
-    });
-    safeCall_(sheet.getRange(2, annualStartCol, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
-    safeCall_(sheet.getRange(2, annualStartCol + 3, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+      const annWidths = [68, 76, 76, 68, 80, 88];
+      annWidths.forEach(function (w, off) {
+        safeCall_(sheet, 'setColumnWidth', [annualStartCol + off, w]);
+      });
+      safeCall_(sheet.getRange(2, annualStartCol, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+      safeCall_(sheet.getRange(2, annualStartCol + 3, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
 
-    if (sortedStudents.length > 0) {
-      safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
-      safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
-      safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
-      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
-      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+      if (sortedStudents.length > 0) {
+        safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+      }
+    } else if (grid.length > existingLastRow && sortedStudents.length > 0) {
+      const addedStart = Math.max(4, existingLastRow + 1);
+      const addedCount = grid.length - addedStart + 1;
+      if (addedCount > 0) {
+        const addedRange = sheet.getRange(addedStart, 1, addedCount, TOTAL_COLS);
+        safeCall_(addedRange, 'setVerticalAlignment', ['middle']);
+        safeCall_(addedRange, 'setFontSize', [10]);
+        safeCall_(addedRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
+        if (TOTAL_COLS > 8) {
+          safeCall_(sheet.getRange(addedStart, 9, addedCount, TOTAL_COLS - 8), 'setHorizontalAlignment', ['center']);
+        }
+        safeCall_(sheet.getRange(addedStart, 2, addedCount, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(addedStart, 6, addedCount, 1), 'setNumberFormat', ['@']);
+        safeCall_(sheet.getRange(addedStart, 1, addedCount, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(addedStart, 4, addedCount, 1), 'setFontWeight', ['bold']);
+        safeCall_(sheet.getRange(addedStart, 4, addedCount, 1), 'setHorizontalAlignment', ['center']);
+      }
     }
     return tabName;
   } catch (ignored) {
@@ -5914,7 +6024,7 @@ function syncResultRegisterSheet_(preloaded) {
   return syncAllTargetMarksSheets_(preloaded);
 }
 
-function syncAllTargetMarksSheets_(preloaded) {
+function syncAllTargetMarksSheets_(preloaded, options) {
   const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
   const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: false, includeMarksData: true });
   const settingsObj = data.settings || {};
@@ -5936,7 +6046,7 @@ function syncAllTargetMarksSheets_(preloaded) {
     }
   });
   const years = getTargetMarksSheetYears_(tz, extraYears);
-  years.forEach(function (yr) { syncYearlyMarksSheet_(yr, data); });
+  years.forEach(function (yr) { syncYearlyMarksSheet_(yr, data, null, options); });
   return years;
 }
 
@@ -6887,8 +6997,8 @@ function refreshVisualSheets(identity) {
     if (s) applyCleanSheetVisuals_(s, name);
   });
   const preloaded = buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: true });
-  const years = syncAllTargetFeeSheets_(preloaded);
-  const marksYears = syncAllTargetMarksSheets_(preloaded);
+  const years = syncAllTargetFeeSheets_(preloaded, { forceFormat: true });
+  const marksYears = syncAllTargetMarksSheets_(preloaded, { forceFormat: true });
   const removedTabs = cleanupObsoleteVisualSheets_(ss, years.concat(marksYears));
   const canonicalTabs = reorderSheetsCurrentYearFirst_(ss, tz);
   markRolloverCompleted_(getCurrentYearInTz_(tz));
