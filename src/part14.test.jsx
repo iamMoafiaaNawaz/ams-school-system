@@ -1035,6 +1035,92 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
         expect(screen.getByRole('heading', { level: 2, name: /Quality Education\.\s*Disciplined Future\./i })).toBeTruthy()
       })
     })
+
+    it('restricts Users & security and password changes strictly to Owner and lets Owner update password directly', async () => {
+      vi.stubEnv('VITE_DATA_MODE', 'local')
+      const listUsersSpy = vi.spyOn(dataAdapter, 'listUsers').mockResolvedValue([
+        { id: 'owner-1', name: 'Mazhar Qayyum', role: 'Owner', active: true },
+        { id: 'admin-1', name: 'Clerk', role: 'Admin', active: true },
+      ])
+      const changePassSpy = vi.spyOn(dataAdapter, 'changePassword').mockResolvedValue({ changed: true, name: 'Mazhar Qayyum', role: 'Owner' })
+
+      // Admin must NOT see Users & security tab or password reset/update controls
+      const { unmount } = render(
+        <SettingsPage
+          state={{ settings: DEFAULT_SETTINGS, students: [], bills: [], payments: [], marks: [], history: [] }}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          role="Admin"
+          username="Clerk"
+          onDirtyChange={vi.fn()}
+          initialSection="Users and security"
+        />
+      )
+      expect(screen.queryByRole('button', { name: /Users & security/i })).toBeNull()
+      expect(screen.queryByText(/Change Admin Password/i)).toBeNull()
+      expect(screen.queryByText(/Change Owner Password/i)).toBeNull()
+      unmount()
+
+      // Owner DOES see Users & security and can update Owner password without needing Current password
+      render(
+        <SettingsPage
+          state={{ settings: DEFAULT_SETTINGS, students: [], bills: [], payments: [], marks: [], history: [] }}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          role="Owner"
+          username="Mazhar Qayyum"
+          onDirtyChange={vi.fn()}
+          initialSection="Users and security"
+        />
+      )
+      await waitFor(() => expect(listUsersSpy).toHaveBeenCalled())
+      expect(screen.getByText(/Change Owner Password/i)).toBeTruthy()
+      fireEvent.change(screen.getByLabelText('Owner new password'), { target: { value: 'Mazhar@1234' } })
+      fireEvent.change(screen.getByLabelText('Owner confirm new password'), { target: { value: 'Mazhar@1234' } })
+      fireEvent.click(screen.getByRole('button', { name: /Update Owner Password/i }))
+
+      await waitFor(() => {
+        expect(changePassSpy).toHaveBeenCalledWith(expect.objectContaining({
+          actorRole: 'Owner',
+          targetRole: 'Owner',
+          targetUserId: 'owner-1',
+          newPassword: 'Mazhar@1234',
+        }))
+        expect(screen.getByText(/Mazhar Qayyum password updated successfully/i)).toBeTruthy()
+      })
+    })
+
+    it('automatically retries an initial transient connection error on Login before showing Unable to Connect', async () => {
+      vi.stubEnv('VITE_DATA_MODE', 'sheets')
+      vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AKfycbTestDeploy/exec')
+      const checkSpy = vi.spyOn(dataAdapter, 'checkConnection')
+        .mockResolvedValueOnce({
+          connected: false,
+          offline: false,
+          accessError: true,
+          outdatedBackend: false,
+          urlValid: true,
+          message: 'Cannot reach Google Apps Script.',
+        })
+        .mockResolvedValueOnce({
+          connected: true,
+          offline: false,
+          accessError: false,
+          outdatedBackend: false,
+          urlValid: true,
+          version: '2.6.0',
+          sheetsReady: true,
+          message: '',
+        })
+
+      render(<Login onLogin={vi.fn()} settings={DEFAULT_SETTINGS} />)
+
+      await waitFor(() => {
+        expect(checkSpy).toHaveBeenCalledTimes(2)
+        expect(screen.getByText(/Connected to School Google Sheet/i)).toBeTruthy()
+      }, { timeout: 3500 })
+      expect(screen.queryByText(/Unable to Connect/i)).toBeNull()
+    })
   })
 })
 

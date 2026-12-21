@@ -602,41 +602,84 @@ function seedSubjectsConfig() {
   appendMapped(settings, { Key: 'Subjects_Config_Initialized', Value: 'true' });
 }
 
-function login(data) {
-  const name = String(data.name || '').trim().toLowerCase();
-  const role = String(data.role || '').trim();
-  if (!['Owner', 'Admin'].includes(role) || !data.password) throw new Error('Enter a valid Owner or Admin account and password.');
-  const userSheet = sheetFor('Users');
-  const rawValues = userSheet.getDataRange().getValues();
+function normalizePersonName_(value) {
+  return String(value || '').replace(/[\u00a0\s]+/g, ' ').trim().toLowerCase();
+}
+
+function getUsersEntries_(sheet) {
+  const rawValues = sheet.getDataRange().getValues();
   const headers = rawValues.length ? rawValues[0].map(function (h) { return String(h || '').trim(); }) : HEADERS.Users.slice();
   if (headers.some(Boolean)) _headersCache['Users'] = headers;
   const users = [];
   for (let i = 1; i < rawValues.length; i += 1) {
     const rowArr = rawValues[i];
     if (!rowArr.some(function (v) { return v !== ''; })) continue;
-    users.push({ row: i + 1, record: rowToObject_(headers, rowArr) });
+    users.push({ row: i + 1, rawRow: rowArr, record: rowToObject_(headers, rowArr) });
   }
-  const roleUsers = users.filter(function (entry) { return String(entry.record.Role || '').trim() === role; });
+  return { headers: headers, entries: users };
+}
+
+function ensureUserRowId_(sheet, headers, entry) {
+  const existingId = String((entry && entry.record && entry.record.User_ID) || '').trim();
+  if (existingId) return existingId;
+  const newId = Utilities.getUuid();
+  const idCol = headers.indexOf('User_ID');
+  if (idCol >= 0 && entry && entry.row >= 2) {
+    sheet.getRange(entry.row, idCol + 1).setValue(newId);
+    entry.record.User_ID = newId;
+  }
+  return newId;
+}
+
+function login(data) {
+  const name = normalizePersonName_(data.name);
+  const roleInput = String(data.role || '').trim();
+  const roleCanonical = roleInput.toLowerCase() === 'owner' ? 'Owner' : (roleInput.toLowerCase() === 'admin' ? 'Admin' : '');
+  const passwordStr = String(data.password || '');
+  if (!roleCanonical || !passwordStr) throw new Error('Enter a valid Owner or Admin account and password.');
+  const userSheet = sheetFor('Users');
+  const loaded = getUsersEntries_(userSheet);
+  const headers = loaded.headers;
+  const roleUsers = loaded.entries.filter(function (entry) {
+    return String(entry.record.Role || '').trim().toLowerCase() === roleCanonical.toLowerCase();
+  });
   if (!roleUsers.length) {
-    throw new Error('No ' + role + ' account exists yet in the Users sheet. Create one from Google Sheet menu "AMS School Office" or Owner Settings -> Users & security.');
+    throw new Error('No ' + roleCanonical + ' account exists yet in the Users sheet. Create one from Google Sheet menu "AMS School Office" or Owner Settings -> Users & security.');
   }
-  const matched = roleUsers.find(function (entry) { return String(entry.record.Name || '').trim().toLowerCase() === name; });
-  const user = matched ? matched.record : null;
-  if (!user || !verifyPassword(String(user.Password_Hash || ''), String(data.password))) throw new Error('The name, role or password is not correct.');
-  if (user.Active === false || String(user.Active).toLowerCase() === 'false') {
+  const nameMatches = roleUsers.filter(function (entry) {
+    return normalizePersonName_(entry.record.Name) === name;
+  });
+  if (!nameMatches.length) {
+    throw new Error('The name, role or password is not correct.');
+  }
+  let matched = nameMatches.find(function (entry) {
+    const isActive = entry.record.Active !== false && String(entry.record.Active).trim().toLowerCase() !== 'false';
+    return isActive && verifyPassword(String(entry.record.Password_Hash || ''), passwordStr);
+  });
+  if (!matched) {
+    matched = nameMatches.find(function (entry) {
+      return verifyPassword(String(entry.record.Password_Hash || ''), passwordStr);
+    });
+  }
+  if (!matched) throw new Error('The name, role or password is not correct.');
+  const user = matched.record;
+  if (user.Active === false || String(user.Active).trim().toLowerCase() === 'false') {
     throw new Error('This account has been deactivated. Contact the school Owner.');
   }
+  const resolvedId = ensureUserRowId_(userSheet, headers, matched);
   const lastLoginCol = headers.indexOf('Last_Login');
-  if (matched && lastLoginCol >= 0) {
+  if (lastLoginCol >= 0) {
     userSheet.getRange(matched.row, lastLoginCol + 1).setValue(new Date().toISOString());
   }
+  const canonicalUserRole = String(user.Role || roleCanonical).trim().toLowerCase() === 'owner' ? 'Owner' : 'Admin';
+  const cleanName = String(user.Name || '').replace(/[\u00a0\s]+/g, ' ').trim();
   const token = Utilities.getUuid() + Utilities.getUuid();
-  const identity = { id: user.User_ID, name: user.Name, role: user.Role };
+  const identity = { id: resolvedId, name: cleanName, role: canonicalUserRole };
   CacheService.getScriptCache().put('ams-session-' + token, JSON.stringify(identity), TOKEN_TTL_SECONDS);
   const response = {
     token: token,
-    name: user.Name,
-    role: user.Role,
+    name: cleanName,
+    role: canonicalUserRole,
     expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
   };
   if (data.includeInitialData) {
@@ -1112,7 +1155,7 @@ function writeAction(action, data, identity) {
       case 'importResults': result = importResults(data, identity); break;
       case 'clearResultsTerm': requireRole(identity, ['Owner', 'Admin']); result = clearResultsTerm(data, identity); break;
       case 'saveSettings': requireRole(identity, ['Owner', 'Admin']); result = saveSettings(data, identity); break;
-      case 'changePassword': result = changePassword(data, identity); break;
+      case 'changePassword': requireRole(identity, ['Owner']); result = changePassword(data, identity); break;
       case 'listUsers': requireRole(identity, ['Owner']); result = listUsers(); break;
       case 'saveUser': requireRole(identity, ['Owner']); result = saveUser(data, identity); break;
       case 'deactivateUser': requireRole(identity, ['Owner']); result = deactivateUser(data, identity); break;
@@ -1183,39 +1226,62 @@ function updatePaymentDate(data, identity) {
 }
 
 function changePassword(data, identity) {
-  const targetRole = String(data.targetRole || identity.role).trim();
+  requireRole(identity, ['Owner']);
+  const rawRole = String(data.targetRole || identity.role || '').trim();
+  const targetRole = rawRole.toLowerCase() === 'owner' ? 'Owner' : (rawRole.toLowerCase() === 'admin' ? 'Admin' : '');
   const targetUserId = String(data.targetUserId || '').trim();
+  const targetName = normalizePersonName_(data.targetName || '');
   const password = String(data.newPassword || '');
+  const currentPassword = data.currentPassword !== undefined && data.currentPassword !== null ? String(data.currentPassword) : '';
   if (password.length < 6) throw new Error('Passwords must be at least 6 characters long.');
-  if (targetRole !== identity.role && identity.role !== 'Owner') throw new Error('Admins can change only their own password.');
-  if (!['Owner', 'Admin'].includes(targetRole)) throw new Error('Choose Owner or Admin.');
+  if (!targetRole) throw new Error('Choose Owner or Admin.');
   const sheet = sheetFor('Users');
-  const entries = records(sheet);
-  let target = null;
+  ensureHeader(sheet, HEADERS.Users);
+  const loaded = getUsersEntries_(sheet);
+  const headers = loaded.headers;
+  const entries = loaded.entries;
+  const roleEntries = entries.filter(function (entry) {
+    return String(entry.record.Role || '').trim().toLowerCase() === targetRole.toLowerCase();
+  });
+  let targetEntry = null;
   if (targetUserId) {
-    target = entries.find(function (user) { return String(user.User_ID) === targetUserId && String(user.Role || '').trim() === targetRole; });
+    targetEntry = roleEntries.find(function (entry) {
+      return String(entry.record.User_ID || '').trim() === targetUserId;
+    }) || null;
   }
-  if (!target && targetRole === identity.role) {
-    target = entries.find(function (user) { return String(user.User_ID) === String(identity.id); })
-      || entries.find(function (user) {
-        return String(user.Name || '').trim().toLowerCase() === String(identity.name || '').trim().toLowerCase()
-          && String(user.Role || '').trim() === targetRole;
-      });
+  if (!targetEntry && targetName) {
+    targetEntry = roleEntries.find(function (entry) {
+      return normalizePersonName_(entry.record.Name) === targetName;
+    }) || null;
   }
-  if (!target && identity.role === 'Owner') {
-    target = entries.find(function (user) { return String(user.Role || '').trim() === targetRole && String(user.Active).toLowerCase() !== 'false'; })
-      || entries.find(function (user) { return String(user.Role || '').trim() === targetRole; });
+  if (!targetEntry && targetRole === 'Owner') {
+    const actorId = String(identity.id || '').trim();
+    const actorName = normalizePersonName_(identity.name);
+    if (actorId) {
+      targetEntry = roleEntries.find(function (entry) { return String(entry.record.User_ID || '').trim() === actorId; }) || null;
+    }
+    if (!targetEntry && actorName) {
+      targetEntry = roleEntries.find(function (entry) { return normalizePersonName_(entry.record.Name) === actorName; }) || null;
+    }
   }
-  if (!target) throw new Error('The requested ' + targetRole + ' account could not be found in the Users sheet.');
-  if (targetRole === identity.role && !verifyPassword(String(target.Password_Hash || ''), String(data.currentPassword || ''))) {
+  if (!targetEntry) {
+    targetEntry = roleEntries.find(function (entry) { return String(entry.record.Active).trim().toLowerCase() !== 'false'; })
+      || roleEntries[0]
+      || null;
+  }
+  if (!targetEntry) throw new Error('The requested ' + targetRole + ' account could not be found in the Users sheet.');
+  const target = targetEntry.record;
+  if (currentPassword !== '' && !verifyPassword(String(target.Password_Hash || ''), currentPassword)) {
     throw new Error('The current password is not correct.');
   }
-  const found = findByKey(sheet, 'User_ID', target.User_ID);
+  ensureUserRowId_(sheet, headers, targetEntry);
+  const hashCol = headers.indexOf('Password_Hash');
+  if (hashCol < 0) throw new Error('Users sheet is missing the Password_Hash column.');
   const salt = Utilities.getUuid();
   const next = salt + '$' + hashPassword(salt, password);
-  setCellByHeader_(sheet, found.row, 'Password_Hash', next);
+  sheet.getRange(targetEntry.row, hashCol + 1).setValue(next);
   logActivity(identity, 'Changed password', 'Users/' + targetRole + '/' + target.Name, '[stored securely]', '[updated securely]');
-  return { changed: true, name: String(target.Name || ''), role: targetRole };
+  return { changed: true, id: String(targetEntry.record.User_ID || ''), name: String(target.Name || ''), role: targetRole };
 }
 
 function saveRecord(data, identity) {
@@ -2347,57 +2413,82 @@ function clearResultsTerm(data, identity) {
 }
 
 function listUsers() {
-  return records(sheetFor('Users')).map(function (u) {
+  const sheet = sheetFor('Users');
+  ensureHeader(sheet, HEADERS.Users);
+  const loaded = getUsersEntries_(sheet);
+  return loaded.entries.map(function (entry) {
+    const u = entry.record;
+    const id = ensureUserRowId_(sheet, loaded.headers, entry);
     return {
-      id: String(u.User_ID),
-      name: String(u.Name || ''),
-      role: String(u.Role || 'Admin'),
-      active: u.Active === undefined || u.Active === '' ? true : (u.Active === true || String(u.Active).toLowerCase() !== 'false'),
+      id: id,
+      name: String(u.Name || '').replace(/[\u00a0\s]+/g, ' ').trim(),
+      role: String(u.Role || 'Admin').trim().toLowerCase() === 'owner' ? 'Owner' : 'Admin',
+      active: u.Active === undefined || u.Active === '' ? true : (u.Active === true || String(u.Active).trim().toLowerCase() !== 'false'),
       lastLogin: String(u.Last_Login || ''),
     };
   });
 }
 
 function saveUser(data, identity) {
+  requireRole(identity, ['Owner']);
   const sheet = sheetFor('Users');
-  const all = records(sheet);
+  ensureHeader(sheet, HEADERS.Users);
+  const loaded = getUsersEntries_(sheet);
+  const headers = loaded.headers;
+  const entries = loaded.entries;
   const id = String(data.id || '').trim();
-  const existing = id ? findByKey(sheet, 'User_ID', id) : null;
-  if (existing) {
-    const cur = existing.record;
-    const nextName = data.name !== undefined ? String(data.name).trim() : String(cur.Name || '');
-    const nextRole = data.role !== undefined ? String(data.role).trim() : String(cur.Role || 'Admin');
+  const matchName = normalizePersonName_(data.targetName || data.name || '');
+  const matchRole = String(data.targetRole || data.role || '').trim().toLowerCase();
+  let existingEntry = id
+    ? entries.find(function (entry) { return String(entry.record.User_ID || '').trim() === id; })
+    : null;
+  if (!existingEntry && !id && matchName && matchRole) {
+    existingEntry = entries.find(function (entry) {
+      return normalizePersonName_(entry.record.Name) === matchName
+        && String(entry.record.Role || '').trim().toLowerCase() === matchRole;
+    }) || null;
+  }
+  if (existingEntry) {
+    const cur = existingEntry.record;
+    const resolvedId = ensureUserRowId_(sheet, headers, existingEntry);
+    const curRole = String(cur.Role || 'Admin').trim().toLowerCase() === 'owner' ? 'Owner' : 'Admin';
+    const nextName = data.name !== undefined ? String(data.name).replace(/[\u00a0\s]+/g, ' ').trim() : String(cur.Name || '').replace(/[\u00a0\s]+/g, ' ').trim();
+    const rawNextRole = data.role !== undefined ? String(data.role).trim() : curRole;
+    const nextRole = rawNextRole.toLowerCase() === 'owner' ? 'Owner' : 'Admin';
     const nextActive = data.active !== undefined ? (data.active ? 'true' : 'false') : String(cur.Active === '' ? 'true' : cur.Active);
     if (!nextName) throw new Error('User name cannot be empty.');
-    if (cur.Role === 'Owner' && (nextRole !== 'Owner' || nextActive === 'false')) {
-      const otherOwners = all.filter(function (u) {
-        return u.Role === 'Owner' && String(u.User_ID) !== id && String(u.Active).toLowerCase() !== 'false';
+    if (curRole === 'Owner' && (nextRole !== 'Owner' || nextActive === 'false')) {
+      const otherOwners = entries.filter(function (entry) {
+        const u = entry.record;
+        return String(u.Role || '').trim().toLowerCase() === 'owner'
+          && String(u.User_ID || '').trim() !== resolvedId
+          && String(u.Active).trim().toLowerCase() !== 'false';
       });
       if (!otherOwners.length) throw new Error('At least one active Owner account must remain.');
     }
-    let nextHash = String(cur.Password_Hash || '');
+    let nextHash = String(cur.Password_Hash || '').trim();
     if (data.password) {
       if (String(data.password).length < 6) throw new Error('Password must be at least 6 characters.');
       const salt = Utilities.getUuid();
       nextHash = salt + '$' + hashPassword(salt, String(data.password));
     }
-    const headers = sheetHeaders_(sheet);
     const updatedRow = rowFromRecord_(headers, {
+      User_ID: resolvedId,
       Name: nextName,
       Role: nextRole,
       Password_Hash: nextHash,
       Active: nextActive,
       Last_Login: String(cur.Last_Login || ''),
-    }, existing.rawRow);
-    sheet.getRange(existing.row, 1, 1, headers.length).setValues([updatedRow]);
-    logActivity(identity, 'Updated user', 'Users/' + id, cur.Name + ' (' + cur.Role + ')', nextName + ' (' + nextRole + ')');
-    return { id: id, name: nextName, role: nextRole, active: nextActive !== 'false', lastLogin: String(cur.Last_Login || '') };
+    }, existingEntry.rawRow);
+    sheet.getRange(existingEntry.row, 1, 1, headers.length).setValues([updatedRow]);
+    logActivity(identity, 'Updated user', 'Users/' + resolvedId, cur.Name + ' (' + curRole + ')', nextName + ' (' + nextRole + ')');
+    return { id: resolvedId, name: nextName, role: nextRole, active: nextActive !== 'false', lastLogin: String(cur.Last_Login || '') };
   }
-  const name = String(data.name || '').trim();
-  const role = String(data.role || 'Admin').trim();
+  const name = String(data.name || '').replace(/[\u00a0\s]+/g, ' ').trim();
+  const role = String(data.role || 'Admin').trim().toLowerCase() === 'owner' ? 'Owner' : 'Admin';
   const password = String(data.password || '');
   if (!name || password.length < 6) throw new Error('Provide a user name and password (at least 6 characters).');
-  if (all.some(function (u) { return String(u.Name || '').trim().toLowerCase() === name.toLowerCase(); })) {
+  if (entries.some(function (entry) { return normalizePersonName_(entry.record.Name) === normalizePersonName_(name); })) {
     throw new Error('A user with this name already exists.');
   }
   const newId = Utilities.getUuid();
@@ -5159,8 +5250,9 @@ function hashPassword(salt, password) {
 }
 
 function verifyPassword(stored, password) {
-  const parts = stored.split('$');
-  return parts.length === 2 && hashPassword(parts[0], password) === parts[1];
+  const cleanStored = String(stored || '').trim();
+  const parts = cleanStored.split('$');
+  return parts.length === 2 && hashPassword(parts[0].trim(), String(password || '')) === parts[1].trim();
 }
 
 function parseJsonSetting(value, fallback) {

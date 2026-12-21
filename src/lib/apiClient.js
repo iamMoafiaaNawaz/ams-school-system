@@ -1,7 +1,7 @@
 export const APPS_SCRIPT_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/
 export const PENDING_WRITES_KEY = 'ams-pending-writes'
 export const DEFAULT_TIMEOUT_MS = 60000
-export const PING_TIMEOUT_MS = 15000
+export const PING_TIMEOUT_MS = 20000
 
 let sessionExpiredHandler = null
 
@@ -272,6 +272,7 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
 
   const timeoutMs = Number(options.timeoutMs || DEFAULT_TIMEOUT_MS)
   const retryCount = Number(options._jsonpRedirectRetry || 0)
+  const netRetryCount = Number(options._networkRetry || 0)
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
   const timerId = controller
     ? setTimeout(() => controller.abort(), timeoutMs)
@@ -289,6 +290,12 @@ export async function postAction(rawUrl, action, data = {}, token = '', options 
       ...(controller ? { signal: controller.signal } : {}),
     })
   } catch (err) {
+    if (timerId !== null) clearTimeout(timerId)
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+    if (action === 'login' && isOnline && netRetryCount < 1 && err?.name !== 'AbortError') {
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      return postAction(rawUrl, action, data, token, { ...options, _networkRetry: netRetryCount + 1 })
+    }
     if (err?.name === 'AbortError') {
       throw createApiError(`Google Apps Script request timed out after ${Math.round(timeoutMs / 1000)} seconds.`, 'TIMEOUT')
     }
@@ -373,8 +380,20 @@ export async function testPingGet(rawUrl, options = {}) {
     }
   }
   const timeoutMs = Number(options.timeoutMs || PING_TIMEOUT_MS)
+  const maxRetries = options.retries !== undefined ? Number(options.retries) : 1
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   try {
-    const payload = await jsonpGet(check.url, { action: 'ping' }, { timeoutMs })
+    let payload
+    try {
+      payload = await jsonpGet(check.url, { action: 'ping' }, { timeoutMs })
+    } catch (firstErr) {
+      if (isOnline && maxRetries > 0 && (firstErr?.code === 'JSONP_LOAD_ERROR' || firstErr?.code === 'TIMEOUT')) {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        payload = await jsonpGet(check.url, { action: 'ping' }, { timeoutMs })
+      } else {
+        throw firstErr
+      }
+    }
     const ended = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
     return {
       ok: Boolean(payload?.ok),
@@ -411,13 +430,15 @@ export async function testPingPost(rawUrl, options = {}) {
     }
   }
   const timeoutMs = Number(options.timeoutMs || PING_TIMEOUT_MS)
+  const maxRetries = options.retries !== undefined ? Number(options.retries) : 1
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
   try {
     let payload
     try {
       payload = await postAction(check.url, 'ping', {}, '', { timeoutMs })
     } catch (firstErr) {
-      if (firstErr?.code === 'NETWORK_ERROR') {
-        await new Promise((resolve) => setTimeout(resolve, 200))
+      if (isOnline && maxRetries > 0 && ['NETWORK_ERROR', 'TIMEOUT', 'REDIRECT_ERROR'].includes(firstErr?.code)) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
         payload = await postAction(check.url, 'ping', {}, '', { timeoutMs })
       } else {
         throw firstErr

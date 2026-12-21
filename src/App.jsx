@@ -47,6 +47,7 @@ import {
   getLocalAuth,
   initializeFirstRunPasswords,
   getLockoutState,
+  clearLockoutState,
   setRememberMeEnabled,
   listLocalUsers,
   saveLocalUser,
@@ -2128,10 +2129,40 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     sheetsReady: null,
     message: '',
   }))
-  const verifySheetsConnection = useCallback(async () => {
+  const mountedRef = useRef(true)
+  const retryTimerRef = useRef(null)
+  const initialAutoRetriedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
+    }
+  }, [])
+  const verifySheetsConnection = useCallback(async (isManual = false) => {
     if (!isSheetsMode || !import.meta.env.VITE_APPS_SCRIPT_URL || typeof dataAdapter.checkConnection !== 'function') return
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+    if (isManual) initialAutoRetriedRef.current = true
     setSheetsStatus((prev) => ({ ...prev, checking: true }))
     const res = await dataAdapter.checkConnection()
+    if (!mountedRef.current) return
+    const shouldAutoRetry = !isManual
+      && !initialAutoRetriedRef.current
+      && !res?.connected
+      && !res?.offline
+      && !res?.outdatedBackend
+      && res?.urlValid !== false
+      && (typeof navigator === 'undefined' || navigator.onLine !== false)
+    if (shouldAutoRetry) {
+      initialAutoRetriedRef.current = true
+      retryTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) verifySheetsConnection(true)
+      }, 1200)
+      return
+    }
     setSheetsStatus({
       checking: false,
       connected: Boolean(res?.connected),
@@ -2144,20 +2175,23 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
     })
   }, [isSheetsMode])
   useEffect(() => {
-    verifySheetsConnection()
+    verifySheetsConnection(false)
   }, [verifySheetsConnection])
   useEffect(() => {
     if (!isSheetsMode || !import.meta.env.VITE_APPS_SCRIPT_URL) return undefined
     const recheckIfNeeded = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       if (!sheetsStatus.checking && sheetsStatus.connected === false && !submitting) {
-        verifySheetsConnection()
+        verifySheetsConnection(true)
       }
     }
     window.addEventListener('focus', recheckIfNeeded)
     window.addEventListener('online', recheckIfNeeded)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', recheckIfNeeded)
     return () => {
       window.removeEventListener('focus', recheckIfNeeded)
       window.removeEventListener('online', recheckIfNeeded)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', recheckIfNeeded)
     }
   }, [isSheetsMode, sheetsStatus.checking, sheetsStatus.connected, submitting, verifySheetsConnection])
   useEffect(() => {
@@ -2212,7 +2246,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
       setError(`Login is locked. Please wait ${lockout.remainingSeconds} seconds.`)
       return
     }
-    const targetName = isSheetsMode ? sheetsAccountName.trim() : (effectiveSelectedUser?.name || role)
+    const targetName = isSheetsMode ? sheetsAccountName.replace(/[\u00a0\s]+/g, ' ').trim() : (effectiveSelectedUser?.name || role)
     if (isSheetsMode && !targetName) {
       setError(`Enter your ${role} account name to sign in.`)
       return
@@ -2232,7 +2266,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
       const friendly = formatFriendlyError(loginError)
       const isConnErr = /no internet connection|unable to reach the school server|could not connect to the school server|connection took too long/i.test(friendly)
       if (isSheetsMode && sheetsStatus.connected === false) {
-        verifySheetsConnection()
+        verifySheetsConnection(true)
         if (isConnErr) {
           setError('')
         } else {
@@ -2309,7 +2343,7 @@ export function Login({ onLogin, settings = DEFAULT_SETTINGS, sessionBanner = ''
                         variant="secondary"
                         size="sm"
                         icon={RefreshCw}
-                        onClick={verifySheetsConnection}
+                        onClick={() => verifySheetsConnection(true)}
                       >
                         Test Connection Again
                       </Button>
@@ -9553,13 +9587,21 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       return synced
     })
   }, [state.settings])
-  const [section, setSection] = useState(initialSection || (role === 'Owner' ? 'School info' : 'Fees'))
+  const isOwner = role === 'Owner'
+  const [section, setSection] = useState(() => {
+    if (role !== 'Owner' && (!initialSection || initialSection === 'Users and security' || initialSection === 'School info' || initialSection === 'Classes' || initialSection === 'Numbering' || initialSection === 'Connection')) {
+      return 'Fees'
+    }
+    return initialSection || (role === 'Owner' ? 'School info' : 'Fees')
+  })
   const [effectiveFromMonth, setEffectiveFromMonth] = useState(new Date().toISOString().slice(0, 7))
   const [sameTuition, setSameTuition] = useState('')
   const [sameFeeType, setSameFeeType] = useState('feeRates')
   const [passwordDraft, setPasswordDraft] = useState({})
   const [passwordBusy, setPasswordBusy] = useState({})
   const [passwordFeedback, setPasswordFeedback] = useState({})
+  const [showPasswordField, setShowPasswordField] = useState({})
+  const [selectedOwnerUserId, setSelectedOwnerUserId] = useState('')
   const [selectedAdminUserId, setSelectedAdminUserId] = useState('')
   const [saving, setSaving] = useState(false)
   const [settingsSavedFlag, setSettingsSavedFlag] = useState(false)
@@ -9573,7 +9615,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const [showAddClassModal, setShowAddClassModal] = useState(false)
   const [newClassName, setNewClassName] = useState('')
   const [addClassError, setAddClassError] = useState('')
-  const isOwner = role === 'Owner'
   const classOrder = draft.classOrder || DEFAULT_SETTINGS.classOrder
 
   const SECTIONS = [
@@ -9585,7 +9626,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     { id: 'Results', label: 'Results & subjects', icon: BookOpen, admin: true },
     { id: 'Numbering', label: 'Numbering rules', icon: Hash, admin: false },
     { id: 'Printing', label: 'Printing options', icon: Printer, admin: true },
-    { id: 'Users and security', label: 'Users & security', icon: Shield, admin: true },
+    { id: 'Users and security', label: 'Users & security', icon: Shield, admin: false },
     { id: 'Backup', label: 'Backup', icon: FileSpreadsheet, admin: true },
     { id: 'Connection', label: 'Connection', icon: Database, admin: false },
   ]
@@ -9627,17 +9668,31 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       const list = await dataAdapter.listUsers()
       const safeList = Array.isArray(list) ? list : []
       setUsersList(safeList)
+      const owners = safeList.filter((u) => u.role === 'Owner')
+      if (owners.length && !owners.some((o) => String(o.id) === String(selectedOwnerUserId))) {
+        const normActor = String(username || '').replace(/[\u00a0\s]+/g, ' ').trim().toLowerCase()
+        const matchedOwner = owners.find((o) => String(o.name || '').replace(/[\u00a0\s]+/g, ' ').trim().toLowerCase() === normActor)
+          || owners.find((o) => o.active !== false)
+          || owners[0]
+        setSelectedOwnerUserId(String(matchedOwner?.id || ''))
+      }
       const admins = safeList.filter((u) => u.role === 'Admin')
       if (admins.length && !admins.some((a) => String(a.id) === String(selectedAdminUserId))) {
         const firstActive = admins.find((a) => a.active !== false) || admins[0]
-        setSelectedAdminUserId(String(firstActive.id || ''))
+        setSelectedAdminUserId(String(firstActive?.id || ''))
       }
     } catch (e) {
-      setUsersError(e?.message || 'Could not load user accounts from server.')
+      setUsersError(formatFriendlyError(e) || 'Could not load user accounts from server.')
     } finally {
       setUsersLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (!isOwner && !availableSections.includes(section)) {
+      setSection(availableSections[0] || 'Fees')
+    }
+  }, [isOwner, section])
 
   useEffect(() => {
     if (section === 'Users and security' && isOwner) {
@@ -9777,7 +9832,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
 
   const handleResetPassword = async (e) => {
     e.preventDefault()
-    if (!resetPasswordUser) return
+    if (!isOwner || !resetPasswordUser) return
     setUserModalError('')
     if (!newResetPassword || newResetPassword.length < 6) {
       setUserModalError('Password must be at least 6 characters long.')
@@ -9785,14 +9840,20 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     }
     setUserModalBusy(true)
     try {
-      await dataAdapter.saveUser({ id: resetPasswordUser.id, password: newResetPassword }, role)
-      flash(`Password for "${resetPasswordUser.name}" has been reset.`)
+      await dataAdapter.saveUser({
+        id: resetPasswordUser.id,
+        targetName: resetPasswordUser.name,
+        targetRole: resetPasswordUser.role,
+        password: newResetPassword,
+      }, role)
+      clearLockoutState()
+      flash(`Password for "${resetPasswordUser.name}" (${resetPasswordUser.role}) updated.`)
       setResetPasswordUser(null)
       setNewResetPassword('')
       setResetShowPassword(false)
       await refreshUsers()
     } catch (err) {
-      setUserModalError(err?.message || 'Failed to reset password.')
+      setUserModalError(formatFriendlyError(err) || 'Failed to reset password.')
     } finally {
       setUserModalBusy(false)
     }
@@ -10022,6 +10083,10 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   }
 
   const savePassword = async (targetRole) => {
+    if (!isOwner) {
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'Only the School Owner can update or reset passwords.' } }))
+      return
+    }
     const value = passwordDraft[targetRole] || {}
     setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
     if (!value.newPassword || value.newPassword.length < 6) {
@@ -10032,25 +10097,27 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
       setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'The new passwords do not match.' } }))
       return
     }
-    if (targetRole === role && !value.currentPassword) {
-      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: 'Enter your current password first.' } }))
-      return
-    }
+    const roleAccounts = usersList.filter((u) => u.role === targetRole)
+    const selectedId = targetRole === 'Owner' ? selectedOwnerUserId : selectedAdminUserId
+    const chosenUser = roleAccounts.find((u) => String(u.id) === String(selectedId))
+      || (targetRole === 'Owner' ? (roleAccounts.find((u) => u.name === username) || roleAccounts[0]) : roleAccounts[0])
     setPasswordBusy((curr) => ({ ...curr, [targetRole]: true }))
     try {
       await dataAdapter.changePassword({
         actorRole: role,
         targetRole,
-        targetUserId: targetRole === 'Admin' && isOwner ? selectedAdminUserId : undefined,
-        currentPassword: value.currentPassword,
+        targetUserId: chosenUser?.id || selectedId || undefined,
+        targetName: chosenUser?.name || (targetRole === 'Owner' ? username : undefined),
+        currentPassword: value.currentPassword || '',
         newPassword: value.newPassword,
       })
+      clearLockoutState()
       setPasswordDraft((current) => ({ ...current, [targetRole]: {} }))
-      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'success', text: `${targetRole} password updated successfully.` } }))
-      flash(`${targetRole} password changed successfully.`)
-      if (isOwner) await refreshUsers()
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'success', text: `${chosenUser?.name || targetRole} password updated successfully.` } }))
+      flash(`${chosenUser?.name || targetRole} password changed successfully.`)
+      await refreshUsers()
     } catch (error) {
-      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: error?.message || 'Could not change password.' } }))
+      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: { type: 'error', text: formatFriendlyError(error) || 'Could not change password.' } }))
     } finally {
       setPasswordBusy((curr) => ({ ...curr, [targetRole]: false }))
     }
@@ -10704,7 +10771,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                 </div>
               )}
 
-              {section === 'Users and security' && (
+              {section === 'Users and security' && isOwner && (
                 <div className="space-y-6">
                   {isOwner && (
                     <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
@@ -11000,10 +11067,16 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {(isOwner ? ['Owner', 'Admin'] : ['Admin']).map((targetRole) => {
-                      const adminAccounts = usersList.filter((u) => u.role === 'Admin')
-                      const adminMissing = targetRole === 'Admin' && isOwner && !usersLoading && !usersError && adminAccounts.length === 0
+                    {['Owner', 'Admin'].map((targetRole) => {
+                      const roleAccounts = usersList.filter((u) => u.role === targetRole)
+                      const adminMissing = targetRole === 'Admin' && !usersLoading && !usersError && roleAccounts.length === 0
                       const cardFb = passwordFeedback[targetRole]
+                      const selectedRoleUserId = targetRole === 'Owner' ? selectedOwnerUserId : selectedAdminUserId
+                      const setSelectedRoleUserId = targetRole === 'Owner' ? setSelectedOwnerUserId : setSelectedAdminUserId
+                      const roleKey = targetRole.toLowerCase()
+                      const showCurrent = Boolean(showPasswordField[`${roleKey}-current`])
+                      const showNew = Boolean(showPasswordField[`${roleKey}-new`])
+                      const showConfirm = Boolean(showPasswordField[`${roleKey}-confirm`])
                       return (
                         <div key={targetRole} className="p-5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-4">
                           <div className="flex items-center gap-2">
@@ -11027,55 +11100,108 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                             </div>
                           ) : (
                             <div className="space-y-3">
-                              {targetRole === 'Admin' && isOwner && adminAccounts.length > 1 && (
+                              {roleAccounts.length > 1 && (
                                 <Select
-                                  label="Select Admin account"
-                                  value={selectedAdminUserId}
-                                  onChange={(e) => setSelectedAdminUserId(e.target.value)}
-                                  options={adminAccounts.map((a) => ({ value: String(a.id), label: `${a.name}${a.active ? '' : ' (Deactivated)'}` }))}
+                                  id={`select-${roleKey}-password-account`}
+                                  label={`Select ${targetRole} account`}
+                                  value={selectedRoleUserId}
+                                  onChange={(e) => setSelectedRoleUserId(e.target.value)}
+                                  options={roleAccounts.map((a) => ({ value: String(a.id), label: `${a.name}${a.active ? '' : ' (Deactivated)'}` }))}
                                 />
                               )}
+                              {roleAccounts.length === 1 && (
+                                <p className="text-xs text-slate-600">
+                                  Account: <strong className="text-slate-900">{roleAccounts[0].name}</strong>
+                                </p>
+                              )}
                               {targetRole === role && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <label htmlFor={`password-${roleKey}-current`} className="text-xs md:text-sm font-bold text-slate-700">
+                                      Current password <span className="text-[11px] font-normal text-slate-500">(optional)</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      className="text-[11px] font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                                      onClick={() => setShowPasswordField((curr) => ({ ...curr, [`${roleKey}-current`]: !showCurrent }))}
+                                    >
+                                      {showCurrent ? <EyeOff size={12} /> : <Eye size={12} />}
+                                      {showCurrent ? 'Hide' : 'Show'}
+                                    </button>
+                                  </div>
+                                  <Input
+                                    id={`password-${roleKey}-current`}
+                                    type={showCurrent ? 'text' : 'password'}
+                                    aria-label={`${targetRole} current password`}
+                                    placeholder="Leave blank to set new password directly"
+                                    autoComplete="current-password"
+                                    value={passwordDraft[targetRole]?.currentPassword || ''}
+                                    onChange={(e) => {
+                                      setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
+                                      setPasswordDraft((curr) => ({
+                                        ...curr,
+                                        [targetRole]: { ...curr[targetRole], currentPassword: e.target.value },
+                                      }))
+                                    }}
+                                  />
+                                </div>
+                              )}
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <label htmlFor={`password-${roleKey}-new`} className="text-xs md:text-sm font-bold text-slate-700">New password</label>
+                                  <button
+                                    type="button"
+                                    className="text-[11px] font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                                    onClick={() => setShowPasswordField((curr) => ({ ...curr, [`${roleKey}-new`]: !showNew }))}
+                                  >
+                                    {showNew ? <EyeOff size={12} /> : <Eye size={12} />}
+                                    {showNew ? 'Hide' : 'Show'}
+                                  </button>
+                                </div>
                                 <Input
-                                  type="password"
-                                  label="Current password"
-                                  autoComplete="current-password"
-                                  value={passwordDraft[targetRole]?.currentPassword || ''}
+                                  id={`password-${roleKey}-new`}
+                                  type={showNew ? 'text' : 'password'}
+                                  aria-label={`${targetRole} new password`}
+                                  placeholder="Min 6 characters"
+                                  autoComplete="new-password"
+                                  value={passwordDraft[targetRole]?.newPassword || ''}
                                   onChange={(e) => {
                                     setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
                                     setPasswordDraft((curr) => ({
                                       ...curr,
-                                      [targetRole]: { ...curr[targetRole], currentPassword: e.target.value },
+                                      [targetRole]: { ...curr[targetRole], newPassword: e.target.value },
                                     }))
                                   }}
                                 />
-                              )}
-                              <Input
-                                type="password"
-                                label="New password"
-                                autoComplete="new-password"
-                                value={passwordDraft[targetRole]?.newPassword || ''}
-                                onChange={(e) => {
-                                  setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
-                                  setPasswordDraft((curr) => ({
-                                    ...curr,
-                                    [targetRole]: { ...curr[targetRole], newPassword: e.target.value },
-                                  }))
-                                }}
-                              />
-                              <Input
-                                type="password"
-                                label="Confirm new password"
-                                autoComplete="new-password"
-                                value={passwordDraft[targetRole]?.confirmPassword || ''}
-                                onChange={(e) => {
-                                  setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
-                                  setPasswordDraft((curr) => ({
-                                    ...curr,
-                                    [targetRole]: { ...curr[targetRole], confirmPassword: e.target.value },
-                                  }))
-                                }}
-                              />
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <label htmlFor={`password-${roleKey}-confirm`} className="text-xs md:text-sm font-bold text-slate-700">Confirm new password</label>
+                                  <button
+                                    type="button"
+                                    className="text-[11px] font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                                    onClick={() => setShowPasswordField((curr) => ({ ...curr, [`${roleKey}-confirm`]: !showConfirm }))}
+                                  >
+                                    {showConfirm ? <EyeOff size={12} /> : <Eye size={12} />}
+                                    {showConfirm ? 'Hide' : 'Show'}
+                                  </button>
+                                </div>
+                                <Input
+                                  id={`password-${roleKey}-confirm`}
+                                  type={showConfirm ? 'text' : 'password'}
+                                  aria-label={`${targetRole} confirm new password`}
+                                  placeholder="Repeat new password"
+                                  autoComplete="new-password"
+                                  value={passwordDraft[targetRole]?.confirmPassword || ''}
+                                  onChange={(e) => {
+                                    setPasswordFeedback((curr) => ({ ...curr, [targetRole]: null }))
+                                    setPasswordDraft((curr) => ({
+                                      ...curr,
+                                      [targetRole]: { ...curr[targetRole], confirmPassword: e.target.value },
+                                    }))
+                                  }}
+                                />
+                              </div>
                               {cardFb && (
                                 <div
                                   className={`p-2.5 rounded-xl border text-xs font-semibold ${cardFb.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}
@@ -11085,7 +11211,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                                 </div>
                               )}
                               <Button
-                                variant="secondary"
+                                variant="primary"
                                 loading={Boolean(passwordBusy[targetRole])}
                                 onClick={() => savePassword(targetRole)}
                               >

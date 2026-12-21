@@ -514,8 +514,11 @@ export class LocalAdapter {
     return { ...account, name: account.name || name }
   }
 
-  async changePassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {
-    return updateLocalPassword({ actorRole, targetRole, currentPassword, newPassword })
+  async changePassword({ actorRole = 'Owner', targetRole, targetUserId, currentPassword, newPassword }) {
+    if (actorRole !== 'Owner') {
+      throw new Error('Only the School Owner can update or reset passwords.')
+    }
+    return updateLocalPassword({ actorRole, targetRole, targetUserId, currentPassword, newPassword })
   }
 
   async save(collection, record, user = 'Admin') {
@@ -2241,24 +2244,23 @@ export class SheetsAdapter extends LocalAdapter {
       testPingPost(check.url),
     ])
 
-    const ver = String(getPing.version || postPing.version || '').trim()
+    const ver = String(postPing.version || getPing.version || '').trim()
     const isLegacyPingAuthError = Boolean(
       getPing.ok && !postPing.ok && /sign in to the school office/i.test(String(postPing.error || '')),
     )
     const isOutdatedBackend = Boolean(
-      getPing.ok && (/^1\./.test(ver) || /^2\.0\./.test(ver) || isLegacyPingAuthError),
+      (getPing.ok && (/^1\./.test(ver) || /^2\.0\./.test(ver) || isLegacyPingAuthError))
+      || (postPing.ok && (/^1\./.test(ver) || /^2\.0\./.test(ver))),
     )
-    const connected = Boolean(getPing.ok && postPing.ok)
+    const connected = Boolean(postPing.ok && !isOutdatedBackend)
     const isOfflineNow = !this.isOnline()
     const message = connected
       ? ''
       : isOutdatedBackend
-        ? `Apps Script Web App is still on v${ver || '1.0.0'}. In Google Sheet -> Extensions -> Apps Script, save the latest Code.gs (v2.5.0), then click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
+        ? `Apps Script Web App is still on v${ver || '1.0.0'}. In Google Sheet -> Extensions -> Apps Script, save the latest Code.gs (v2.6.0), then click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.`
         : (getPing.ok && !postPing.ok)
           ? `Apps Script${getPing.version ? ` v${getPing.version}` : ''} responded to read test (GET), but browser write test (POST) failed: ${postPing.error || 'Network error'}`
-          : (!getPing.ok && postPing.ok)
-            ? `Apps Script${postPing.version ? ` v${postPing.version}` : ''} responded to write test (POST), but read test (GET/JSONP) failed: ${getPing.error || 'Blocked'}`
-            : formatFriendlyError(getPing.error || postPing.error, isOfflineNow)
+          : formatFriendlyError(postPing.error || getPing.error, isOfflineNow)
 
     return {
       connected,
@@ -2267,8 +2269,8 @@ export class SheetsAdapter extends LocalAdapter {
       outdatedBackend: isOutdatedBackend,
       urlValid: true,
       host: check.host,
-      version: getPing.version || postPing.version || '',
-      sheetsReady: getPing.sheetsReady ?? postPing.sheetsReady ?? null,
+      version: postPing.version || getPing.version || '',
+      sheetsReady: postPing.sheetsReady ?? getPing.sheetsReady ?? null,
       get: getPing,
       post: postPing,
       message,
@@ -2809,6 +2811,15 @@ export class SheetsAdapter extends LocalAdapter {
   }
 
   async changePassword(data) {
+    let storedRole = ''
+    try {
+      const rawUser = typeof localStorage !== 'undefined' ? localStorage.getItem('ams-sheets-user') : ''
+      storedRole = rawUser ? String(JSON.parse(rawUser)?.role || '') : ''
+    } catch {}
+    const effectiveActorRole = String(data?.actorRole || storedRole || '').trim()
+    if (effectiveActorRole && effectiveActorRole !== 'Owner') {
+      throw new Error('Only the School Owner can update or reset passwords.')
+    }
     if (!this.isOnline()) throw new Error('Connect to the internet before changing a school password.')
     return this.request('changePassword', data, this.getToken())
   }

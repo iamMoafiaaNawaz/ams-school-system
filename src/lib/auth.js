@@ -208,15 +208,16 @@ export async function authenticateLocalUser(targetIdentifier, password, expected
     throw new Error('First run setup required: set Owner and Admin passwords first.')
   }
 
+  const normName = (v) => String(v || '').replace(/[\u00a0\s]+/g, ' ').trim().toLowerCase()
   const usersObj = authData.users || {}
-  const target = String(targetIdentifier || '').trim().toLowerCase()
+  const target = normName(targetIdentifier)
   const roleFilter = expectedRole ? String(expectedRole).trim().toLowerCase() : ''
 
   const matchesRole = (k) => !roleFilter || String(usersObj[k]?.role || '').trim().toLowerCase() === roleFilter
 
   // Find by name first (case-insensitive exact match), preferring matching expectedRole
   let userKey = Object.keys(usersObj).find(
-    (k) => matchesRole(k) && String(usersObj[k]?.name || '').trim().toLowerCase() === target
+    (k) => matchesRole(k) && normName(usersObj[k]?.name) === target
   )
   if (!userKey) {
     userKey = Object.keys(usersObj).find(
@@ -230,7 +231,7 @@ export async function authenticateLocalUser(targetIdentifier, password, expected
   }
   if (!userKey && !roleFilter) {
     userKey = Object.keys(usersObj).find(
-      (k) => String(usersObj[k]?.name || '').trim().toLowerCase() === target
+      (k) => normName(usersObj[k]?.name) === target
         || k.toLowerCase() === target
         || String(usersObj[k]?.id || '').toLowerCase() === target
     )
@@ -274,7 +275,7 @@ export async function syncDefaultAdminAccount() {
   return
 }
 
-export async function updateLocalPassword({ actorRole = 'Owner', targetRole, currentPassword, newPassword }) {
+export async function updateLocalPassword({ actorRole = 'Owner', targetRole, targetUserId, currentPassword, newPassword }) {
   if (!newPassword || String(newPassword).trim().length < 4) {
     throw new Error('New password must be at least 4 characters long.')
   }
@@ -288,13 +289,17 @@ export async function updateLocalPassword({ actorRole = 'Owner', targetRole, cur
     throw new Error('Only the school Owner can change other user passwords.')
   }
 
-  // Find user
-  const user = authData.users[targetRole] || Object.values(authData.users).find((u) => u.role === targetRole || u.id === targetRole)
+  // Find user (prefer targetUserId when provided)
+  const userList = Object.values(authData.users || {})
+  const user = (targetUserId && (authData.users[targetUserId] || userList.find((u) => String(u.id || '') === String(targetUserId))))
+    || authData.users[targetRole]
+    || userList.find((u) => u.role === targetRole || u.id === targetRole)
   if (!user || !user.passwordHash) {
     throw new Error('Target user account not found.')
   }
 
-  if (actorRole === user.role) {
+  const hasCurrent = currentPassword !== undefined && currentPassword !== null && String(currentPassword) !== ''
+  if (actorRole !== 'Owner' || hasCurrent) {
     const valid = await verifyPassword(currentPassword, user.passwordHash)
     if (!valid) {
       throw new Error('Current password is incorrect.')

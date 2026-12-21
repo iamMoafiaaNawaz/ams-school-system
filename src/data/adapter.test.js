@@ -1022,6 +1022,21 @@ describe('student persistence', () => {
     expect(diag.post.ok).toBe(false)
     expect(diag.message).toMatch(/responded to read test \(GET\), but browser write test \(POST\) failed/i)
     expect(diag.message).toMatch(/Failed to fetch/)
+
+    // Mobile browsers blocking third-party JSONP <script> while fetch POST works must still report connected: true
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      setTimeout(() => script.onerror?.(new Event('error')), 0)
+      return script
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
+      ok: true,
+      url: 'https://script.google.com/macros/s/test/exec',
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ ok: true, version: '2.6.0', sheetsReady: true }),
+    }))
+    const mobileDiag = await new SheetsAdapter('https://script.google.com/macros/s/test/exec').checkConnection()
+    expect(mobileDiag.connected).toBe(true)
+    expect(mobileDiag.version).toBe('2.6.0')
   })
 
   it('syncs writes incrementally in memory when dataVersion advances by 1 and falls back to full refresh on concurrent drift', async () => {

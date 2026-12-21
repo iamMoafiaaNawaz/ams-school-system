@@ -215,6 +215,21 @@ describe('apiClient — URL validation, JSONP reads, session expiry & failed-wri
     expect(failed.ok).toBe(false)
     expect(failed.error).toMatch(/Cannot reach Google Apps Script/i)
     expect(failed.error).toMatch(/CORS blocked/)
+
+    // testPingGet retries once on transient JSONP_LOAD_ERROR
+    let getAttempt = 0
+    vi.spyOn(document.head, 'appendChild').mockImplementation((script) => {
+      getAttempt += 1
+      const cbName = new URL(script.src).searchParams.get('callback')
+      setTimeout(() => {
+        if (getAttempt === 1) script.onerror?.(new Event('error'))
+        else window[cbName]?.({ ok: true, version: '2.6.0', sheetsReady: true })
+      }, 0)
+      return script
+    })
+    const getRecovered = await testPingGet(VALID_URL)
+    expect(getAttempt).toBe(2)
+    expect(getRecovered).toMatchObject({ ok: true, version: '2.6.0', sheetsReady: true })
   })
 
   it('falls back to POST for getAllData and getVersion on JSONP_LOAD_ERROR/TIMEOUT, but never on SESSION_EXPIRED', async () => {

@@ -1049,4 +1049,68 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
       'Activity History',
     ])
   })
+
+  it('supports Owner login with extra spaces/duplicate rows, restricts changePassword to Owner, and persists password updates immediately even with blank User_ID', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Mazhar Qayyum', 'OldPass@123', 'Clerk', 'admin@1234')
+
+    // Simulate a legacy/manually edited Users row with double spaces and missing User_ID alongside an older Owner row
+    const usersSheet = gas.sheets.get('Users')
+    const headers = usersSheet._rows[0]
+    const idCol = headers.indexOf('User_ID')
+    const nameCol = headers.indexOf('Name')
+    const roleCol = headers.indexOf('Role')
+    const hashCol = headers.indexOf('Password_Hash')
+    const activeCol = headers.indexOf('Active')
+
+    // Clear User_ID on Row 2 and insert double space in Name
+    usersSheet._rows[1][idCol] = ''
+    usersSheet._rows[1][nameCol] = 'Mazhar  Qayyum'
+
+    // Also add an older stale duplicate Owner row above or below with a different password
+    const dupRow = ['', 'Mazhar Qayyum', 'Owner', 'oldsalt$wronghash', 'true', '']
+    usersSheet._rows.splice(1, 0, dupRow)
+
+    // Admin must NOT be allowed to changePassword or saveUser
+    const adminLogin = gas.callPost('login', { name: 'Clerk', password: 'admin@1234', role: 'Admin' })
+    expect(adminLogin.ok).toBe(true)
+    const adminToken = adminLogin.data.token
+    const adminChangePass = gas.callPost('changePassword', { targetRole: 'Admin', currentPassword: 'admin@1234', newPassword: 'NewAdmin@99' }, adminToken)
+    expect(adminChangePass.ok).toBe(false)
+    expect(adminChangePass.error).toMatch(/restricted to Owner/i)
+
+    // Owner login still succeeds despite duplicate row, double space in sheet, and empty User_ID (and backfills User_ID)
+    const ownerLogin = gas.callPost('login', { name: 'Mazhar Qayyum', password: 'OldPass@123', role: 'Owner' })
+    expect(ownerLogin.ok).toBe(true)
+    const ownerToken = ownerLogin.data.token
+    expect(usersSheet._rows[2][idCol]).toBeTruthy()
+
+    // Owner updates Owner password directly without needing currentPassword (Settings -> Change Owner Password)
+    const updRes = gas.callPost('changePassword', {
+      targetRole: 'Owner',
+      targetUserId: usersSheet._rows[2][idCol],
+      newPassword: 'Mazhar@1234',
+    }, ownerToken)
+    expect(updRes.ok).toBe(true)
+
+    // Owner can immediately sign in with the updated password
+    const reLogin = gas.callPost('login', { name: 'Mazhar Qayyum', password: 'Mazhar@1234', role: 'Owner' })
+    expect(reLogin.ok).toBe(true)
+
+    // Owner can also reset Admin password via saveUser even when Admin row had empty User_ID initially
+    const adminRowIdx = usersSheet._rows.findIndex((r, idx) => idx > 0 && r[roleCol] === 'Admin')
+    expect(adminRowIdx).toBeGreaterThan(0)
+    usersSheet._rows[adminRowIdx][idCol] = ''
+    const listed = gas.callPost('listUsers', {}, ownerToken)
+    expect(listed.ok).toBe(true)
+    const clerkUser = listed.data.find((u) => u.role === 'Admin')
+    expect(clerkUser.id).toBeTruthy()
+
+    const resetAdmin = gas.callPost('saveUser', { id: clerkUser.id, password: 'ClerkNew@2026' }, ownerToken)
+    expect(resetAdmin.ok).toBe(true)
+    expect(gas.callPost('login', { name: 'Clerk', password: 'ClerkNew@2026', role: 'Admin' }).ok).toBe(true)
+    expect(usersSheet._rows[2][hashCol]).toBeTruthy()
+    expect(usersSheet._rows[2][activeCol]).toBe('true')
+  })
 })
+
