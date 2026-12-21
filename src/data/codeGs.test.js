@@ -614,15 +614,29 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(ayeshaPayRow[payTimeIdx]).toMatch(/\d{1,2}:\d{2}/)
     expect(ayeshaPayRow[payByIdx]).toContain('Rizwan')
 
-    // Confirm NO redundant visual/mirror tabs are created (single source of truth in 10 canonical sheets)
-    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
-    expect(gas.sheets.get('Fee Register 2027')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2027')).toBeUndefined()
+    // Confirm automatic yearly visual registers (2026 & 2027) ARE maintained and ordered before the 10 canonical tabs (14 tabs total)
+    const fee2026 = gas.sheets.get('Fee Register 2026')
+    const fee2027 = gas.sheets.get('Fee Register 2027')
+    const res2026 = gas.sheets.get('Result Register 2026')
+    const res2027 = gas.sheets.get('Result Register 2027')
+    expect(fee2026).toBeDefined()
+    expect(fee2027).toBeDefined()
+    expect(res2026).toBeDefined()
+    expect(res2027).toBeDefined()
+    expect(String(fee2026._rows[0][0])).toContain('FEE REGISTER 2026 (SESSION 2026-2027)')
+    expect(String(fee2027._rows[0][0])).toContain('FEE REGISTER 2027 (SESSION 2027-2028)')
+    expect(String(res2026._rows[0][0])).toContain('RESULT REGISTER 2026 (SESSION 2026-2027)')
+    expect(String(res2027._rows[0][0])).toContain('RESULT REGISTER 2027 (SESSION 2027-2028)')
     expect(gas.sheets.get('Sheet Check')).toBeUndefined()
-    expect(gas.sheetOrder).toHaveLength(10)
+    expect(gas.sheetOrder.slice(0, 4)).toEqual([
+      'Fee Register 2026',
+      'Result Register 2026',
+      'Fee Register 2027',
+      'Result Register 2027',
+    ])
+    expect(gas.sheetOrder).toHaveLength(14)
 
-    // Verify Monthly Billing ledger holds updated Received/Remaining directly without duplicate yearly mirror
+    // Verify Monthly Billing ledger holds updated Received/Remaining directly AND Fee Register 2026 matches Nov/Dec
     const billingSheetPreCheck = gas.sheets.get('Monthly Billing')
     const bHdrs = billingSheetPreCheck._rows[0]
     const ayeshaNovBillRow = billingSheetPreCheck._rows.slice(1).find(
@@ -632,11 +646,11 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(ayeshaNovBillRow[bHdrs.indexOf('Received')]).toBe(1000)
     expect(ayeshaNovBillRow[bHdrs.indexOf('Remaining')]).toBe(500)
 
-    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name cleanly in Exam Marks only
+    // Verify saveMarks keeps clean headers (no Updated_* columns), writes Student_Name cleanly in Exam Marks, and syncs Result Register 2026
     const marksRes = gas.callPost('saveMarks', {
       marks: [
         { id: '26501-2026-27-1st-English', studentId: '26501', className: 'One', session: '2026-27', term: '1st', subject: 'English', written: 70, oral: 35 },
-        { id: '26501-2026-27-Final-English', studentId: '26501', className: 'One', session: '2026-27', term: 'Final', subject: 'English', written: 82, oral: 41 },
+        { id: '26501-2026-27-Final-English', studentId: '26501', className: 'One', session: '2026-2027', term: 'Final', subject: 'English', written: 82, oral: 41 },
       ],
     }, token)
     expect(marksRes.ok).toBe(true)
@@ -649,8 +663,10 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(marksHeaders).not.toContain('Updated_By')
     expect(marksRow[marksHeaders.indexOf('Student_Name')]).toBe('Ayesha Tariq')
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
     expect(gas.sheets.get('Marks 2026')).toBeUndefined()
+    const res2026Flat = res2026._rows.map((r) => r.join(' | ')).join('\n')
+    expect(res2026Flat).toContain('ANNUAL LINK (2026-2027)')
+    expect(res2026Flat).toContain('Ayesha Tariq')
 
     // Verify Students and Monthly Billing have clean headers too
     expect(gas.sheets.get('Students')._rows[0]).not.toContain('Updated_By')
@@ -710,8 +726,9 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     }, token)
     expect(restoreRes.ok).toBe(true)
 
-    // 1. No redundant yearly mirror sheet is generated on restore
-    expect(gas.sheets.get('Fee Register 2027')).toBeUndefined()
+    // 1. Yearly visual sheets for 2026 and 2027 are synced on restore
+    expect(gas.sheets.get('Fee Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Fee Register 2027')).toBeDefined()
 
     // 2. getAllData(year=2027) must preserve Zain's latest closing 2026 bill (Nov 2026) even though Dec 2026 was skipped
     const data2027 = gas.callGet({ action: 'getAllData', year: '2027', token, callback: 'cb2027' }).data
@@ -738,22 +755,24 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
       expect.objectContaining({ month: 'February 2027', arrears: 2000, totalPayable: 3500, remaining: 3500 }),
     ]))
 
-    // 5. Clean Duplicates removes legacy duplicate/visual mirror sheets while keeping all 10 canonical tabs
+    // 5. Refresh Visual Sheets removes legacy duplicate tabs while keeping Fee/Result Register YYYY and all 10 core tabs
     const ss = gas.api.SpreadsheetApp.getActiveSpreadsheet()
     ss.insertSheet('Result_Register')
-    ss.insertSheet('Result Register 2026')
-    ss.insertSheet('Fee Register 2026')
+    ss.insertSheet('Fee_Register')
     ss.insertSheet('Marks_2026')
     ss.insertSheet('Sheet Check')
     const refreshRes = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
     expect(refreshRes.refreshed).toBe(true)
-    expect(refreshRes.removedTabs).toEqual(expect.arrayContaining(['Result_Register', 'Result Register 2026', 'Fee Register 2026', 'Marks_2026', 'Sheet Check']))
+    expect(refreshRes.removedTabs).toEqual(expect.arrayContaining(['Result_Register', 'Fee_Register', 'Marks_2026', 'Sheet Check']))
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
-    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Fee_Register')).toBeUndefined()
     expect(gas.sheets.get('Marks_2026')).toBeUndefined()
     expect(gas.sheets.get('Sheet Check')).toBeUndefined()
-    expect(gas.sheetOrder).toHaveLength(10)
+    expect(gas.sheets.get('Fee Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Fee Register 2027')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
+    expect(gas.sheetOrder).toHaveLength(14)
   })
 
   it('uses CacheService header cache, skips blocking flush on incremental writes, and fast-bumps PropertiesService version', () => {
@@ -862,7 +881,7 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     }, token)
     expect(marksOneRes.ok).toBe(true)
     expect(marksOneRes.data.marks[0]).toMatchObject({ written: 80, oral: 0, total: 80 })
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
     expect(gas.sheets.get('Marks 2026')).toBeUndefined()
     expect(gas.sheets.get('Exam Marks')._rows.slice(1)).toHaveLength(3)
 
@@ -881,7 +900,9 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(afterPromoData.settings.classPromotions.Ten.count).toBe(1)
 
     const refreshAll = gas.api.refreshVisualSheets({ name: 'Rizwan', role: 'Owner' })
-    expect(refreshAll.canonicalTabs).toHaveLength(10)
+    expect(refreshAll.canonicalTabs).toHaveLength(14)
+    expect(refreshAll.years).toEqual(expect.arrayContaining([2026, 2027]))
+    expect(refreshAll.marksYears).toEqual(expect.arrayContaining([2026, 2027]))
     expect(refreshAll.removedTabs).toEqual([])
   })
 
@@ -947,7 +968,22 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     const engMarks = reloaded.marks.filter((m) => m.studentId === '26045' && m.term === 'Final' && m.subject === 'English')
     expect(engMarks).toHaveLength(1)
     expect(engMarks[0].written).toBe(77)
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
+    const rr2026Text = gas.sheets.get('Result Register 2026')._rows.map((r) => r.join(' | ')).join('\n')
+    expect(rr2026Text).toContain('Ali Abbas')
+    expect(rr2026Text).toContain('253')
+
+    // Saving Final English with session '2026-2027' updates the same Exam Marks row cleanly without duplicate creation
+    const spanEditRes = gas.callPost('saveMarks', {
+      marks: [
+        { studentId: '26045', className: 'PGJ', session: '2026-2027', term: 'Final', subject: 'English', written: 79, oral: 0, maxWritten: 100, maxOral: 0 },
+      ],
+    }, token)
+    expect(spanEditRes.ok).toBe(true)
+    const afterSpanReload = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbPgjSpan' }).data
+    const engSpanMarks = afterSpanReload.marks.filter((m) => m.studentId === '26045' && m.term === 'Final' && m.subject === 'English')
+    expect(engSpanMarks).toHaveLength(1)
+    expect(engSpanMarks[0].written).toBe(79)
   })
 
   it('eliminates Settings structural and synonymous key redundancy, migrates legacy Marks/Monthly_Billing without data loss, and cleans duplicate mirror tabs automatically', () => {
@@ -1004,39 +1040,45 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     const subRows = gas.sheets.get('Subjects Config')._rows
     expect(subRows.some((r) => r[0] === 'One' && r[1] === 'English')).toBe(true)
 
-    // 2. Simulate legacy Marks / Monthly_Billing data plus duplicate mirror tabs & confirm zero data loss after cleanup
+    // 2. Simulate legacy Marks / 2026 / Marks 2026 plus duplicate clutter tabs & confirm zero data loss + automatic yearly register preservation
     const ss = gas.api.SpreadsheetApp.getActiveSpreadsheet()
     const legacyMarks = ss.insertSheet('Marks')
     legacyMarks.appendRow(['Marks_ID', 'Student_ID', 'Student_Name', 'Class', 'Session', 'Term_Type', 'Subject', 'Written', 'Oral', 'Total', 'Position', 'Absent', 'Whole_Term_Absent'])
     legacyMarks.appendRow(['25062-2026-27-Final-English', '25062', 'Kiswah Fatima', 'PGJ', '2026-27', 'Final', 'English', 88, 0, 88, 1, false, false])
-    ss.insertSheet('Fee Register 2026')
-    ss.insertSheet('Result Register 2026')
-    ss.insertSheet('Marks 2026')
     ss.insertSheet('Marks_2026')
+    ss.insertSheet('Marks 2026')
     ss.insertSheet('2026')
     ss.insertSheet('Sheet Check')
     ss.insertSheet('Sheet1')
     ss.insertSheet('Result_Register')
 
-    // Force fresh v2.6.0 rollover + cleanup
-    gas.cache.set('ams-rollover-marker', '2.5.0:2026')
+    // Remove yearly tabs & simulate upgrading from non-register 2.6.0 rollover marker so automatic new-year creation runs
+    ss.deleteSheet(ss.getSheetByName('Fee Register 2026'))
+    ss.deleteSheet(ss.getSheetByName('Result Register 2026'))
+    gas.cache.set('ams-rollover-marker', '2.6.0:2026')
     const afterCleanupLoad = gas.callGet({ action: 'getAllData', year: '2026', token, callback: 'cbClean' })
     expect(afterCleanupLoad.ok).toBe(true)
     expect(afterCleanupLoad.data.marks.some((m) => m.studentId === '25062' && m.written === 88)).toBe(true)
     expect(afterCleanupLoad.data.settings.overallPassPercentage).toBe(45)
     expect(afterCleanupLoad.data.settings.passPercentage).toBe(45)
 
-    // All redundant mirror/legacy/empty tabs are gone; only the 10 canonical tabs remain cleanly ordered
+    // Duplicate/obsolete tabs are gone while Fee Register YYYY & Result Register YYYY (2026 & 2027) are auto-created and ordered first
     expect(gas.sheets.get('Marks')).toBeUndefined()
-    expect(gas.sheets.get('Fee Register 2026')).toBeUndefined()
-    expect(gas.sheets.get('Result Register 2026')).toBeUndefined()
     expect(gas.sheets.get('Marks 2026')).toBeUndefined()
     expect(gas.sheets.get('Marks_2026')).toBeUndefined()
     expect(gas.sheets.get('2026')).toBeUndefined()
     expect(gas.sheets.get('Sheet Check')).toBeUndefined()
     expect(gas.sheets.get('Sheet1')).toBeUndefined()
     expect(gas.sheets.get('Result_Register')).toBeUndefined()
+    expect(gas.sheets.get('Fee Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2026')).toBeDefined()
+    expect(gas.sheets.get('Fee Register 2027')).toBeDefined()
+    expect(gas.sheets.get('Result Register 2027')).toBeDefined()
     expect(gas.sheetOrder).toEqual([
+      'Fee Register 2026',
+      'Result Register 2026',
+      'Fee Register 2027',
+      'Result Register 2027',
       'Students',
       'Families',
       'Monthly Billing',

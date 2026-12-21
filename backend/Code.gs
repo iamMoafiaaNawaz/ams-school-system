@@ -4,6 +4,7 @@ const MAX_DRIVE_BACKUPS = 60;
 const TOKEN_TTL_SECONDS = 21600;
 const LEGACY_AUDIT_COLS_ = ['Updated_By', 'Updated_Date', 'Updated_Day', 'Updated_Time'];
 const MONTH_FULL_NAMES_ = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTH_SHORT_NAMES_ = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const REDUNDANT_STRUCTURAL_SETTINGS_KEYS_ = ['feeRates', 'paperFundRates', 'examFeeRates', 'subjectsByClass'];
 const SETTINGS_KEY_ALIASES_ = {
   Paper_Fund_Months: 'paperFundMonths',
@@ -59,6 +60,46 @@ function logicalSheetKey_(nameOrTabName) {
 function resolveSheetTabName_(logicalOrTabName) {
   const key = logicalSheetKey_(logicalOrTabName);
   return SHEET_TAB_NAMES_[key] || String(logicalOrTabName || '');
+}
+
+function feeRegisterTabName_(year) {
+  return 'Fee Register ' + String(Number(year) || year);
+}
+
+function resultRegisterTabName_(year) {
+  return 'Result Register ' + String(Number(year) || year);
+}
+
+function canonicalSessionSpan_(value, fallbackYear) {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(20\d{2})\s*[-/]\s*(\d{2,4})$/);
+  if (match) {
+    const start = parseInt(match[1], 10);
+    const endRaw = match[2];
+    const end = endRaw.length === 2 ? (Math.floor(start / 100) * 100 + parseInt(endRaw, 10)) : parseInt(endRaw, 10);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      return String(start) + '-' + String(end);
+    }
+  }
+  const single = raw.match(/^(20\d{2})$/);
+  if (single) {
+    const yr = parseInt(single[1], 10);
+    return String(yr) + '-' + String(yr + 1);
+  }
+  const fb = Number(fallbackYear);
+  const yr = (Number.isFinite(fb) && fb >= 2024) ? fb : new Date().getFullYear();
+  return String(yr) + '-' + String(yr + 1);
+}
+
+function formatRegisterSessionLabel_(yearArg, settingsObj, tz) {
+  const curYr = getCurrentYearInTz_(tz);
+  const year = (Number.isFinite(Number(yearArg)) && Number(yearArg) >= 2024) ? Number(yearArg) : curYr;
+  const configured = settingsObj ? (settingsObj.sessionLabel || settingsObj.session || settingsObj.Session || '') : '';
+  const cfgSpan = configured ? canonicalSessionSpan_(configured, year) : '';
+  if (cfgSpan && cfgSpan.indexOf(String(year) + '-') === 0) {
+    return cfgSpan;
+  }
+  return String(year) + '-' + String(year + 1);
 }
 
 function findExistingSheetByLogical_(ss, logicalName) {
@@ -231,7 +272,7 @@ function onOpen() {
       .addSeparator()
       .addItem('4. Save Google Drive Backup Now', 'menuBackupNow')
       .addItem('5. Enable Daily Auto-Backup (11 PM)', 'enableDailyAutoBackup')
-      .addItem('6. Clean Duplicates & Format Sheets', 'refreshVisualSheets')
+      .addItem('6. Refresh Visual Sheets (All Tabs, Fee & Marks Years)', 'refreshVisualSheets')
       .addToUi();
   } catch (ignored) { /* Menu only applies in interactive Spreadsheet UI */ }
 }
@@ -470,7 +511,10 @@ function setupSchoolSheets() {
     const s = findExistingSheetByLogical_(spreadsheet, name);
     if (s) applyCleanSheetVisuals_(s, name);
   });
-  cleanupObsoleteVisualSheets_(spreadsheet);
+  const preloadedSetup = buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: true });
+  const feeYears = syncAllTargetFeeSheets_(preloadedSetup);
+  const marksYears = syncAllTargetMarksSheets_(preloadedSetup);
+  cleanupObsoleteVisualSheets_(spreadsheet, feeYears.concat(marksYears));
   reorderSheetsCurrentYearFirst_(spreadsheet, tz);
   markRolloverCompleted_(curYr);
   SpreadsheetApp.flush();
@@ -1222,6 +1266,13 @@ function updatePaymentDate(data, identity) {
   }, values[targetRow - 1]);
   sheet.getRange(targetRow, 1, 1, headers.length).setValues([updatedRow]);
   logActivity(identity, 'Updated payment date', 'Payments/' + (values[targetRow - 1][pidCol] || targetRec.Payment_ID), String(oldDate), date, studentName);
+  const billRec = findStudentBill_(records(sheetFor('Monthly_Billing')), studentId, month, tz);
+  syncYearlyFeeIncremental_([{
+    studentId: studentId,
+    month: month,
+    bill: billRec,
+    payment: { date: date, time: payMeta.Time, receivedBy: payMeta.Received_By },
+  }], tz);
   return { updated: true, date: date };
 }
 
@@ -1439,6 +1490,7 @@ function saveStudent(student, identity, mode) {
     : null;
   const normalizedOut = normalizeStudent(record, { [familyId]: fatherName }, flagSettings, tz);
   if (updatedBills.length) normalizedOut.updatedBills = updatedBills;
+  syncYearlyStudentRowIncremental_(record, fatherName, rawUpdatedBills, tz);
   return normalizedOut;
 }
 
@@ -1786,6 +1838,16 @@ function generateBills(data, identity) {
     ctx.billingSheet.getRange(lastRow + 1, 1, newRows.length, ctx.billHeaders.length).setValues(newRows);
     flushReceiptCounterIfNeeded_(ctx);
     appendLogsBatch_(identity, logEntries);
+    const parsedMonth = parseMonthYearPair_(month, ctx.tz);
+    if (parsedMonth) {
+      const pre = buildYearlyPreloadedData_(ctx.tz, { includeFeeData: true, includeMarksData: false });
+      syncYearlyFeeSheet_(parsedMonth.year, pre);
+      const ssActive = SpreadsheetApp.getActiveSpreadsheet();
+      const ssNext = ssActive && (ssActive.getSheetByName(feeRegisterTabName_(parsedMonth.year + 1)) || ssActive.getSheetByName(String(parsedMonth.year + 1)));
+      if (parsedMonth.monthIndex === 11 && ssNext) {
+        syncYearlyFeeSheet_(parsedMonth.year + 1, pre);
+      }
+    }
   }
   return {
     generated: generated,
@@ -2054,6 +2116,7 @@ function recordPayment(data, identity) {
 
   appendMapped(sheetFor('Payments'), res.paymentRecord);
   appendLogsBatch_(identity, res.logEntries);
+  syncYearlyFeeIncremental_(res.sheetUpdates, tz);
 
   const updatedBills = [res.normalizedBill].concat(res.cascadedBills || []);
   const response = Object.assign({}, res.normalizedBill, {
@@ -2123,6 +2186,7 @@ function recordPaymentsBatch(data, identity) {
   }
   flushReceiptCounterIfNeeded_(ctx);
   if (allLogs.length) appendLogsBatch_(identity, allLogs);
+  if (sheetUpdates.length) syncYearlyFeeIncremental_(sheetUpdates, tz);
 
   return {
     count: normalizedPayments.length,
@@ -2227,7 +2291,7 @@ function saveMarks(data, identity) {
   const makeCompositeKey = function (sid, sess, trm, sub) {
     return [
       String(sid || '').trim().toLowerCase(),
-      normalizeSessionLabel_(sess || defaultSession, tz).toLowerCase(),
+      canonicalSessionSpan_(normalizeSessionLabel_(sess || defaultSession, tz), getCurrentYearInTz_(tz)).toLowerCase(),
       String(trm || '').trim().toLowerCase(),
       String(sub || '').trim().toLowerCase(),
     ].join('|');
@@ -2324,6 +2388,7 @@ function saveMarks(data, identity) {
     }
   }
   if (logEntries.length) appendLogsBatch_(identity, logEntries);
+  syncYearlyMarksIncremental_(prepared, tz);
 
   return { marks: savedNormalized, saved: savedNormalized.length };
 }
@@ -2397,6 +2462,7 @@ function importResults(data, identity) {
   if (newRows.length) {
     marksSheet.getRange(marksSheet.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
   }
+  syncAllTargetMarksSheets_();
   logActivity(identity, 'Imported Examination Results', 'Marks/' + term, '', String(marks.length) + ' marks');
   return { imported: marks.length, term: term };
 }
@@ -2408,6 +2474,7 @@ function clearResultsTerm(data, identity) {
   const all = records(sheet);
   const kept = term === '__ALL__' ? [] : all.filter(function (row) { return String(row.Term_Type) !== term; });
   replaceBackupRows('Marks', kept);
+  syncAllTargetMarksSheets_();
   logActivity(identity, 'Cleared Exam Marks', 'Marks/' + term, String(all.length), String(kept.length));
   return { cleared: all.length - kept.length, term: term };
 }
@@ -2659,6 +2726,7 @@ function receiveFamilyPayment(data, identity) {
     newValue: JSON.stringify({ month: month, allocated: allocated, billsUpdated: billsUpdated }),
   });
   appendLogsBatch_(identity, logEntries);
+  if (sheetUpdates.length) syncYearlyFeeIncremental_(sheetUpdates, tz);
 
   const res = {
     allocated: allocated,
@@ -2750,6 +2818,7 @@ function recalculateBills(data, identity) {
         syncSubsequentBillsArrears_(sid, month, ctx, identity);
       }
     });
+    syncAllTargetFeeSheets_();
   }
   logActivity(identity, 'Recalculated bills', 'Monthly_Billing/' + month, '', String(updatedCount) + ' bills');
   return { updated: updatedCount, updatedCount: updatedCount, month: month };
@@ -2786,6 +2855,7 @@ function deletePayment(data, identity) {
       updates.push({ studentId: String(rec.Student_ID), month: cb.month, bill: cb, payment: null });
     });
   }
+  if (updates.length) syncYearlyFeeIncremental_(updates, tz);
   logActivity(identity, 'Deleted payment', 'Payments/' + paymentId, JSON.stringify(rec), String(data.reason || ''), studentName);
   return { deleted: paymentId };
 }
@@ -2835,6 +2905,7 @@ function editPayment(data, identity) {
       updates.push({ studentId: String(oldRec.Student_ID), month: cb.month, bill: cb, payment: null });
     });
   }
+  if (updates.length) syncYearlyFeeIncremental_(updates, tz);
   logActivity(identity, 'Edited payment', 'Payments/' + paymentId, JSON.stringify(oldRec), JSON.stringify({ amount: newAmount, date: newDate }), studentName);
   return { updated: paymentId };
 }
@@ -2853,6 +2924,7 @@ function readmitStudent(data, identity) {
   });
   upsert(sheet, next, null, studentId, 'Student_ID');
   logActivity(identity, 'Student Re-admitted', 'Students/' + studentId, JSON.stringify(found.record), JSON.stringify(next), next.Name);
+  syncYearlyStudentRowIncremental_(next, fatherForFamily(next.Family_ID), [], tz);
   return normalizeStudent(next, null, null, tz);
 }
 
@@ -3057,6 +3129,20 @@ function saveSettings(data, identity) {
     sheet.getRange(sheet.getLastRow() + 1, 1, newSettingsRows.length, sHeaders.length).setValues(newSettingsRows);
   }
   if (logEntries.length) appendLogsBatch_(identity, logEntries);
+  const needsFeeSync = settings.classOrder !== undefined || settings.sessionLabel !== undefined || settings.session !== undefined;
+  const needsMarksSync = needsFeeSync || settings.termNames !== undefined || settings.subjectsByClass !== undefined
+    || settings.grades !== undefined || settings.overallPassPercentage !== undefined || settings.passPercentage !== undefined
+    || settings.defaultSubjectPassPercent !== undefined || settings.subjectPassPercentage !== undefined
+    || settings.failedStudentsGetPosition !== undefined || settings.absentRule !== undefined
+    || settings.oralMarksEnabledByClass !== undefined || settings.classAcademicYears !== undefined;
+  if (needsFeeSync || needsMarksSync) {
+    const preSync = buildYearlyPreloadedData_(getSheetTimeZone_(), {
+      includeFeeData: needsFeeSync,
+      includeMarksData: needsMarksSync,
+    });
+    if (needsFeeSync) syncAllTargetFeeSheets_(preSync);
+    if (needsMarksSync) syncAllTargetMarksSheets_(preSync);
+  }
   SpreadsheetApp.flush();
   return settings;
 }
@@ -3097,6 +3183,7 @@ function saveSubjectsConfig(data, identity) {
   } else if (String(initialized.record.Value || '') !== 'true') {
     setCellByHeader_(settings, initialized.row, 'Value', 'true');
   }
+  if (!data || !data.skipVisualSync) syncAllTargetMarksSheets_();
   logActivity(identity, 'Updated class subjects', 'Subjects_Config', oldValue, JSON.stringify(rows));
   return { saved: rows.length };
 }
@@ -3188,6 +3275,9 @@ function promoteClass(data, identity) {
     upsertSetting_(settingsSheet, 'classPromotions', JSON.stringify(nextPromotions));
 
     appendLogsBatch_(identity, logEntries);
+    const pre = buildYearlyPreloadedData_(tz);
+    syncAllTargetFeeSheets_(pre);
+    syncAllTargetMarksSheets_(pre);
   }
   return promoted;
 }
@@ -3203,6 +3293,7 @@ function setStatus(data, identity) {
   const next = Object.assign({}, found.record, { Status: status, Status_Date: new Date().toISOString(), Leaving_Reason: String(data.reason || '') });
   upsert(sheet, next, null, next.Student_ID, 'Student_ID');
   logActivity(identity, 'Changed student status', 'Students/' + next.Student_ID, JSON.stringify(found.record), JSON.stringify(next), next.Name);
+  syncYearlyStudentRowIncremental_(next, fatherForFamily(next.Family_ID), [], tz);
   return next;
 }
 
@@ -3213,6 +3304,9 @@ function deleteStudent(data, identity) {
   if (!found) throw new Error('Student not found.');
   sheet.deleteRow(found.row);
   logActivity(identity, 'Deleted student', 'Students/' + data.studentId, JSON.stringify(found.record), '', found.record.Name || '');
+  const pre = buildYearlyPreloadedData_(getSheetTimeZone_());
+  syncAllTargetFeeSheets_(pre);
+  syncAllTargetMarksSheets_(pre);
   return { deleted: String(data.studentId) };
 }
 
@@ -3573,7 +3667,10 @@ function importData(data, identity) {
   const tzImport = getSheetTimeZone_();
   const ssImport = SpreadsheetApp.getActiveSpreadsheet();
   deduplicateBackendSheets_(ssImport, tzImport);
-  cleanupObsoleteVisualSheets_(ssImport);
+  const preImported = buildYearlyPreloadedData_(tzImport);
+  const feeYearsImp = syncAllTargetFeeSheets_(preImported);
+  const marksYearsImp = syncAllTargetMarksSheets_(preImported);
+  cleanupObsoleteVisualSheets_(ssImport, feeYearsImp.concat(marksYearsImp));
   reorderSheetsCurrentYearFirst_(ssImport, tzImport);
   logActivity(
     identity,
@@ -3692,7 +3789,10 @@ function restoreBackup(backup, identity) {
       applyCleanSheetVisuals_(s, name);
     }
   });
-  cleanupObsoleteVisualSheets_(ssRestore);
+  const preRestored = buildYearlyPreloadedData_(tz);
+  const restoredFeeYears = syncAllTargetFeeSheets_(preRestored);
+  const restoredMarksYears = syncAllTargetMarksSheets_(preRestored);
+  cleanupObsoleteVisualSheets_(ssRestore, restoredFeeYears.concat(restoredMarksYears));
   reorderSheetsCurrentYearFirst_(ssRestore, tz);
   markRolloverCompleted_(getCurrentYearInTz_(tz));
   return { restored: true, students: backup.students.length, families: families.length, bills: (backup.bills || []).length };
@@ -3802,15 +3902,19 @@ function exportXlsx(identity) {
 
 function lockSheetAppOnly() {
   resetRequestCaches_();
+  const tz = getSheetTimeZone_();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error('Open the school Google Sheet before locking.');
-  const dataTabs = Object.keys(HEADERS);
+  const yearList = getTargetFeeSheetYears_(tz);
+  const feeTabs = yearList.map(feeRegisterTabName_);
+  const marksTabs = yearList.map(resultRegisterTabName_);
+  const dataTabs = Object.keys(HEADERS).concat(feeTabs, marksTabs);
   let lockedCount = 0;
   dataTabs.forEach(function (name) {
-    const sheet = sheetFor(name);
+    const sheet = HEADERS[name] ? sheetFor(name) : ss.getSheetByName(name);
     if (!sheet) return;
-    try { sheet.setFrozenRows(1); } catch (ignored) {}
-    formatTextColumns_(sheet);
+    try { sheet.setFrozenRows(HEADERS[name] ? 1 : 3); } catch (ignored) {}
+    if (HEADERS[name]) formatTextColumns_(sheet);
     if (typeof sheet.protect === 'function') {
       const protection = sheet.protect();
       if (protection.setDescription) protection.setDescription('App-Only Mode: Edit through the AMS Web App only');
@@ -3979,7 +4083,8 @@ function checkSheet() {
     }
   });
 
-  const removedTabs = cleanupObsoleteVisualSheets_(ss);
+  const keepYears = getTargetFeeSheetYears_(tz).concat(getTargetMarksSheetYears_(tz));
+  const removedTabs = cleanupObsoleteVisualSheets_(ss, keepYears);
   reorderSheetsCurrentYearFirst_(ss, tz);
   markRolloverCompleted_(getCurrentYearInTz_(tz));
   logActivity({ name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Checked Sheet integrity', 'Canonical Sheets', '', issues.length + ' issues found; ' + backfilledNames + ' student names filled; ' + removedTabs.length + ' redundant tabs removed');
@@ -4048,6 +4153,8 @@ function repairBillsFromPayments(monthArg) {
     repairedStudentIds.forEach(function (sid) {
       syncNextMonthArrears_(sid, targetMonth, ctx);
     });
+    const parsedTarget = parseMonthYearPair_(targetMonth, tz);
+    if (parsedTarget) syncYearlyFeeSheet_(parsedTarget.year);
   }
   const nextVer = bumpDataVersion_();
   recordWriteVersions_({ writeKeys: ['Monthly_Billing/' + targetMonth], isBulkWrite: true }, nextVer);
@@ -4713,6 +4820,1581 @@ function applyCleanSheetVisuals_(sheet, name) {
   } catch (ignored) {}
 }
 
+function getTargetFeeSheetYears_(tz, extraYears) {
+  const timeZone = tz || getSheetTimeZone_();
+  const currentYear = getCurrentYearInTz_(timeZone);
+  const yearSet = new Set([currentYear, currentYear + 1]);
+  if (Array.isArray(extraYears)) {
+    extraYears.forEach(function (y) {
+      const n = Number(y);
+      if (Number.isFinite(n) && n >= 2024 && n <= 2099) yearSet.add(n);
+    });
+  }
+  return Array.from(yearSet).sort(function (a, b) { return a - b; });
+}
+
+function yearlyFeeMonthStartCol_(monthIdx) {
+  return 9 + monthIdx * 9;
+}
+
+function buildYearlyPreloadedData_(tz, opts) {
+  const options = opts || {};
+  const includeFeeData = options.includeFeeData !== false;
+  const includeMarksData = options.includeMarksData !== false;
+  const timeZone = tz || getSheetTimeZone_();
+  const familyRows = records(sheetFor('Families'));
+  const familiesById = {};
+  familyRows.forEach(function (fam) {
+    familiesById[String(fam.Family_ID || '')] = fam.Father_Name || '';
+  });
+  const settings = {};
+  records(sheetFor('Settings')).forEach(function (r) {
+    const canonKey = canonicalSettingsKey_(r.Key);
+    if (canonKey && (settings[canonKey] === undefined || r.Key === canonKey)) {
+      settings[canonKey] = r.Value;
+    }
+  });
+  const customOrder = parseJsonSetting(settings.classOrder, []);
+  const feeClasses = records(sheetFor('Fee_Structure')).map(function (r) { return String(r.Class || '').trim(); }).filter(Boolean);
+  const classOrderList = [];
+  SCHOOL_CLASSES.concat(Array.isArray(customOrder) ? customOrder : [], feeClasses).forEach(function (c) {
+    if (c && classOrderList.indexOf(c) < 0) classOrderList.push(c);
+  });
+  const students = records(sheetFor('Students')).map(function (r) {
+    return Object.assign({}, r, { Father_Name: familiesById[String(r.Family_ID || '')] || '' });
+  });
+  const bills = includeFeeData ? records(sheetFor('Monthly_Billing')) : [];
+  const payments = includeFeeData ? records(sheetFor('Payments')) : [];
+  const marks = includeMarksData ? records(sheetFor('Marks')) : [];
+  const subjectsConfig = includeMarksData ? records(sheetFor('Subjects_Config')) : [];
+  return {
+    tz: timeZone,
+    settings: settings,
+    classOrderList: classOrderList,
+    students: students,
+    bills: bills,
+    payments: payments,
+    marks: marks,
+    subjectsConfig: subjectsConfig,
+  };
+}
+
+function computeYearlyMonthTuple_(billObj, paymentInfo, carryForwardArrs) {
+  if (billObj) {
+    const arrs = Number(billObj.Arrears ?? billObj.arrears ?? 0) || 0;
+    const total = Number(billObj.Total_Payable ?? billObj.totalPayable ?? 0) || 0;
+    const fee = total - arrs;
+    const rcv = Number(billObj.Received ?? billObj.received ?? 0) || 0;
+    const bal = Number(billObj.Remaining ?? billObj.remaining ?? 0) || 0;
+    const date = (paymentInfo && paymentInfo.date) || '';
+    const time = (paymentInfo && paymentInfo.time) || '';
+    const receivedBy = (paymentInfo && paymentInfo.receivedBy) || '';
+    return [arrs, fee, total, rcv, bal, date, time, receivedBy];
+  }
+  if (paymentInfo) {
+    return ['', '', '', Number(paymentInfo.totalPaid || 0) || '', '', paymentInfo.date || '', paymentInfo.time || '', paymentInfo.receivedBy || ''];
+  }
+  if (carryForwardArrs !== undefined && carryForwardArrs !== null && carryForwardArrs !== '') {
+    const arrNum = Number(carryForwardArrs) || 0;
+    return [arrNum, '', arrNum, '', arrNum, '', '', ''];
+  }
+  return ['', '', '', '', '', '', '', ''];
+}
+
+function syncYearlyFeeSheet_(yearArg, preloaded) {
+  const year = Number(yearArg);
+  if (!Number.isFinite(year) || year < 2024) return null;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
+  const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: false });
+
+  const tabName = feeRegisterTabName_(year);
+  let sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    const legacyFee = ss.getSheetByName(String(year));
+    if (legacyFee) {
+      safeCall_(legacyFee, 'setName', [tabName]);
+      sheet = legacyFee;
+    } else {
+      sheet = ss.insertSheet(tabName);
+    }
+  }
+
+  const TOTAL_COLS = 8 + 12 * 8 + 11; // 115 columns
+  const classOrderMap = {};
+  data.classOrderList.forEach(function (c, idx) { classOrderMap[c] = idx; });
+
+  const sortedStudents = data.students.slice().sort(function (a, b) {
+    const sa = String(a.Status || 'Active') === 'Active' ? 0 : 1;
+    const sb = String(b.Status || 'Active') === 'Active' ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    const ca = classOrderMap[String(a.Class || '')] !== undefined ? classOrderMap[String(a.Class || '')] : 999;
+    const cb = classOrderMap[String(b.Class || '')] !== undefined ? classOrderMap[String(b.Class || '')] : 999;
+    if (ca !== cb) return ca - cb;
+    const ra = Number(a.Roll_No) || 999999;
+    const rb = Number(b.Roll_No) || 999999;
+    if (ra !== rb) return ra - rb;
+    return String(a.Student_ID || '').localeCompare(String(b.Student_ID || ''), undefined, { numeric: true });
+  });
+
+  const yearStartKey = String(year) + '-01';
+  const billMap = new Map();
+  const latestPriorBillByStudent = new Map();
+  data.bills.forEach(function (b) {
+    const sid = String(b.Student_ID || '').trim();
+    if (!sid) return;
+    const parsed = parseMonthYearPair_(b.Month_Year, tz);
+    if (parsed && parsed.year === year) {
+      billMap.set(sid + '|' + parsed.monthIndex, b);
+    }
+    const mk = monthKey(b.Month_Year, tz);
+    if (mk && mk < yearStartKey) {
+      const existing = latestPriorBillByStudent.get(sid);
+      if (!existing || mk > existing.mk) {
+        latestPriorBillByStudent.set(sid, { mk: mk, bill: b });
+      }
+    }
+  });
+
+  const payMap = new Map();
+  data.payments.forEach(function (p) {
+    const sid = String(p.Student_ID || '').trim();
+    const parsed = parseMonthYearPair_(p.Month_Year, tz);
+    if (sid && parsed && parsed.year === year) {
+      const k = sid + '|' + parsed.monthIndex;
+      const prev = payMap.get(k);
+      payMap.set(k, {
+        totalPaid: (prev ? prev.totalPaid : 0) + (Number(p.Amount || 0) || 0),
+        date: normalizeIsoDate_(p.Date, tz) || (prev ? prev.date : ''),
+        time: String(p.Time || p.Updated_Time || '') || (prev ? prev.time : ''),
+        receivedBy: String(p.Received_By || p.Updated_By || '') || (prev ? prev.receivedBy : ''),
+      });
+    }
+  });
+
+  const sessionSpanText = formatRegisterSessionLabel_(year, data.settings, tz);
+  const baseHeaders = ['Status', 'Reg. No.', 'Student Name', 'Sex', "Father's Name", 'Family ID', 'Roll No.', 'Class'];
+  const row1 = ['AMS MODEL SCHOOL — ' + tabName.toUpperCase() + ' (SESSION ' + sessionSpanText + ')', '', '', '', '', '', '', ''];
+  const lastDataRow = Math.max(4, 3 + sortedStudents.length);
+  const activeCount = sortedStudents.filter(function (s) { return String(s.Status || 'Active') === 'Active'; }).length;
+  const row2 = [
+    sortedStudents.length ? 'Active: ' + activeCount : 'Active: 0',
+    sortedStudents.length ? '=COUNTA(B4:B' + lastDataRow + ')' : 0,
+    'SESSION ' + sessionSpanText + ' · MONTHLY TOTALS',
+    '', '', '', '', '',
+  ];
+  const row3 = baseHeaders.slice();
+
+  for (let m = 0; m < 12; m += 1) {
+    const shortM = MONTH_SHORT_NAMES_[m];
+    const mLabels = [shortM + ' Arrs', shortM + ' Fee', shortM + ' Total', shortM + ' Rcv', shortM + ' Bal', shortM + ' Date', shortM + ' Time', shortM + ' Received By'];
+    mLabels.forEach(function (lbl) {
+      row3.push(lbl);
+    });
+    row1.push(MONTH_FULL_NAMES_[m].toUpperCase(), '', '', '', '', '', '', '');
+    const sc = yearlyFeeMonthStartCol_(m);
+    for (let offset = 0; offset < 5; offset += 1) {
+      const colLet = getColLetter_(sc + offset);
+      row2.push(sortedStudents.length ? '=SUM(' + colLet + '4:' + colLet + lastDataRow + ')' : 0);
+    }
+    row2.push('', '', '');
+    if (m < 11) {
+      row1.push('');
+      row2.push('');
+      row3.push('');
+    }
+  }
+
+  const grid = [row1, row2, row3];
+  const row1Bg = [];
+  const row2Bg = [];
+  const row3Bg = [];
+  const row1Fg = [];
+  const row2Fg = [];
+  const row3Fg = [];
+  for (let c = 0; c < TOTAL_COLS; c += 1) {
+    const isDiv = c >= 8 && ((c - 8) % 9 === 8);
+    row1Bg.push('#000000');
+    row2Bg.push(isDiv ? '#000000' : '#991B1B');
+    row3Bg.push(isDiv ? '#000000' : '#0F172A');
+    row1Fg.push('#FFFFFF');
+    row2Fg.push('#FFFFFF');
+    row3Fg.push('#FFFFFF');
+  }
+  const bgGrid = [row1Bg, row2Bg, row3Bg];
+  const fgGrid = [row1Fg, row2Fg, row3Fg];
+
+  sortedStudents.forEach(function (stu, idx) {
+    const sid = String(stu.Student_ID || '').trim();
+    const status = String(stu.Status || 'Active');
+    const rawSex = String(stu.Sex || '').trim();
+    const shortSex = /^f/i.test(rawSex) ? 'F' : (/^m/i.test(rawSex) ? 'M' : rawSex);
+    const dataRow = [
+      status,
+      sid,
+      stu.Name || '',
+      shortSex,
+      stu.Father_Name || '',
+      String(stu.Family_ID || ''),
+      String(stu.Roll_No || ''),
+      String(stu.Class || ''),
+    ];
+    const rowBg = [];
+    const rowFg = [];
+    const stripe = idx % 2 === 0;
+    const identityBg = stripe ? '#FEF3C7' : '#FFFBEB';
+    const statusBg = status === 'Active' ? '#16A34A' : (status === 'Passed Out' ? '#D97706' : '#DC2626');
+    const sexBg = shortSex === 'M' ? '#1D4ED8' : (shortSex === 'F' ? '#DC2626' : identityBg);
+    const sexFg = (shortSex === 'M' || shortSex === 'F') ? '#FFFFFF' : '#0F172A';
+
+    rowBg.push(statusBg, identityBg, identityBg, sexBg, identityBg, identityBg, identityBg, identityBg);
+    rowFg.push('#FFFFFF', '#0F172A', '#0F172A', sexFg, '#0F172A', '#0F172A', '#0F172A', '#0F172A');
+
+    const priorClosing = latestPriorBillByStudent.get(sid);
+    const fallbackPriorAmt = Number(stu.Previous_Year_Arrears ?? stu.previousYearArrears ?? stu.previousRemaining ?? 0) || 0;
+    const janCarryForward = priorClosing
+      ? (Number(priorClosing.bill.Remaining || 0) || 0)
+      : (fallbackPriorAmt !== 0 ? fallbackPriorAmt : undefined);
+
+    for (let m = 0; m < 12; m += 1) {
+      const k = sid + '|' + m;
+      const b = billMap.get(k);
+      const p = payMap.get(k);
+      const tuple = computeYearlyMonthTuple_(b, p, m === 0 ? janCarryForward : undefined);
+      tuple.forEach(function (v) { dataRow.push(v); });
+      const balVal = Number(tuple[4] || 0);
+      const balBg = tuple[4] === '' ? '#F8FAFC' : (balVal > 0 ? '#FECACA' : '#DCFCE7');
+      const balFg = balVal > 0 ? '#991B1B' : '#166534';
+      rowBg.push('#FEF08A', '#BBF7D0', '#FDE68A', '#DBEAFE', balBg, '#EFF6FF', '#F1F5F9', '#F1F5F9');
+      rowFg.push('#0F172A', '#0F172A', '#0F172A', '#1E40AF', balFg, '#334155', '#334155', '#334155');
+      if (m < 11) {
+        dataRow.push('');
+        rowBg.push('#000000');
+        rowFg.push('#000000');
+      }
+    }
+    grid.push(dataRow);
+    bgGrid.push(rowBg);
+    fgGrid.push(rowFg);
+  });
+
+  const existingLastRow = sheet.getLastRow();
+  if (existingLastRow > grid.length) {
+    sheet.getRange(grid.length + 1, 1, existingLastRow - grid.length, TOTAL_COLS).clearContent();
+  }
+  sheet.getRange(1, 1, grid.length, TOTAL_COLS).setValues(grid);
+
+  try {
+    safeCall_(sheet, 'setFrozenRows', [3]);
+    safeCall_(sheet, 'setFrozenColumns', [8]);
+    safeCall_(sheet, 'setTabColor', [year === getCurrentYearInTz_(tz) ? '#15803D' : '#0284C7']);
+    const existingFilter = safeCall_(sheet, 'getFilter', []);
+    if (existingFilter) {
+      const filterRange = safeCall_(existingFilter, 'getRange', []);
+      if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
+        safeCall_(existingFilter, 'remove', []);
+      }
+    }
+    if (!safeCall_(sheet, 'getFilter', [])) {
+      safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
+    }
+
+    const fullRange = sheet.getRange(1, 1, grid.length, TOTAL_COLS);
+    safeCall_(fullRange, 'setBackgrounds', [bgGrid]);
+    safeCall_(fullRange, 'setFontColors', [fgGrid]);
+    safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
+    safeCall_(fullRange, 'setFontSize', [10]);
+    safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
+
+    safeCall_(sheet, 'setRowHeight', [1, 36]);
+    safeCall_(sheet, 'setRowHeight', [2, 28]);
+    safeCall_(sheet, 'setRowHeight', [3, 28]);
+    safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
+    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
+    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+
+    safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
+    safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
+    safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
+    for (let m = 0; m < 12; m += 1) {
+      const sc = yearlyFeeMonthStartCol_(m);
+      safeCall_(sheet.getRange(1, sc, 1, 8), 'mergeAcross', []);
+    }
+
+    const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
+    idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
+    for (let m = 0; m < 12; m += 1) {
+      const sc = yearlyFeeMonthStartCol_(m);
+      const mWidths = [74, 74, 80, 74, 76, 94, 90, 132];
+      mWidths.forEach(function (w, off) { safeCall_(sheet, 'setColumnWidth', [sc + off, w]); });
+      if (m < 11) safeCall_(sheet, 'setColumnWidth', [sc + 8, 10]);
+      safeCall_(sheet.getRange(2, sc, grid.length - 1, 5), 'setNumberFormat', ['#,##0']);
+    }
+    if (sortedStudents.length > 0) {
+      safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+      safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+      safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+    }
+  } catch (ignored) {}
+  return tabName;
+}
+
+function syncAllTargetFeeSheets_(preloaded) {
+  const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
+  const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: false });
+  const extraYears = [];
+  data.bills.forEach(function (b) {
+    const p = parseMonthYearPair_(b.Month_Year, tz);
+    if (p) extraYears.push(p.year);
+  });
+  data.payments.forEach(function (pRow) {
+    const p = parseMonthYearPair_(pRow.Month_Year, tz);
+    if (p) extraYears.push(p.year);
+  });
+  const years = getTargetFeeSheetYears_(tz, extraYears);
+  years.forEach(function (yr) { syncYearlyFeeSheet_(yr, data); });
+  return years;
+}
+
+function resolveResultGrade_(percentage, gradeBands) {
+  const list = (Array.isArray(gradeBands) && gradeBands.length
+    ? gradeBands
+    : [{ grade: 'A+', minimum: 80 }, { grade: 'A', minimum: 70 }, { grade: 'B', minimum: 60 }, { grade: 'C', minimum: 50 }, { grade: 'D', minimum: 40 }, { grade: 'F', minimum: 0 }]
+  ).slice().sort(function (a, b) { return Number(b.minimum || 0) - Number(a.minimum || 0); });
+  for (let i = 0; i < list.length; i += 1) {
+    if (percentage >= Number(list[i].minimum || 0)) return String(list[i].grade || 'F');
+  }
+  return list.length ? String(list[list.length - 1].grade || 'F') : 'F';
+}
+
+function formatTermBannerLabel_(termName) {
+  const raw = String(termName || '').trim();
+  if (!raw) return 'TERM';
+  const upper = raw.toUpperCase();
+  return /TERM$/i.test(upper) ? upper : (upper + ' TERM');
+}
+
+function extractMarksYear_(sessionVal, fallbackYear) {
+  const raw = String(sessionVal || '').trim();
+  const match = raw.match(/(20\d{2})/);
+  if (match) return Number(match[1]);
+  const fb = Number(fallbackYear);
+  return Number.isFinite(fb) ? fb : new Date().getFullYear();
+}
+
+function getTargetMarksSheetYears_(tz, extraYears) {
+  const baseYears = getTargetFeeSheetYears_(tz, []);
+  const yearSet = new Set(baseYears);
+  if (Array.isArray(extraYears)) {
+    extraYears.forEach(function (y) {
+      const n = Number(y);
+      if (Number.isFinite(n) && n >= 2024 && n <= 2099) yearSet.add(n);
+    });
+  }
+  return Array.from(yearSet).sort(function (a, b) { return a - b; });
+}
+
+function computeMarksMetricsForSet_(marksSubset, terms, sortedStudents, subjectsByClass, classAcademicYears, defaultSession, oralByClass, overallPassPercent, subjectPassPercent, parsedGrades, failedStudentsGetPosition, absentRule, tz) {
+  const marksByStudentTerm = new Map();
+  const marksByStudentTermSpan = new Map();
+  const marksByStudentTermYear = new Map();
+  const sessionsByTermClass = new Map();
+  marksSubset.forEach(function (m) {
+    const sid = String(m.Student_ID || '').trim();
+    const termLower = String(m.Term_Type || '').trim().toLowerCase();
+    const sess = normalizeSessionLabel_(m.Session || defaultSession, tz);
+    const sessYr = extractMarksYear_(sess);
+    const sessSpan = canonicalSessionSpan_(sess, sessYr);
+    const clsLower = String(m.Class || '').trim().toLowerCase();
+    if (!sid || !termLower) return;
+    const k = sid + '|' + termLower + '|' + sess.toLowerCase();
+    if (!marksByStudentTerm.has(k)) marksByStudentTerm.set(k, []);
+    marksByStudentTerm.get(k).push(m);
+    const sk = sid + '|' + termLower + '|span:' + sessSpan;
+    if (!marksByStudentTermSpan.has(sk)) marksByStudentTermSpan.set(sk, []);
+    marksByStudentTermSpan.get(sk).push(m);
+    if (Number.isFinite(sessYr)) {
+      const yk = sid + '|' + termLower + '|yr:' + sessYr;
+      if (!marksByStudentTermYear.has(yk)) marksByStudentTermYear.set(yk, []);
+      marksByStudentTermYear.get(yk).push(m);
+    }
+    const tck = termLower + '|' + clsLower;
+    if (!sessionsByTermClass.has(tck) || sess > sessionsByTermClass.get(tck)) {
+      sessionsByTermClass.set(tck, sess);
+    }
+  });
+
+  const computedTermMetrics = new Map();
+  const studentsByClass = {};
+  sortedStudents.forEach(function (stu) {
+    const cls = String(stu.Class || '').trim();
+    if (!studentsByClass[cls]) studentsByClass[cls] = [];
+    studentsByClass[cls].push(stu);
+  });
+
+  const subjectsByClassLower = {};
+  Object.keys(subjectsByClass || {}).forEach(function (clsKey) {
+    subjectsByClassLower[String(clsKey || '').trim().toLowerCase()] = subjectsByClass[clsKey];
+  });
+
+  const classHasPositiveOral = {};
+  marksSubset.forEach(function (m) {
+    const clsLower = String(m.Class || '').trim().toLowerCase();
+    if (Number(m.Oral || 0) > 0) classHasPositiveOral[clsLower] = true;
+  });
+
+  terms.forEach(function (termName, termIdx) {
+    const termLower = termName.toLowerCase();
+    Object.keys(studentsByClass).forEach(function (cls) {
+      const clsStudents = studentsByClass[cls];
+      const clsLower = String(cls || '').trim().toLowerCase();
+      const configuredSubs = subjectsByClass[cls] || subjectsByClassLower[clsLower];
+      const classSubs = (configuredSubs && configuredSubs.length) ? configuredSubs : DEFAULT_SUBJECTS;
+      const explicitOral = lookupClassFlag_(oralByClass, cls);
+      const useOralForClass = explicitOral.hasExplicit
+        ? explicitOral.value
+        : Boolean(classHasPositiveOral[clsLower]);
+      const classHasPositiveSubOral = classSubs.some(function (item) { return Number(item.maxOral || 0) > 0; });
+      const classSubSet = new Set();
+      const classSubMaxMap = {};
+      classSubs.forEach(function (sCfg) {
+        const subKey = String(sCfg.subject || '').trim().toLowerCase();
+        if (!subKey) return;
+        classSubSet.add(subKey);
+        const rawSubOral = Number(sCfg.maxOral || 0);
+        const effectiveOral = useOralForClass ? (rawSubOral > 0 ? rawSubOral : (classHasPositiveSubOral ? 0 : 50)) : 0;
+        const maxWritten = (sCfg.maxWritten !== undefined && sCfg.maxWritten !== '' && sCfg.maxWritten !== null) ? Number(sCfg.maxWritten) : 100;
+        classSubMaxMap[subKey] = maxWritten + effectiveOral;
+      });
+      let classYearCfg = '';
+      if (classAcademicYears && typeof classAcademicYears === 'object') {
+        const cyKey = Object.keys(classAcademicYears).find(function (k) { return String(k || '').trim().toLowerCase() === clsLower; });
+        if (cyKey) classYearCfg = classAcademicYears[cyKey];
+      }
+      const targetSession = normalizeSessionLabel_(classYearCfg || sessionsByTermClass.get(termLower + '|' + clsLower) || defaultSession, tz);
+      const targetYear = extractMarksYear_(targetSession);
+      const targetSpan = canonicalSessionSpan_(targetSession, targetYear);
+
+      const classEntries = [];
+      clsStudents.forEach(function (stu) {
+        const sid = String(stu.Student_ID || '').trim();
+        let stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + targetSession.toLowerCase()) || [];
+        if (!stuMarks.length && targetSpan) {
+          stuMarks = marksByStudentTermSpan.get(sid + '|' + termLower + '|span:' + targetSpan) || [];
+        }
+        if (!stuMarks.length && Number.isFinite(targetYear)) {
+          stuMarks = marksByStudentTermYear.get(sid + '|' + termLower + '|yr:' + targetYear) || [];
+        }
+        if (!stuMarks.length) {
+          const fallbackSess = sessionsByTermClass.get(termLower + '|' + clsLower);
+          if (fallbackSess) stuMarks = marksByStudentTerm.get(sid + '|' + termLower + '|' + fallbackSess.toLowerCase()) || [];
+        }
+        if (!stuMarks.length) return;
+
+        const subValues = {};
+        let hasAbsent = false;
+        let hasSubjectFail = false;
+        let allAbsent = true;
+        let totalObtained = 0;
+        let totalMax = 0;
+
+        stuMarks.forEach(function (mRow) {
+          const subKey = String(mRow.Subject || '').trim().toLowerCase();
+          if (!subKey || !classSubSet.has(subKey)) return;
+          const isAb = mRow.Absent === true || String(mRow.Absent).toLowerCase() === 'true' || mRow.Whole_Term_Absent === true || String(mRow.Whole_Term_Absent).toLowerCase() === 'true';
+          if (isAb) hasAbsent = true;
+          else allAbsent = false;
+
+          const defaultSubMax = useOralForClass ? 150 : 100;
+          const maxSub = classSubMaxMap[subKey] !== undefined ? classSubMaxMap[subKey] : defaultSubMax;
+          const writtenVal = Number(mRow.Written || 0) || 0;
+          const oralVal = useOralForClass ? (Number(mRow.Oral || 0) || 0) : 0;
+          const obtained = isAb ? 0 : (writtenVal + oralVal);
+          const passMarks = Math.floor(maxSub * (subjectPassPercent / 100));
+          const subFailed = isAb || obtained < passMarks;
+          if (subFailed) hasSubjectFail = true;
+
+          subValues[subKey] = isAb ? { display: 'AB', failed: true, absent: true } : { display: obtained, failed: subFailed, absent: false };
+          if (!(isAb && absentRule === 'excluded')) {
+            totalObtained += obtained;
+            totalMax += maxSub;
+          }
+        });
+
+        const pct = totalMax > 0 ? Math.round((totalObtained / totalMax) * 1000) / 10 : 0;
+        const isPassed = !allAbsent && !hasAbsent && !hasSubjectFail && pct >= overallPassPercent;
+        const statusLabel = isPassed ? 'PASS' : (allAbsent ? 'ABSENT' : 'FAIL');
+        const grade = resolveResultGrade_(pct, parsedGrades);
+
+        classEntries.push({
+          sid: sid,
+          subValues: subValues,
+          totalObtained: totalObtained,
+          totalMax: totalMax,
+          pct: pct,
+          grade: grade,
+          isPassed: isPassed,
+          isAllAbsent: allAbsent,
+          statusLabel: statusLabel,
+          position: '-',
+        });
+      });
+
+      const passing = classEntries.filter(function (e) { return e.isPassed; })
+        .sort(function (a, b) { return b.totalObtained - a.totalObtained || b.pct - a.pct; });
+      let prevTot;
+      let rank = 0;
+      passing.forEach(function (e, i) {
+        if (e.totalObtained !== prevTot) rank = i + 1;
+        e.position = rank;
+        prevTot = e.totalObtained;
+      });
+
+      if (failedStudentsGetPosition) {
+        const failing = classEntries.filter(function (e) { return !e.isPassed; }).sort(function (a, b) {
+          if (a.isAllAbsent && !b.isAllAbsent) return 1;
+          if (!a.isAllAbsent && b.isAllAbsent) return -1;
+          return b.totalObtained - a.totalObtained || b.pct - a.pct;
+        });
+        let failRank = passing.length;
+        let prevFailTot;
+        failing.forEach(function (e, i) {
+          if (e.totalObtained !== prevFailTot) failRank = passing.length + i + 1;
+          e.position = failRank;
+          prevFailTot = e.totalObtained;
+        });
+      }
+
+      classEntries.forEach(function (e) {
+        computedTermMetrics.set(e.sid + '|' + termIdx, e);
+      });
+    });
+  });
+
+  const annualBySid = new Map();
+  sortedStudents.forEach(function (stu) {
+    const sid = String(stu.Student_ID || '').trim();
+    if (!sid) return;
+    const termEntries = [];
+    terms.forEach(function (_termName, tIdx) {
+      const entry = computedTermMetrics.get(sid + '|' + tIdx);
+      if (entry) termEntries.push(entry);
+    });
+    if (!termEntries.length) return;
+    let annObt = 0;
+    let annMax = 0;
+    let allPassed = true;
+    let allAbsent = true;
+    termEntries.forEach(function (e) {
+      annObt += Number(e.totalObtained || 0);
+      annMax += Number(e.totalMax || 0);
+      if (!e.isPassed) allPassed = false;
+      if (!e.isAllAbsent) allAbsent = false;
+    });
+    const annPct = annMax > 0 ? Math.round((annObt / annMax) * 1000) / 10 : 0;
+    const annGrade = resolveResultGrade_(annPct, parsedGrades);
+    const annPassed = allPassed && annPct >= overallPassPercent;
+    const annStatus = annPassed ? 'PASS' : (allAbsent ? 'ABSENT' : 'FAIL');
+    annualBySid.set(sid, {
+      totalObtained: annObt,
+      totalMax: annMax,
+      pct: annPct,
+      grade: annGrade,
+      statusLabel: annStatus,
+    });
+  });
+
+  return { computedTermMetrics: computedTermMetrics, annualBySid: annualBySid };
+}
+
+function buildResultRegisterTailRow_(stu, terms, orderedUniqueSubjects, subjectsByClass, computedTermMetrics, annualBySid, prevAnn, stripe) {
+  const sid = String(stu.Student_ID || '').trim();
+  const clsName = String(stu.Class || '').trim();
+  const classSubsForStu = (subjectsByClass[clsName] && subjectsByClass[clsName].length) ? subjectsByClass[clsName] : DEFAULT_SUBJECTS;
+  const classSubSetForStu = new Set(classSubsForStu.map(function (s) { return String(s.subject || '').trim().toLowerCase(); }));
+
+  const termCells = [];
+  const termBgs = [];
+  const termFgs = [];
+
+  terms.forEach(function (_termName, tIdx) {
+    const res = computedTermMetrics.get(sid + '|' + tIdx);
+    if (!res) {
+      orderedUniqueSubjects.forEach(function (subName) {
+        if (!classSubSetForStu.has(subName.toLowerCase())) {
+          termCells.push('N/A');
+          termBgs.push('#E2E8F0');
+          termFgs.push('#64748B');
+        } else {
+          termCells.push('');
+          termBgs.push(stripe ? '#FFFFFF' : '#F8FAFC');
+          termFgs.push('#0F172A');
+        }
+      });
+      for (let i = 0; i < 6; i += 1) {
+        termCells.push('');
+        termBgs.push(stripe ? '#FFFFFF' : '#F8FAFC');
+        termFgs.push('#0F172A');
+      }
+    } else {
+      orderedUniqueSubjects.forEach(function (subName) {
+        if (!classSubSetForStu.has(subName.toLowerCase())) {
+          termCells.push('N/A');
+          termBgs.push('#E2E8F0');
+          termFgs.push('#64748B');
+          return;
+        }
+        const subInfo = res.subValues[subName.toLowerCase()];
+        if (!subInfo) {
+          termCells.push('');
+          termBgs.push('#F8FAFC');
+          termFgs.push('#64748B');
+        } else if (subInfo.absent) {
+          termCells.push('AB');
+          termBgs.push('#FEF3C7');
+          termFgs.push('#92400E');
+        } else {
+          termCells.push(subInfo.display);
+          termBgs.push(subInfo.failed ? '#FEE2E2' : (stripe ? '#F8FAFC' : '#FFFFFF'));
+          termFgs.push(subInfo.failed ? '#991B1B' : '#0F172A');
+        }
+      });
+      termCells.push(res.totalObtained, res.totalMax, res.pct, res.grade, res.position, res.statusLabel);
+      const statusCellBg = res.statusLabel === 'PASS' ? '#DCFCE7' : (res.statusLabel === 'ABSENT' ? '#FEF3C7' : '#FECACA');
+      const statusCellFg = res.statusLabel === 'PASS' ? '#166534' : (res.statusLabel === 'ABSENT' ? '#92400E' : '#991B1B');
+      termBgs.push('#DBEAFE', '#F1F5F9', '#FEF9C3', '#E0E7FF', '#F3E8FF', statusCellBg);
+      termFgs.push('#1E40AF', '#334155', '#854D0E', '#3730A3', '#6B21A8', statusCellFg);
+    }
+
+    termCells.push('');
+    termBgs.push('#000000');
+    termFgs.push('#000000');
+  });
+
+  const curAnn = annualBySid.get(sid);
+  const annualTailCells = [];
+  const annualTailBgs = [];
+  const annualTailFgs = [];
+  if (!curAnn) {
+    for (let k = 0; k < 5; k += 1) {
+      annualTailCells.push('');
+      annualTailBgs.push(stripe ? '#FFFFFF' : '#F8FAFC');
+      annualTailFgs.push('#0F172A');
+    }
+  } else {
+    annualTailCells.push(curAnn.totalObtained, curAnn.totalMax, curAnn.pct, curAnn.grade, curAnn.statusLabel);
+    const annStatusBg = curAnn.statusLabel === 'PASS' ? '#DCFCE7' : (curAnn.statusLabel === 'ABSENT' ? '#FEF3C7' : '#FECACA');
+    const annStatusFg = curAnn.statusLabel === 'PASS' ? '#166534' : (curAnn.statusLabel === 'ABSENT' ? '#92400E' : '#991B1B');
+    annualTailBgs.push('#DBEAFE', '#F1F5F9', '#FEF9C3', '#E0E7FF', annStatusBg);
+    annualTailFgs.push('#1E40AF', '#334155', '#854D0E', '#3730A3', annStatusFg);
+  }
+
+  return {
+    termCells: termCells,
+    termBgs: termBgs,
+    termFgs: termFgs,
+    prevCell: prevAnn ? prevAnn.pct : '',
+    prevBg: prevAnn ? '#ECFEFF' : (stripe ? '#FFFFFF' : '#F8FAFC'),
+    prevFg: prevAnn ? '#155E75' : '#64748B',
+    annualTailCells: annualTailCells,
+    annualTailBgs: annualTailBgs,
+    annualTailFgs: annualTailFgs,
+  };
+}
+
+function buildSubjectsLookup_(subjectsRows, allMarksRows, students, classOrderMap) {
+  const subjectsByClass = {};
+  const orderedUniqueSubjects = [];
+  const seenSubLower = new Set();
+  const addOrderedSubject = function (subName) {
+    const s = String(subName || '').trim();
+    if (!s) return;
+    const lower = s.toLowerCase();
+    if (!seenSubLower.has(lower)) {
+      seenSubLower.add(lower);
+      orderedUniqueSubjects.push(s);
+    }
+  };
+
+  const sortedSubRows = subjectsRows.slice().sort(function (a, b) {
+    const ca = classOrderMap[String(a.Class || '')] !== undefined ? classOrderMap[String(a.Class || '')] : 999;
+    const cb = classOrderMap[String(b.Class || '')] !== undefined ? classOrderMap[String(b.Class || '')] : 999;
+    if (ca !== cb) return ca - cb;
+    return (Number(a.Order || 999)) - (Number(b.Order || 999));
+  });
+
+  sortedSubRows.forEach(function (row) {
+    const cls = String(row.Class || '').trim();
+    const sub = String(row.Subject || '').trim();
+    if (!cls || !sub) return;
+    if (!subjectsByClass[cls]) subjectsByClass[cls] = [];
+    subjectsByClass[cls].push({
+      subject: sub,
+      maxWritten: (row.Max_Written !== undefined && row.Max_Written !== '' && row.Max_Written !== null) ? Number(row.Max_Written) : 100,
+      maxOral: (row.Max_Oral !== undefined && row.Max_Oral !== '' && row.Max_Oral !== null) ? Number(row.Max_Oral) : 0,
+    });
+    addOrderedSubject(sub);
+  });
+  const usesDefaultSubjects = students.some(function (stu) {
+    const cls = String(stu.Class || '').trim();
+    return cls && !(subjectsByClass[cls] && subjectsByClass[cls].length);
+  });
+  allMarksRows.forEach(function (m) { addOrderedSubject(m.Subject); });
+  if (!orderedUniqueSubjects.length || usesDefaultSubjects) {
+    DEFAULT_SUBJECTS.forEach(function (s) { addOrderedSubject(s.subject); });
+  }
+  return { subjectsByClass: subjectsByClass, orderedUniqueSubjects: orderedUniqueSubjects };
+}
+
+function syncYearlyMarksSheet_(yearArg, preloaded, customTabName) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return null;
+    const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
+    const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: false, includeMarksData: true });
+
+    const settingsObj = data.settings || {};
+    const curYr = getCurrentYearInTz_(tz);
+    const defaultSessionFallback = normalizeSessionLabel_(settingsObj.sessionLabel || settingsObj.session || curYr, tz);
+    const fallbackYrNum = extractMarksYear_(defaultSessionFallback, curYr);
+    const parsedYearArg = (yearArg !== null && yearArg !== undefined && yearArg !== '') ? Number(yearArg) : null;
+    const targetYear = (parsedYearArg !== null && Number.isFinite(parsedYearArg) && parsedYearArg >= 2024) ? parsedYearArg : fallbackYrNum;
+    const tabName = customTabName || resultRegisterTabName_(targetYear);
+    let sheet = ss.getSheetByName(tabName);
+    if (!sheet && !customTabName) {
+      const legacyMarks = ss.getSheetByName('Marks ' + targetYear);
+      if (legacyMarks) {
+        safeCall_(legacyMarks, 'setName', [tabName]);
+        sheet = legacyMarks;
+      }
+    }
+    if (!sheet) sheet = ss.insertSheet(tabName);
+
+    const parsedTerms = parseJsonSetting(settingsObj.termNames, ['1st', '2nd', 'Final']);
+    const terms = [];
+    (Array.isArray(parsedTerms) && parsedTerms.length ? parsedTerms : ['1st', '2nd', 'Final']).forEach(function (t) {
+      const clean = String(t || '').trim();
+      if (clean && terms.indexOf(clean) < 0) terms.push(clean);
+    });
+
+    const allMarksRows = Array.isArray(data.marks) ? data.marks : records(sheetFor('Marks'));
+    const subjectsRows = Array.isArray(data.subjectsConfig) ? data.subjectsConfig : records(sheetFor('Subjects_Config'));
+    const defaultSession = normalizeSessionLabel_(settingsObj.sessionLabel || settingsObj.session || curYr, tz);
+    const fallbackYear = extractMarksYear_(defaultSession, curYr);
+
+    const marksRows = targetYear !== null
+      ? allMarksRows.filter(function (m) { return extractMarksYear_(normalizeSessionLabel_(m.Session, tz) || defaultSession, fallbackYear) === targetYear; })
+      : allMarksRows;
+
+    marksRows.forEach(function (m) {
+      const t = String(m.Term_Type || '').trim();
+      if (t && !terms.some(function (x) { return x.toLowerCase() === t.toLowerCase(); })) {
+        terms.push(t);
+      }
+    });
+
+    const classOrderMap = {};
+    data.classOrderList.forEach(function (c, idx) { classOrderMap[c] = idx; });
+
+    const subLookup = buildSubjectsLookup_(subjectsRows, allMarksRows, data.students, classOrderMap);
+    const subjectsByClass = subLookup.subjectsByClass;
+    const orderedUniqueSubjects = subLookup.orderedUniqueSubjects;
+
+    const parsedGrades = parseJsonSetting(settingsObj.grades || settingsObj.Grade_Bands, null);
+    const overallPassPercent = Number(settingsObj.overallPassPercentage ?? settingsObj.passPercentage ?? 33);
+    const subjectPassPercent = Number(settingsObj.defaultSubjectPassPercent ?? settingsObj.subjectPassPercentage ?? 33);
+    const failedStudentsGetPosition = String(settingsObj.failedStudentsGetPosition) === 'true';
+    const absentRule = String(settingsObj.absentRule || 'zero');
+    const oralByClass = parseJsonSetting(settingsObj.oralMarksEnabledByClass, {});
+    const classAcademicYears = parseJsonSetting(settingsObj.classAcademicYears, {});
+
+    const sortedStudents = data.students.slice().sort(function (a, b) {
+      const sa = String(a.Status || 'Active') === 'Active' ? 0 : 1;
+      const sb = String(b.Status || 'Active') === 'Active' ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      const ca = classOrderMap[String(a.Class || '')] !== undefined ? classOrderMap[String(a.Class || '')] : 999;
+      const cb = classOrderMap[String(b.Class || '')] !== undefined ? classOrderMap[String(b.Class || '')] : 999;
+      if (ca !== cb) return ca - cb;
+      const ra = Number(a.Roll_No) || 999999;
+      const rb = Number(b.Roll_No) || 999999;
+      if (ra !== rb) return ra - rb;
+      return String(a.Student_ID || '').localeCompare(String(b.Student_ID || ''), undefined, { numeric: true });
+    });
+
+    const effectiveDefaultSession = targetYear !== null ? (targetYear + '-' + String(targetYear + 1).slice(-2)) : defaultSession;
+    const effectiveClassYears = {};
+    Object.keys(classAcademicYears || {}).forEach(function (cls) {
+      if (targetYear === null || extractMarksYear_(classAcademicYears[cls], fallbackYear) === targetYear) {
+        effectiveClassYears[cls] = classAcademicYears[cls];
+      }
+    });
+
+    const metrics = computeMarksMetricsForSet_(
+      marksRows,
+      terms,
+      sortedStudents,
+      subjectsByClass,
+      effectiveClassYears,
+      effectiveDefaultSession,
+      oralByClass,
+      overallPassPercent,
+      subjectPassPercent,
+      parsedGrades,
+      failedStudentsGetPosition,
+      absentRule,
+      tz
+    );
+    const computedTermMetrics = metrics.computedTermMetrics;
+    const annualBySid = metrics.annualBySid;
+
+    const prevRefYear = (targetYear !== null ? targetYear : fallbackYear) - 1;
+    const prevMarksRows = allMarksRows.filter(function (m) {
+      return extractMarksYear_(normalizeSessionLabel_(m.Session, tz) || defaultSession, fallbackYear) === prevRefYear;
+    });
+    const prevMetrics = prevMarksRows.length
+      ? computeMarksMetricsForSet_(
+        prevMarksRows,
+        terms,
+        sortedStudents,
+        subjectsByClass,
+        {},
+        prevRefYear + '-' + String(prevRefYear + 1).slice(-2),
+        oralByClass,
+        overallPassPercent,
+        subjectPassPercent,
+        parsedGrades,
+        failedStudentsGetPosition,
+        absentRule,
+        tz
+      )
+      : { annualBySid: new Map() };
+    const prevAnnualBySid = prevMetrics.annualBySid;
+
+    const termSpan = orderedUniqueSubjects.length + 6;
+    const annualSpan = 6;
+    const TOTAL_COLS = 8 + terms.length * (termSpan + 1) + annualSpan;
+    const termStartCol = function (tIdx) {
+      return 9 + tIdx * (termSpan + 1);
+    };
+    const annualStartCol = 9 + terms.length * (termSpan + 1);
+
+    const sessionSpanText = formatRegisterSessionLabel_(targetYear !== null ? targetYear : fallbackYrNum, settingsObj, tz);
+    const baseHeaders = ['Status', 'Reg. No.', 'Student Name', 'Sex', "Father's Name", 'Family ID', 'Roll No.', 'Class'];
+    const bannerTitle = targetYear !== null
+      ? ('AMS MODEL SCHOOL — RESULT REGISTER ' + targetYear + ' (SESSION ' + sessionSpanText + ')')
+      : ('AMS MODEL SCHOOL — RESULT REGISTER (SESSION ' + sessionSpanText + ')');
+    const row1 = [bannerTitle, '', '', '', '', '', '', ''];
+    const lastDataRow = Math.max(4, 3 + sortedStudents.length);
+    const activeCount = sortedStudents.filter(function (s) { return String(s.Status || 'Active') === 'Active'; }).length;
+    const row2 = [
+      sortedStudents.length ? 'Active: ' + activeCount : 'Active: 0',
+      sortedStudents.length ? '=COUNTA(B4:B' + lastDataRow + ')' : 0,
+      'SESSION ' + sessionSpanText + ' · TERM AVERAGES & PASS COUNT',
+      '', '', '', '', '',
+    ];
+    const row3 = baseHeaders.slice();
+
+    terms.forEach(function (termName, tIdx) {
+      const sc = termStartCol(tIdx);
+      const tLabels = orderedUniqueSubjects.concat(['Obt.', 'Max', '%', 'Grade', 'Pos', 'Result']);
+      tLabels.forEach(function (lbl) {
+        row3.push(lbl);
+      });
+      row1.push(formatTermBannerLabel_(termName));
+      for (let i = 1; i < tLabels.length; i += 1) row1.push('');
+
+      for (let i = 0; i < orderedUniqueSubjects.length + 3; i += 1) {
+        const colLet = getColLetter_(sc + i);
+        row2.push(sortedStudents.length ? '=IFERROR(ROUND(AVERAGE(' + colLet + '4:' + colLet + lastDataRow + '),1),0)' : 0);
+      }
+      const resLet = getColLetter_(sc + orderedUniqueSubjects.length + 5);
+      row2.push('AVG', 'PASS:', sortedStudents.length ? '=COUNTIF(' + resLet + '4:' + resLet + lastDataRow + ',"PASS")' : 0);
+
+      row1.push('');
+      row2.push('');
+      row3.push('');
+    });
+
+    const annualLabels = ['Prev Yr %', 'Annual Obt.', 'Annual Max', 'Annual %', 'Annual Grade', 'Annual Status'];
+    annualLabels.forEach(function (lbl) {
+      row3.push(lbl);
+    });
+    row1.push('ANNUAL LINK (' + sessionSpanText + ')');
+    for (let a = 1; a < annualSpan; a += 1) row1.push('');
+    for (let j = 0; j < 4; j += 1) {
+      const annColLet = getColLetter_(annualStartCol + j);
+      row2.push(sortedStudents.length ? '=IFERROR(ROUND(AVERAGE(' + annColLet + '4:' + annColLet + lastDataRow + '),1),0)' : 0);
+    }
+    const annStatusLet = getColLetter_(annualStartCol + 5);
+    row2.push('PASS:', sortedStudents.length ? '=COUNTIF(' + annStatusLet + '4:' + annStatusLet + lastDataRow + ',"PASS")' : 0);
+
+    const isDividerCol = function (zeroColIdx) {
+      if (zeroColIdx < 8 || zeroColIdx >= annualStartCol - 1) return false;
+      const offset = zeroColIdx - 8;
+      return offset % (termSpan + 1) === termSpan;
+    };
+
+    const grid = [row1, row2, row3];
+    const row1Bg = [];
+    const row2Bg = [];
+    const row3Bg = [];
+    const row1Fg = [];
+    const row2Fg = [];
+    const row3Fg = [];
+    for (let c = 0; c < TOTAL_COLS; c += 1) {
+      const isDiv = isDividerCol(c);
+      row1Bg.push('#000000');
+      row2Bg.push(isDiv ? '#000000' : '#991B1B');
+      row3Bg.push(isDiv ? '#000000' : '#0F172A');
+      row1Fg.push('#FFFFFF');
+      row2Fg.push('#FFFFFF');
+      row3Fg.push('#FFFFFF');
+    }
+    const bgGrid = [row1Bg, row2Bg, row3Bg];
+    const fgGrid = [row1Fg, row2Fg, row3Fg];
+
+    sortedStudents.forEach(function (stu, idx) {
+      const sid = String(stu.Student_ID || '').trim();
+      const status = String(stu.Status || 'Active');
+      const rawSex = String(stu.Sex || '').trim();
+      const shortSex = /^f/i.test(rawSex) ? 'F' : (/^m/i.test(rawSex) ? 'M' : rawSex);
+      const stripe = idx % 2 === 0;
+      const identityBg = stripe ? '#FEF3C7' : '#FFFBEB';
+      const statusBg = status === 'Active' ? '#16A34A' : (status === 'Passed Out' ? '#D97706' : '#DC2626');
+      const sexBg = shortSex === 'M' ? '#1D4ED8' : (shortSex === 'F' ? '#DC2626' : identityBg);
+      const sexFg = (shortSex === 'M' || shortSex === 'F') ? '#FFFFFF' : '#0F172A';
+
+      const tail = buildResultRegisterTailRow_(
+        stu,
+        terms,
+        orderedUniqueSubjects,
+        subjectsByClass,
+        computedTermMetrics,
+        annualBySid,
+        prevAnnualBySid.get(sid),
+        stripe
+      );
+
+      const dataRow = [
+        status,
+        sid,
+        stu.Name || '',
+        shortSex,
+        stu.Father_Name || '',
+        String(stu.Family_ID || ''),
+        String(stu.Roll_No || ''),
+        String(stu.Class || ''),
+      ].concat(tail.termCells, [tail.prevCell], tail.annualTailCells);
+
+      const rowBg = [statusBg, identityBg, identityBg, sexBg, identityBg, identityBg, identityBg, identityBg]
+        .concat(tail.termBgs, [tail.prevBg], tail.annualTailBgs);
+      const rowFg = ['#FFFFFF', '#0F172A', '#0F172A', sexFg, '#0F172A', '#0F172A', '#0F172A', '#0F172A']
+        .concat(tail.termFgs, [tail.prevFg], tail.annualTailFgs);
+
+      grid.push(dataRow);
+      bgGrid.push(rowBg);
+      fgGrid.push(rowFg);
+    });
+
+    const existingLastRow = sheet.getLastRow();
+    const existingLastCol = sheet.getLastColumn();
+    if (existingLastRow > 0 && existingLastCol > TOTAL_COLS) {
+      const staleColsRange = sheet.getRange(1, TOTAL_COLS + 1, existingLastRow, existingLastCol - TOTAL_COLS);
+      safeCall_(staleColsRange, 'breakApart', []);
+      staleColsRange.clearContent();
+      safeCall_(staleColsRange, 'setBackground', ['#FFFFFF']);
+    }
+    if (existingLastRow > grid.length) {
+      sheet.getRange(grid.length + 1, 1, existingLastRow - grid.length, Math.max(TOTAL_COLS, existingLastCol)).clearContent();
+    }
+    sheet.getRange(1, 1, grid.length, TOTAL_COLS).setValues(grid);
+
+    safeCall_(sheet, 'setFrozenRows', [3]);
+    safeCall_(sheet, 'setFrozenColumns', [8]);
+    safeCall_(sheet, 'setTabColor', [targetYear === null ? '#4F46E5' : (targetYear === curYr ? '#0D9488' : '#0284C7')]);
+    const existingFilter = safeCall_(sheet, 'getFilter', []);
+    if (existingFilter) {
+      const filterRange = safeCall_(existingFilter, 'getRange', []);
+      if (!filterRange || safeCall_(filterRange, 'getRow', []) !== 3) {
+        safeCall_(existingFilter, 'remove', []);
+      }
+    }
+    if (!safeCall_(sheet, 'getFilter', [])) {
+      safeCall_(sheet.getRange(3, 1, 1, TOTAL_COLS), 'createFilter', []);
+    }
+
+    const fullRange = sheet.getRange(1, 1, grid.length, TOTAL_COLS);
+    safeCall_(fullRange, 'setBackgrounds', [bgGrid]);
+    safeCall_(fullRange, 'setFontColors', [fgGrid]);
+    safeCall_(fullRange, 'setVerticalAlignment', ['middle']);
+    safeCall_(fullRange, 'setFontSize', [10]);
+    safeCall_(fullRange, 'setBorder', [true, true, true, true, true, true, '#334155', null]);
+
+    safeCall_(sheet, 'setRowHeight', [1, 36]);
+    safeCall_(sheet, 'setRowHeight', [2, 28]);
+    safeCall_(sheet, 'setRowHeight', [3, 28]);
+    safeCall_(sheet.getRange(1, 1, 3, TOTAL_COLS), 'setFontWeight', ['bold']);
+    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setFontSize', [17]);
+    safeCall_(sheet.getRange(1, 1, 1, TOTAL_COLS), 'setHorizontalAlignment', ['center']);
+
+    safeCall_(sheet.getRange(1, 1, 2, TOTAL_COLS), 'breakApart', []);
+    safeCall_(sheet.getRange(1, 1, 1, 8), 'mergeAcross', []);
+    safeCall_(sheet.getRange(1, 1, 1, 8), 'setFontSize', [12]);
+    terms.forEach(function (_termName, tIdx) {
+      const sc = termStartCol(tIdx);
+      safeCall_(sheet.getRange(1, sc, 1, termSpan), 'mergeAcross', []);
+    });
+    safeCall_(sheet.getRange(1, annualStartCol, 1, annualSpan), 'mergeAcross', []);
+
+    const idWidths = [74, 82, 180, 44, 180, 82, 62, 72];
+    idWidths.forEach(function (w, idx) { safeCall_(sheet, 'setColumnWidth', [idx + 1, w]); });
+    terms.forEach(function (_termName, tIdx) {
+      const sc = termStartCol(tIdx);
+      orderedUniqueSubjects.forEach(function (_s, sIdx) {
+        safeCall_(sheet, 'setColumnWidth', [sc + sIdx, 68]);
+        safeCall_(sheet.getRange(2, sc + sIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
+      });
+      const tailWidths = [62, 58, 56, 56, 50, 74];
+      tailWidths.forEach(function (w, off) {
+        const colIdx = sc + orderedUniqueSubjects.length + off;
+        safeCall_(sheet, 'setColumnWidth', [colIdx, w]);
+        safeCall_(sheet.getRange(2, colIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
+      });
+      safeCall_(sheet.getRange(2, sc + orderedUniqueSubjects.length + 2, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+      safeCall_(sheet.getRange(1, sc + termSpan, 1, 1), 'setBackground', ['#000000']);
+      safeCall_(sheet, 'setColumnWidth', [sc + termSpan, 10]);
+    });
+
+    const annWidths = [68, 76, 76, 68, 80, 88];
+    annWidths.forEach(function (w, off) {
+      const colIdx = annualStartCol + off;
+      safeCall_(sheet, 'setColumnWidth', [colIdx, w]);
+      safeCall_(sheet.getRange(2, colIdx, grid.length - 1, 1), 'setHorizontalAlignment', ['center']);
+    });
+    safeCall_(sheet.getRange(2, annualStartCol, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+    safeCall_(sheet.getRange(2, annualStartCol + 3, grid.length - 1, 1), 'setNumberFormat', ['0.0']);
+
+    if (sortedStudents.length > 0) {
+      safeCall_(sheet.getRange(4, 2, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+      safeCall_(sheet.getRange(4, 6, sortedStudents.length, 1), 'setNumberFormat', ['@']);
+      safeCall_(sheet.getRange(4, 1, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setFontWeight', ['bold']);
+      safeCall_(sheet.getRange(4, 4, sortedStudents.length, 1), 'setHorizontalAlignment', ['center']);
+    }
+    return tabName;
+  } catch (ignored) {
+    return null;
+  }
+}
+
+function deleteLegacyResultRegisterSheet_(ss) {
+  try {
+    const targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+    if (!targetSs) return false;
+    const legacy = targetSs.getSheetByName('Result_Register');
+    if (legacy && targetSs.getSheets().length > 1) {
+      targetSs.deleteSheet(legacy);
+      return true;
+    }
+  } catch (ignored) {}
+  return false;
+}
+
+function syncResultRegisterSheet_(preloaded) {
+  deleteLegacyResultRegisterSheet_();
+  return syncAllTargetMarksSheets_(preloaded);
+}
+
+function syncAllTargetMarksSheets_(preloaded) {
+  const tz = (preloaded && preloaded.tz) || getSheetTimeZone_();
+  const data = preloaded || buildYearlyPreloadedData_(tz, { includeFeeData: false, includeMarksData: true });
+  const settingsObj = data.settings || {};
+  const curYr = getCurrentYearInTz_(tz);
+  const defaultSession = normalizeSessionLabel_(settingsObj.sessionLabel || settingsObj.session || '', tz);
+  const fallbackYear = extractMarksYear_(defaultSession, curYr);
+  const extraYears = [];
+  if (defaultSession) extraYears.push(fallbackYear);
+  const classYears = parseJsonSetting(settingsObj.classAcademicYears, {});
+  if (classYears && typeof classYears === 'object') {
+    Object.keys(classYears).forEach(function (cls) {
+      const yr = extractMarksYear_(classYears[cls], fallbackYear);
+      if (Number.isFinite(yr)) extraYears.push(yr);
+    });
+  }
+  (data.marks || []).forEach(function (m) {
+    if (m && m.Session) {
+      extraYears.push(extractMarksYear_(normalizeSessionLabel_(m.Session, tz), fallbackYear));
+    }
+  });
+  const years = getTargetMarksSheetYears_(tz, extraYears);
+  years.forEach(function (yr) { syncYearlyMarksSheet_(yr, data); });
+  return years;
+}
+
+function syncYearlyMarksIncremental_(savedMarks, tz) {
+  if (!savedMarks || !savedMarks.length) return;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  const timeZone = tz || getSheetTimeZone_();
+  const curYr = getCurrentYearInTz_(timeZone);
+  const settingsObj = settingsMap();
+  const defaultSession = normalizeSessionLabel_(settingsObj.sessionLabel || settingsObj.session || curYr, timeZone);
+  const fallbackYear = extractMarksYear_(defaultSession, curYr);
+
+  const byYear = new Map();
+  savedMarks.forEach(function (m) {
+    if (!m || !m.studentId) return;
+    const yr = extractMarksYear_(normalizeSessionLabel_(m.session || defaultSession, timeZone), fallbackYear);
+    if (!byYear.has(yr)) byYear.set(yr, []);
+    byYear.get(yr).push(m);
+  });
+  if (!byYear.size) return;
+
+  const yearDescriptors = new Map();
+  const needsFullYears = [];
+  const incrementalYears = [];
+
+  byYear.forEach(function (marksList, yr) {
+    const tabName = resultRegisterTabName_(yr);
+    const sheet = ss.getSheetByName(tabName);
+    if (!sheet || sheet.getLastRow() < 4 || sheet.getLastColumn() < 15) {
+      needsFullYears.push(yr);
+      return;
+    }
+    const lastRow = sheet.getLastRow();
+    const lastCol = sheet.getLastColumn();
+    const topRows = sheet.getRange(1, 1, 3, lastCol).getValues();
+    const row1Vals = topRows[0];
+    const row3Vals = topRows[2].map(function (h) { return String(h || '').trim(); });
+    if (row3Vals[0] !== 'Status' || row3Vals[1] !== 'Reg. No.') {
+      needsFullYears.push(yr);
+      return;
+    }
+    const annualIdx = row3Vals.indexOf('Prev Yr %');
+    if (annualIdx < 9) {
+      needsFullYears.push(yr);
+      return;
+    }
+
+    let orderedUniqueSubjects = null;
+    let termSpan = 0;
+    const termBanners = [];
+    let col = 8;
+    let validLayout = true;
+    while (col < annualIdx) {
+      let obtIdx = -1;
+      for (let c = col; c < annualIdx; c += 1) {
+        if (row3Vals[c] === 'Obt.') {
+          obtIdx = c;
+          break;
+        }
+      }
+      if (obtIdx <= col || obtIdx + 5 >= annualIdx) {
+        validLayout = false;
+        break;
+      }
+      if (row3Vals[obtIdx + 1] !== 'Max' || row3Vals[obtIdx + 2] !== '%' || row3Vals[obtIdx + 3] !== 'Grade' || row3Vals[obtIdx + 4] !== 'Pos' || row3Vals[obtIdx + 5] !== 'Result') {
+        validLayout = false;
+        break;
+      }
+      const subsSlice = row3Vals.slice(col, obtIdx);
+      if (!orderedUniqueSubjects) {
+        orderedUniqueSubjects = subsSlice;
+        termSpan = orderedUniqueSubjects.length + 6;
+      } else if (subsSlice.length !== orderedUniqueSubjects.length) {
+        validLayout = false;
+        break;
+      }
+      termBanners.push(String(row1Vals[col] || '').trim().toUpperCase());
+      col = col + termSpan + 1;
+    }
+    if (!validLayout || !orderedUniqueSubjects || !termBanners.length) {
+      needsFullYears.push(yr);
+      return;
+    }
+
+    const idColValues = sheet.getRange(4, 2, lastRow - 3, 1).getValues();
+    const rowBySid = new Map();
+    for (let i = 0; i < idColValues.length; i += 1) {
+      const sid = String(idColValues[i][0] || '').trim();
+      if (sid && !rowBySid.has(sid)) rowBySid.set(sid, i + 4);
+    }
+
+    const subSetLower = new Set(orderedUniqueSubjects.map(function (s) { return s.toLowerCase(); }));
+    const touchedClasses = new Set();
+    const touchedStudentIds = new Set();
+    for (let k = 0; k < marksList.length; k += 1) {
+      const item = marksList[k];
+      const sid = String(item.studentId || '').trim();
+      if (!rowBySid.has(sid)) {
+        needsFullYears.push(yr);
+        return;
+      }
+      if (!subSetLower.has(String(item.subject || '').trim().toLowerCase())) {
+        needsFullYears.push(yr);
+        return;
+      }
+      const bannerExpected = formatTermBannerLabel_(item.term || '');
+      if (termBanners.indexOf(bannerExpected) < 0) {
+        needsFullYears.push(yr);
+        return;
+      }
+      const cls = String(item.className || item.Class || '').trim();
+      if (cls) touchedClasses.add(cls);
+      touchedStudentIds.add(sid);
+    }
+
+    incrementalYears.push(yr);
+    yearDescriptors.set(yr, {
+      sheet: sheet,
+      orderedUniqueSubjects: orderedUniqueSubjects,
+      termBanners: termBanners,
+      annualIdx: annualIdx,
+      rowBySid: rowBySid,
+      touchedClasses: touchedClasses,
+      touchedStudentIds: touchedStudentIds,
+    });
+  });
+
+  if (!needsFullYears.length && !incrementalYears.length) return;
+
+  const allStudents = records(sheetFor('Students'));
+  const allMarksRows = records(sheetFor('Marks'));
+  const subjectsRows = records(sheetFor('Subjects_Config'));
+
+  const classOrderMap = {};
+  const customOrder = parseJsonSetting(settingsObj.classOrder, []);
+  const classOrderList = [];
+  SCHOOL_CLASSES.concat(Array.isArray(customOrder) ? customOrder : []).forEach(function (c) {
+    if (c && classOrderList.indexOf(c) < 0) classOrderList.push(c);
+  });
+  classOrderList.forEach(function (c, idx) { classOrderMap[c] = idx; });
+
+  if (needsFullYears.length) {
+    const familyRows = records(sheetFor('Families'));
+    const familiesById = {};
+    familyRows.forEach(function (fam) { familiesById[String(fam.Family_ID || '')] = fam.Father_Name || ''; });
+    const fullPreloaded = {
+      tz: timeZone,
+      settings: settingsObj,
+      classOrderList: classOrderList,
+      students: allStudents.map(function (r) { return Object.assign({}, r, { Father_Name: familiesById[String(r.Family_ID || '')] || '' }); }),
+      bills: [],
+      payments: [],
+      marks: allMarksRows,
+      subjectsConfig: subjectsRows,
+    };
+    needsFullYears.forEach(function (yr) { syncYearlyMarksSheet_(yr, fullPreloaded); });
+  }
+
+  if (!incrementalYears.length) return;
+
+  const parsedTerms = parseJsonSetting(settingsObj.termNames, ['1st', '2nd', 'Final']);
+  const baseTerms = [];
+  (Array.isArray(parsedTerms) && parsedTerms.length ? parsedTerms : ['1st', '2nd', 'Final']).forEach(function (t) {
+    const clean = String(t || '').trim();
+    if (clean && baseTerms.indexOf(clean) < 0) baseTerms.push(clean);
+  });
+  const parsedGrades = parseJsonSetting(settingsObj.grades || settingsObj.Grade_Bands, null);
+  const overallPassPercent = Number(settingsObj.overallPassPercentage ?? settingsObj.passPercentage ?? 33);
+  const subjectPassPercent = Number(settingsObj.defaultSubjectPassPercent ?? settingsObj.subjectPassPercentage ?? 33);
+  const failedStudentsGetPosition = String(settingsObj.failedStudentsGetPosition) === 'true';
+  const absentRule = String(settingsObj.absentRule || 'zero');
+  const oralByClass = parseJsonSetting(settingsObj.oralMarksEnabledByClass, {});
+  const classAcademicYears = parseJsonSetting(settingsObj.classAcademicYears, {});
+  const subLookup = buildSubjectsLookup_(subjectsRows, allMarksRows, allStudents, classOrderMap);
+  const subjectsByClass = subLookup.subjectsByClass;
+
+  incrementalYears.forEach(function (yr) {
+    const desc = yearDescriptors.get(yr);
+    const sheet = desc.sheet;
+    const yearMarks = allMarksRows.filter(function (m) {
+      return extractMarksYear_(normalizeSessionLabel_(m.Session, timeZone) || defaultSession, fallbackYear) === yr;
+    });
+
+    const termCandidates = baseTerms.slice();
+    yearMarks.forEach(function (m) {
+      const t = String(m.Term_Type || '').trim();
+      if (t && !termCandidates.some(function (x) { return x.toLowerCase() === t.toLowerCase(); })) {
+        termCandidates.push(t);
+      }
+    });
+    const orderedTerms = desc.termBanners.map(function (bannerUpper) {
+      const hit = termCandidates.find(function (t) { return formatTermBannerLabel_(t) === bannerUpper; });
+      return hit || bannerUpper.replace(/\s+TERM$/i, '');
+    });
+
+    const affectedStudents = allStudents.filter(function (stu) {
+      return desc.touchedStudentIds.has(String(stu.Student_ID || '').trim())
+        || desc.touchedClasses.has(String(stu.Class || '').trim());
+    });
+    const effectiveDefaultSession = yr + '-' + String(yr + 1).slice(-2);
+    const effectiveClassYears = {};
+    Object.keys(classAcademicYears || {}).forEach(function (cls) {
+      if (extractMarksYear_(classAcademicYears[cls], fallbackYear) === yr) {
+        effectiveClassYears[cls] = classAcademicYears[cls];
+      }
+    });
+
+    const metrics = computeMarksMetricsForSet_(
+      yearMarks,
+      orderedTerms,
+      affectedStudents,
+      subjectsByClass,
+      effectiveClassYears,
+      effectiveDefaultSession,
+      oralByClass,
+      overallPassPercent,
+      subjectPassPercent,
+      parsedGrades,
+      failedStudentsGetPosition,
+      absentRule,
+      timeZone
+    );
+
+    const rowUpdates = [];
+    affectedStudents.forEach(function (stu) {
+      const sid = String(stu.Student_ID || '').trim();
+      const rowNum = desc.rowBySid.get(sid);
+      if (!rowNum) return;
+      const stripe = (rowNum - 4) % 2 === 0;
+      const tail = buildResultRegisterTailRow_(
+        stu,
+        orderedTerms,
+        desc.orderedUniqueSubjects,
+        subjectsByClass,
+        metrics.computedTermMetrics,
+        metrics.annualBySid,
+        null,
+        stripe
+      );
+      rowUpdates.push({ rowNum: rowNum, tail: tail });
+    });
+    rowUpdates.sort(function (a, b) { return a.rowNum - b.rowNum; });
+
+    const termColsCount = desc.annualIdx - 8;
+    const annTailStartCol = desc.annualIdx + 2;
+    let runStartIdx = 0;
+    while (runStartIdx < rowUpdates.length) {
+      let runEndIdx = runStartIdx;
+      while (runEndIdx + 1 < rowUpdates.length && rowUpdates[runEndIdx + 1].rowNum === rowUpdates[runEndIdx].rowNum + 1) {
+        runEndIdx += 1;
+      }
+      const startRow = rowUpdates[runStartIdx].rowNum;
+      const runLen = runEndIdx - runStartIdx + 1;
+      const termValsBatch = [];
+      const termBgsBatch = [];
+      const termFgsBatch = [];
+      const annValsBatch = [];
+      const annBgsBatch = [];
+      const annFgsBatch = [];
+      for (let i = runStartIdx; i <= runEndIdx; i += 1) {
+        const t = rowUpdates[i].tail;
+        termValsBatch.push(t.termCells);
+        termBgsBatch.push(t.termBgs);
+        termFgsBatch.push(t.termFgs);
+        annValsBatch.push(t.annualTailCells);
+        annBgsBatch.push(t.annualTailBgs);
+        annFgsBatch.push(t.annualTailFgs);
+      }
+      if (termColsCount > 0) {
+        const termRange = sheet.getRange(startRow, 9, runLen, termColsCount);
+        termRange.setValues(termValsBatch);
+        safeCall_(termRange, 'setBackgrounds', [termBgsBatch]);
+        safeCall_(termRange, 'setFontColors', [termFgsBatch]);
+      }
+      const annRange = sheet.getRange(startRow, annTailStartCol, runLen, 5);
+      annRange.setValues(annValsBatch);
+      safeCall_(annRange, 'setBackgrounds', [annBgsBatch]);
+      safeCall_(annRange, 'setFontColors', [annFgsBatch]);
+      runStartIdx = runEndIdx + 1;
+    }
+
+    const nextYearSheet = ss.getSheetByName(resultRegisterTabName_(yr + 1));
+    if (nextYearSheet && nextYearSheet.getLastRow() >= 4 && nextYearSheet.getLastColumn() >= 9) {
+      const nextRow3 = nextYearSheet.getRange(3, 1, 1, nextYearSheet.getLastColumn()).getValues()[0].map(function (h) { return String(h || '').trim(); });
+      const prevPctColIdx = nextRow3.indexOf('Prev Yr %');
+      if (prevPctColIdx >= 8) {
+        const nextIdVals = nextYearSheet.getRange(4, 2, nextYearSheet.getLastRow() - 3, 1).getValues();
+        const nextRowBySid = new Map();
+        for (let j = 0; j < nextIdVals.length; j += 1) {
+          const nsid = String(nextIdVals[j][0] || '').trim();
+          if (nsid && !nextRowBySid.has(nsid)) nextRowBySid.set(nsid, j + 4);
+        }
+        desc.touchedStudentIds.forEach(function (sid) {
+          const nextRowNum = nextRowBySid.get(sid);
+          if (!nextRowNum) return;
+          const curAnn = metrics.annualBySid.get(sid);
+          nextYearSheet.getRange(nextRowNum, prevPctColIdx + 1).setValue(curAnn ? curAnn.pct : '');
+        });
+      }
+    }
+  });
+}
+
+function syncYearlyFeeIncremental_(updates, tz) {
+  if (!updates || !updates.length) return;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  const timeZone = tz || getSheetTimeZone_();
+  const byYear = new Map();
+  updates.forEach(function (item) {
+    if (!item || !item.studentId || !item.month) return;
+    const parsed = parseMonthYearPair_(item.month, timeZone);
+    if (!parsed) return;
+    if (!byYear.has(parsed.year)) byYear.set(parsed.year, new Map());
+    byYear.get(parsed.year).set(String(item.studentId) + '|' + parsed.monthIndex, Object.assign({}, item, { monthIndex: parsed.monthIndex }));
+  });
+
+  byYear.forEach(function (entriesMap, year) {
+    const tabName = feeRegisterTabName_(year);
+    let sheet = ss.getSheetByName(tabName);
+    if (!sheet) {
+      const legacySheet = ss.getSheetByName(String(year));
+      if (legacySheet) {
+        safeCall_(legacySheet, 'setName', [tabName]);
+        sheet = legacySheet;
+      }
+    }
+    if (!sheet || sheet.getLastRow() < 4 || String(sheet.getRange(3, 1).getValue() || '').trim() !== 'Status') {
+      syncYearlyFeeSheet_(year);
+      return;
+    }
+    const lastRow = sheet.getLastRow();
+    const idColValues = sheet.getRange(4, 2, lastRow - 3, 1).getValues();
+    const rowBySid = new Map();
+    for (let i = 0; i < idColValues.length; i += 1) {
+      const sid = String(idColValues[i][0] || '').trim();
+      if (sid && !rowBySid.has(sid)) rowBySid.set(sid, i + 4);
+    }
+    let missingStudent = false;
+    const nextYearSheet = ss.getSheetByName(feeRegisterTabName_(year + 1));
+    let nextRowBySid = null;
+    if (nextYearSheet && nextYearSheet.getLastRow() >= 4) {
+      const nextIdColValues = nextYearSheet.getRange(4, 2, nextYearSheet.getLastRow() - 3, 1).getValues();
+      nextRowBySid = new Map();
+      for (let j = 0; j < nextIdColValues.length; j += 1) {
+        const nsid = String(nextIdColValues[j][0] || '').trim();
+        if (nsid && !nextRowBySid.has(nsid)) nextRowBySid.set(nsid, j + 4);
+      }
+    }
+
+    entriesMap.forEach(function (u) {
+      const sidStr = String(u.studentId).trim();
+      const rowNum = rowBySid.get(sidStr);
+      if (!rowNum) {
+        missingStudent = true;
+        return;
+      }
+      const startCol = yearlyFeeMonthStartCol_(u.monthIndex);
+      let payInfo = u.payment;
+      if (payInfo === undefined || payInfo === null) {
+        const existingTail = sheet.getRange(rowNum, startCol + 5, 1, 3).getValues()[0];
+        payInfo = {
+          date: existingTail[0] instanceof Date ? normalizeIsoDate_(existingTail[0], timeZone) : String(existingTail[0] || ''),
+          time: String(existingTail[1] || ''),
+          receivedBy: String(existingTail[2] || ''),
+        };
+      }
+      const tuple = computeYearlyMonthTuple_(u.bill, payInfo);
+      sheet.getRange(rowNum, startCol, 1, 8).setValues([tuple]);
+
+      if (nextYearSheet && nextRowBySid && nextRowBySid.has(sidStr) && u.bill) {
+        let isClosingBillInYear = u.monthIndex === 11;
+        if (!isClosingBillInYear) {
+          isClosingBillInYear = true;
+          const rowSnapshot = sheet.getRange(rowNum, 1, 1, 115).getValues()[0];
+          for (let laterM = u.monthIndex + 1; laterM < 12; laterM += 1) {
+            const feeCell = rowSnapshot[(yearlyFeeMonthStartCol_(laterM) - 1) + 1];
+            if (feeCell !== '' && feeCell !== null && feeCell !== undefined) {
+              isClosingBillInYear = false;
+              break;
+            }
+          }
+        }
+        if (isClosingBillInYear) {
+          const nextRowNum = nextRowBySid.get(sidStr);
+          const janStartCol = yearlyFeeMonthStartCol_(0);
+          const janRow = nextYearSheet.getRange(nextRowNum, janStartCol, 1, 8).getValues()[0];
+          if (janRow[1] === '' || janRow[1] === null || janRow[1] === undefined) {
+            const carryTuple = computeYearlyMonthTuple_(null, null, Number(u.bill.Remaining ?? u.bill.remaining ?? 0) || 0);
+            nextYearSheet.getRange(nextRowNum, janStartCol, 1, 8).setValues([carryTuple]);
+          }
+        }
+      }
+    });
+    if (missingStudent) syncYearlyFeeSheet_(year);
+  });
+}
+
+function syncYearlyStudentRowIncremental_(studentRecord, fatherName, updatedBills, tz) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return;
+  const timeZone = tz || getSheetTimeZone_();
+  const sid = String(studentRecord.Student_ID || '').trim();
+  if (!sid) return;
+  const years = getTargetFeeSheetYears_(timeZone);
+  const rawSex = String(studentRecord.Sex || '').trim();
+  const shortSex = /^f/i.test(rawSex) ? 'F' : (/^m/i.test(rawSex) ? 'M' : rawSex);
+  const idTuple = [
+    String(studentRecord.Status || 'Active'),
+    sid,
+    studentRecord.Name || '',
+    shortSex,
+    fatherName || '',
+    String(studentRecord.Family_ID || ''),
+    String(studentRecord.Roll_No || ''),
+    String(studentRecord.Class || ''),
+  ];
+
+  const syncIdOnVisualSheet = function (tabName) {
+    const sheet = ss.getSheetByName(tabName);
+    if (!sheet || sheet.getLastRow() < 4 || String(sheet.getRange(3, 1).getValue() || '').trim() !== 'Status') return false;
+    const idColValues = sheet.getRange(4, 2, sheet.getLastRow() - 3, 1).getValues();
+    let rowNum = -1;
+    for (let i = 0; i < idColValues.length; i += 1) {
+      if (String(idColValues[i][0] || '').trim() === sid) {
+        rowNum = i + 4;
+        break;
+      }
+    }
+    if (rowNum < 4) return false;
+    sheet.getRange(rowNum, 1, 1, 8).setValues([idTuple]);
+    return true;
+  };
+
+  const needsFullFeeYears = [];
+  const needsFullMarksYears = [];
+  years.forEach(function (year) {
+    if (!syncIdOnVisualSheet(feeRegisterTabName_(year))) needsFullFeeYears.push(year);
+    if (!syncIdOnVisualSheet(resultRegisterTabName_(year))) needsFullMarksYears.push(year);
+  });
+
+  if (needsFullFeeYears.length || needsFullMarksYears.length) {
+    const preloaded = buildYearlyPreloadedData_(timeZone, {
+      includeFeeData: needsFullFeeYears.length > 0,
+      includeMarksData: needsFullMarksYears.length > 0,
+    });
+    needsFullFeeYears.forEach(function (yr) { syncYearlyFeeSheet_(yr, preloaded); });
+    needsFullMarksYears.forEach(function (yr) { syncYearlyMarksSheet_(yr, preloaded); });
+  }
+  deleteLegacyResultRegisterSheet_(ss);
+  if (Array.isArray(updatedBills) && updatedBills.length) {
+    const billUpdates = updatedBills.map(function (b) {
+      return {
+        studentId: sid,
+        month: normalizeMonthLabel_(b.Month_Year || b.month, timeZone),
+        bill: b,
+        payment: null,
+      };
+    });
+    syncYearlyFeeIncremental_(billUpdates, timeZone);
+  }
+}
+
 function migrateLegacySheetNames_(ss, tz) {
   const targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
   if (!targetSs) return [];
@@ -4774,6 +6456,34 @@ function migrateLegacySheetNames_(ss, tz) {
         }
       }
     });
+  });
+
+  targetSs.getSheets().slice().forEach(function (sh) {
+    if (!sh) return;
+    const rawName = String(sh.getName() || '').trim();
+    let match = rawName.match(/^(20\d{2})$/);
+    if (match) {
+      const target = feeRegisterTabName_(match[1]);
+      if (!targetSs.getSheetByName(target)) {
+        safeCall_(sh, 'setName', [target]);
+        migrated.push(rawName + ' -> ' + target);
+      } else if (targetSs.getSheets().length > 1) {
+        safeCall_(targetSs, 'deleteSheet', [sh]);
+        migrated.push(rawName + ' (deleted)');
+      }
+      return;
+    }
+    match = rawName.match(/^Marks\s+(20\d{2})$/i);
+    if (match) {
+      const target = resultRegisterTabName_(match[1]);
+      if (!targetSs.getSheetByName(target)) {
+        safeCall_(sh, 'setName', [target]);
+        migrated.push(rawName + ' -> ' + target);
+      } else if (targetSs.getSheets().length > 1) {
+        safeCall_(targetSs, 'deleteSheet', [sh]);
+        migrated.push(rawName + ' (deleted)');
+      }
+    }
   });
 
   if (migrated.length) {
@@ -4921,10 +6631,11 @@ function deduplicateBackendSheets_(ss, tz) {
   const defSess = normalizeSessionLabel_(rawSettingsMap.sessionLabel || rawSettingsMap.session || getCurrentYearInTz_(timeZone), timeZone);
   dedupeSheetByKeyFn('Marks', function (o, idx) {
     const sid = String(o.Student_ID || '').trim().toLowerCase();
-    const sess = normalizeSessionLabel_(o.Session || defSess, timeZone).toLowerCase();
+    const sess = normalizeSessionLabel_(o.Session || defSess, timeZone);
+    const span = canonicalSessionSpan_(sess, extractMarksYear_(sess, getCurrentYearInTz_(timeZone))).toLowerCase();
     const trm = String(o.Term_Type || '').trim().toLowerCase();
     const sub = String(o.Subject || '').trim().toLowerCase();
-    return (sid && trm && sub) ? [sid, sess, trm, sub].join('|') : ('__row_' + idx);
+    return (sid && trm && sub) ? [sid, span, trm, sub].join('|') : ('__row_' + idx);
   }, function (o) {
     if (o.Class !== undefined) o.Class = String(o.Class || '').trim();
     if (o.Session !== undefined) o.Session = normalizeSessionLabel_(o.Session || defSess, timeZone);
@@ -4936,18 +6647,28 @@ function deduplicateBackendSheets_(ss, tz) {
   return removed;
 }
 
-function cleanupObsoleteVisualSheets_(ss) {
+function cleanupObsoleteVisualSheets_(ss, validYears) {
   const targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
   if (!targetSs) return [];
   const canonicalSet = new Set(Object.keys(SHEET_TAB_NAMES_).map(function (k) { return SHEET_TAB_NAMES_[k]; }));
+  const validYearSet = new Set(Array.isArray(validYears) ? validYears.map(Number).filter(function (y) { return Number.isFinite(y); }) : []);
   const deletedNames = [];
   targetSs.getSheets().slice().forEach(function (sh) {
     if (!sh || targetSs.getSheets().length <= 1) return;
     const rawName = String(sh.getName() || '').trim();
     if (canonicalSet.has(rawName)) return;
+
+    const feeRegMatch = rawName.match(/^Fee Register (20\d{2})$/i);
+    if (feeRegMatch) {
+      if (validYearSet.size === 0 || validYearSet.has(Number(feeRegMatch[1]))) return;
+    }
+    const resRegMatch = rawName.match(/^Result Register (20\d{2})$/i);
+    if (resRegMatch) {
+      if (validYearSet.size === 0 || validYearSet.has(Number(resRegMatch[1]))) return;
+    }
+
     const isRedundantMirror =
-      /^Fee[_ ]Register(?:\s+20\d{2})?$/i.test(rawName) ||
-      /^Result[_ ]Register(?:\s+20\d{2})?$/i.test(rawName) ||
+      /^(?:Fee|Result)_Register(?:\s+20\d{2})?$/i.test(rawName) ||
       /^Marks[_ ]20\d{2}$/i.test(rawName) ||
       /^20\d{2}$/.test(rawName) ||
       /^Sheet[_ ]Check$/i.test(rawName);
@@ -4968,11 +6689,36 @@ function cleanupObsoleteVisualSheets_(ss) {
   return deletedNames;
 }
 
-function reorderSheetsCurrentYearFirst_(ss) {
+function reorderSheetsCurrentYearFirst_(ss, tz) {
   const targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
   if (!targetSs || typeof targetSs.setActiveSheet !== 'function' || typeof targetSs.moveActiveSheet !== 'function') return [];
+  const timeZone = tz || getSheetTimeZone_();
+  const curYr = getCurrentYearInTz_(timeZone);
   const allSheets = targetSs.getSheets().slice();
   if (allSheets.length <= 1) return allSheets.map(function (s) { return s.getName(); });
+
+  const feeYears = [];
+  const resultYears = [];
+  allSheets.forEach(function (s) {
+    const n = String(s.getName() || '').trim();
+    const fm = n.match(/^Fee Register (20\d{2})$/i);
+    if (fm) feeYears.push(Number(fm[1]));
+    const rm = n.match(/^Result Register (20\d{2})$/i);
+    if (rm) resultYears.push(Number(rm[1]));
+  });
+  const allRegYears = Array.from(new Set(feeYears.concat(resultYears)));
+  allRegYears.sort(function (a, b) {
+    const rank = function (yr) {
+      if (yr === curYr) return 0;
+      if (yr === curYr + 1) return 1;
+      if (yr > curYr + 1) return 2;
+      return 3;
+    };
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    return ra === 2 ? (a - b) : (b - a);
+  });
 
   const desiredSheets = [];
   const usedNames = new Set();
@@ -4984,6 +6730,11 @@ function reorderSheetsCurrentYearFirst_(ss) {
       desiredSheets.push(s);
     }
   };
+
+  allRegYears.forEach(function (yr) {
+    pushSheet(targetSs.getSheetByName(feeRegisterTabName_(yr)));
+    pushSheet(targetSs.getSheetByName(resultRegisterTabName_(yr)));
+  });
 
   const coreOrder = [
     'Students',
@@ -5016,7 +6767,7 @@ function reorderSheetsCurrentYearFirst_(ss) {
 }
 
 function markRolloverCompleted_(yr) {
-  const marker = VERSION + ':' + String(yr);
+  const marker = VERSION + ':yearly:' + String(yr);
   try { CacheService.getScriptCache().put('ams-rollover-marker', marker, TOKEN_TTL_SECONDS); } catch (ignored) {}
   const props = getScriptProps_();
   if (props) {
@@ -5027,7 +6778,7 @@ function markRolloverCompleted_(yr) {
 function ensureCurrentYearRollover_(tz, force) {
   const timeZone = tz || getSheetTimeZone_();
   const currentYear = getCurrentYearInTz_(timeZone);
-  const marker = VERSION + ':' + String(currentYear);
+  const marker = VERSION + ':yearly:' + String(currentYear);
   const props = getScriptProps_();
 
   if (!force) {
@@ -5062,6 +6813,13 @@ function ensureCurrentYearRollover_(tz, force) {
         }
       } catch (ignored) {}
     }
+    const feeExists = Boolean(ss.getSheetByName(feeRegisterTabName_(currentYear)));
+    const nextFeeExists = Boolean(ss.getSheetByName(feeRegisterTabName_(currentYear + 1)));
+    const resExists = Boolean(ss.getSheetByName(resultRegisterTabName_(currentYear)));
+    const nextResExists = Boolean(ss.getSheetByName(resultRegisterTabName_(currentYear + 1)));
+    const firstTab = ss.getSheets()[0];
+    const alreadyFirst = Boolean(firstTab && firstTab.getName() === feeRegisterTabName_(currentYear));
+
     const migratedTabs = migrateLegacySheetNames_(ss, timeZone);
     Object.keys(HEADERS).forEach(function (name) {
       const s = findExistingSheetByLogical_(ss, name);
@@ -5071,12 +6829,23 @@ function ensureCurrentYearRollover_(tz, force) {
       }
     });
     const dedupedRows = deduplicateBackendSheets_(ss, timeZone);
-    const removedTabs = cleanupObsoleteVisualSheets_(ss);
+
+    if (!force && !migratedTabs.length && !dedupedRows && feeExists && nextFeeExists && resExists && nextResExists && alreadyFirst) {
+      markRolloverCompleted_(currentYear);
+      return { year: currentYear, ran: false };
+    }
+
+    const pre = buildYearlyPreloadedData_(timeZone, { includeFeeData: true, includeMarksData: true });
+    const fYears = syncAllTargetFeeSheets_(pre);
+    const mYears = syncAllTargetMarksSheets_(pre);
+    const removedTabs = cleanupObsoleteVisualSheets_(ss, fYears.concat(mYears));
     const canonicalOrder = reorderSheetsCurrentYearFirst_(ss, timeZone);
     markRolloverCompleted_(currentYear);
     return {
       year: currentYear,
       ran: true,
+      feeYears: fYears,
+      marksYears: mYears,
       migratedTabs: migratedTabs,
       dedupedRows: dedupedRows,
       removedTabs: removedTabs,
@@ -5111,16 +6880,22 @@ function refreshVisualSheets(identity) {
     const s = findExistingSheetByLogical_(ss, name);
     if (s) applyCleanSheetVisuals_(s, name);
   });
-  const removedTabs = cleanupObsoleteVisualSheets_(ss);
+  const preloaded = buildYearlyPreloadedData_(tz, { includeFeeData: true, includeMarksData: true });
+  const years = syncAllTargetFeeSheets_(preloaded);
+  const marksYears = syncAllTargetMarksSheets_(preloaded);
+  const removedTabs = cleanupObsoleteVisualSheets_(ss, years.concat(marksYears));
   const canonicalTabs = reorderSheetsCurrentYearFirst_(ss, tz);
   markRolloverCompleted_(getCurrentYearInTz_(tz));
   SpreadsheetApp.flush();
-  logActivity(identity || { name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Cleaned duplicates & formatted sheets', 'Canonical Sheets/' + canonicalTabs.length, '', 'Removed tabs: ' + (removedTabs.length ? removedTabs.join(', ') : 'none') + '; migrated: ' + migratedTabs.length + '; deduped rows: ' + dedupedRows + '; pruned audit cols: ' + prunedCols);
+  const feeTabs = years.map(feeRegisterTabName_);
+  const marksTabs = marksYears.map(resultRegisterTabName_);
+  const summaryTabs = feeTabs.concat(marksTabs);
+  logActivity(identity || { name: 'Sheet Menu (Owner)', role: 'Owner' }, 'Refreshed visual sheets', 'Sheets/' + summaryTabs.join(','), '', 'Registers: ' + summaryTabs.join(', ') + '; removed: ' + (removedTabs.length ? removedTabs.join(', ') : 'none') + '; migrated: ' + migratedTabs.length + '; deduped rows: ' + dedupedRows + '; pruned audit cols: ' + prunedCols);
   try {
     const ui = SpreadsheetApp.getUi();
-    ui.alert('Duplicate Cleanup Complete', 'Formatted all 10 canonical sheets (migrated ' + migratedTabs.length + ' tab(s), removed ' + removedTabs.length + ' duplicate tab(s), cleaned ' + dedupedRows + ' duplicate row(s), pruned ' + prunedCols + ' legacy col(s)).', ui.ButtonSet.OK);
+    ui.alert('Visual Sheets Updated', 'Formatted all canonical sheets (migrated ' + migratedTabs.length + ' tab(s), removed ' + removedTabs.length + ' duplicate tab(s), cleaned ' + dedupedRows + ' duplicate row(s), pruned ' + prunedCols + ' legacy col(s)) and refreshed Fee & Result registers (current year first): ' + summaryTabs.join(', ') + '.', ui.ButtonSet.OK);
   } catch (ignored) {}
-  return { refreshed: true, version: VERSION, canonicalTabs: canonicalTabs, removedTabs: removedTabs, migratedTabs: migratedTabs, dedupedRows: dedupedRows, prunedColumns: prunedCols, backfilledNames: backfilledNames };
+  return { refreshed: true, version: VERSION, years: years, marksYears: marksYears, feeTabs: feeTabs, marksTabs: marksTabs, canonicalTabs: canonicalTabs, removedTabs: removedTabs, migratedTabs: migratedTabs, dedupedRows: dedupedRows, prunedColumns: prunedCols, backfilledNames: backfilledNames };
 }
 
 function settingsMap() {

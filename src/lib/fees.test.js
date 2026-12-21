@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateReceivedFromPayments, calculateStudentBill, computeBillPaymentFields, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber } from './fees.js'
+import { calculateClassResults, calculateFamilyBills, calculateGrade, calculateReceivedFromPayments, calculateStudentBill, computeBillPaymentFields, DEFAULT_CLASS_ORDER, DEFAULT_FEE_RATES, DEFAULT_SETTINGS, getPaymentStatus, mergeClassOrder, nextRegistrationNumber, sessionsMatch } from './fees.js'
 
 describe('school fee calculations', () => {
   it('applies 50% tuition discount only to the third sibling by admission order', () => {
@@ -204,5 +204,13 @@ describe('school fee calculations', () => {
     expect(computeBillPaymentFields(1500, 500, false)).toEqual({ received: 500, remaining: 1000, paymentStatus: 'Partial' })
     expect(computeBillPaymentFields(1500, 1500, false)).toEqual({ received: 1500, remaining: 0, paymentStatus: 'Paid' })
     expect(computeBillPaymentFields(0, 0, true)).toEqual({ received: 0, remaining: 0, paymentStatus: 'No Fee' })
+  })
+
+  it('matches short and full session spans (2026-27 <-> 2026-2027) while rejecting different sessions', () => {
+    expect(sessionsMatch('2026-27', '2026-2027')).toBe(true)
+    expect(sessionsMatch('2026-2027', '2026-27')).toBe(true)
+    expect(sessionsMatch('2026-2027', '2026-2027')).toBe(true)
+    expect(sessionsMatch('2025-26', '2026-2027')).toBe(false)
+    expect(sessionsMatch('2027-2028', '2026-27')).toBe(false)
   })
 })

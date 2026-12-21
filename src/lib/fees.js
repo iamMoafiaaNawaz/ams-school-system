@@ -860,10 +860,19 @@ export function sessionsMatch(markSession, targetSession, fallbackSession = '') 
   const mLower = rawMark.toLowerCase()
   const tLower = target.toLowerCase()
   if (mLower === tLower) return true
-  const mYear = rawMark.match(/^(\d{4})(?:-\d{2,4})?$/)
-  const tYear = target.match(/^(\d{4})(?:-\d{2,4})?$/)
-  if (mYear && tYear && mYear[1] === tYear[1]) {
-    if (/^\d{4}$/.test(rawMark) || /^\d{4}$/.test(target)) return true
+  const parseSpan = (val) => {
+    const m = String(val || '').trim().match(/^(\d{4})(?:\s*[-/]\s*(\d{2,4}))?$/)
+    if (!m) return null
+    const start = Number(m[1])
+    if (!m[2]) return { start, end: null }
+    const end = m[2].length === 2 ? (Math.floor(start / 100) * 100 + Number(m[2])) : Number(m[2])
+    return { start, end }
+  }
+  const mSpan = parseSpan(rawMark)
+  const tSpan = parseSpan(target)
+  if (mSpan && tSpan && mSpan.start === tSpan.start) {
+    if (mSpan.end === null || tSpan.end === null) return true
+    if (mSpan.end === tSpan.end) return true
   }
   return false
 }
