@@ -12342,17 +12342,45 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
   )
 }
 
+const LEGACY_URDU_SLIP_NOTE = 'براہِ کرم مقررہ تاریخ تک فیس جمع کروائیں۔'
+
+function formatSlipDate(dateInput) {
+  if (dateInput instanceof Date && !Number.isNaN(dateInput.getTime())) {
+    const day = String(dateInput.getDate()).padStart(2, '0')
+    const shortMonth = new Intl.DateTimeFormat('en', { month: 'short' }).format(dateInput)
+    return `${day} ${shortMonth}, ${dateInput.getFullYear()}`
+  }
+  const text = String(dateInput || '').trim()
+  const match = text.match(/^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$/)
+  if (match) {
+    return `${match[1].padStart(2, '0')} ${match[2]}, ${match[3]}`
+  }
+  return text
+}
+
 export function FeeSlip({ student, bill, settings, month, isReceipt = false, arrearsDetail = '' }) {
-  const printDate = new Date().toLocaleDateString('en-GB')
+  const printDate = formatSlipDate(new Date())
+  const dueDate = formatSlipDate(calculateDueDate(settings.dueDateDay || 18, month))
+  const paperFund = Number(bill.paperFund || 0)
+  const examFee = Number(bill.examFee || 0)
+  const otherCharges = Number(bill.other || 0)
+  const hasBreakdown = bill.tuition !== undefined || bill.paperFund !== undefined || bill.examFee !== undefined || bill.other !== undefined
+  const monthlyFee = hasBreakdown
+    ? Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
+    : Number(bill.charges || 0)
   const charges = bill.charges !== undefined
     ? Number(bill.charges)
-    : Math.max(0, Number(bill.tuition || 0) - Number(bill.siblingDiscount || 0))
-      + Number(bill.paperFund || 0) + Number(bill.examFee || 0) + Number(bill.other || 0)
+    : monthlyFee + paperFund + examFee + otherCharges
   const arrears = Number(bill.arrears || 0)
   const advanceCredit = Number(bill.advanceCreditApplied || 0)
   const totalPayable = Number(bill.totalPayable ?? Math.max(0, charges + arrears - advanceCredit))
   const received = Number(bill.received ?? bill.alreadyReceived ?? 0)
   const remaining = Number(bill.remaining ?? Math.max(0, totalPayable - received))
+  const showPaidValues = received > 0 || isReceipt
+  const rawUrduNote = String(settings.urduSlipNote || '').trim()
+  const urduNoteText = !rawUrduNote || rawUrduNote === LEGACY_URDU_SLIP_NOTE
+    ? DEFAULT_SETTINGS.urduSlipNote
+    : rawUrduNote
 
   return (
     <article className="fee-slip">
@@ -12360,31 +12388,26 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
         <img src={settings.logo || '/ams_logo.png'} alt="" />
         <div>
           <strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong>
-          {(settings.schoolAddress || settings.schoolPhone) && (
-            <small style={{ display: 'block', fontSize: '9px', color: '#475569' }}>
-              {[settings.schoolAddress, settings.schoolPhone].filter(Boolean).join(' · ')}
-            </small>
-          )}
-          <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'} · {month}</b>
+          <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'}</b>
         </div>
       </div>
       <div className="slip-meta">
         <span>Receipt No. {bill.receiptNo || 'Pending'}</span>
-        <span>Due: {calculateDueDate(settings.dueDateDay || 18, month)}</span>
-        <span>Print Date: {printDate}</span>
+        <span style={{ display: 'grid', textAlign: 'right', gap: '1px' }}>
+          <span>Due Date: {dueDate}</span>
+          <span>Print Date: {printDate}</span>
+        </span>
       </div>
       <h2>{student.name}</h2>
       <div className="slip-details">
-        <span>Father: <strong>{student.fatherName}</strong></span>
+        <span>Father Name: <strong>{student.fatherName}</strong></span>
         <span>Class: <strong>{student.className}</strong></span>
-        <span>Reg. No: <strong>{student.regNo}</strong></span>
       </div>
       <table>
         <tbody>
-          <tr><td>Charges</td><td>{formatMoney(charges)}</td></tr>
           <tr>
             <td>
-              <span>Arrears</span>
+              <span>1. Arrears</span>
               {arrears > 0 && (arrearsDetail || bill.arrearsDetail) && (
                 <div style={{ fontSize: '9px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
                   {arrearsDetail || bill.arrearsDetail}
@@ -12393,16 +12416,23 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
             </td>
             <td>{formatMoney(arrears)}</td>
           </tr>
+          <tr><td>2. Monthly Fee</td><td>{formatMoney(monthlyFee)}</td></tr>
+          <tr><td>3. Exam Fee</td><td>{formatMoney(examFee)}</td></tr>
+          <tr><td>4. Paper Fund</td><td>{formatMoney(paperFund)}</td></tr>
+          {otherCharges > 0 && (
+            <tr><td>5. Other Charges</td><td>{formatMoney(otherCharges)}</td></tr>
+          )}
           {advanceCredit > 0 && (
-            <tr><td>Advance credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
+            <tr><td>Advance Credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
           )}
-          <tr className="slip-total"><td>Total payable</td><td>{formatMoney(totalPayable)}</td></tr>
-          {(received > 0 || isReceipt) && (
-            <tr><td>Already received</td><td>{formatMoney(received)}</td></tr>
-          )}
+          <tr className="slip-total"><td>Total Amount</td><td>{formatMoney(totalPayable)}</td></tr>
+          <tr>
+            <td>Received Amount</td>
+            <td>{showPaidValues ? formatMoney(received) : 'Rs.\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0'}</td>
+          </tr>
           <tr className="slip-total">
-            <td>{isReceipt && remaining === 0 ? 'Balance due (Paid in full)' : 'Remaining to pay'}</td>
-            <td>{formatMoney(remaining)}</td>
+            <td>{isReceipt && remaining === 0 ? 'Remaining Amount (Paid in full)' : 'Remaining Amount'}</td>
+            <td>{showPaidValues ? formatMoney(remaining) : 'Rs.\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0'}</td>
           </tr>
         </tbody>
       </table>
@@ -12411,7 +12441,10 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
         <span>Received on: ___________</span>
       </div>
       {settings.showUrduSlipNote !== false && (
-        <p className="urdu-note">{settings.urduSlipNote || DEFAULT_SETTINGS.urduSlipNote}</p>
+        <div className="urdu-note-block">
+          <strong className="urdu-note-heading">نوٹ</strong>
+          <p className="urdu-note">{urduNoteText}</p>
+        </div>
       )}
     </article>
   )

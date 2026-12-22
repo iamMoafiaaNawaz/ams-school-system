@@ -318,16 +318,18 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .slip-header img{width:46px;height:46px;object-fit:contain;display:block;background:transparent;border:0;border-radius:0;padding:0;flex-shrink:0}
 .slip-header>div{display:grid;text-align:center;gap:3px}
 .slip-header strong{font-size:14px}.slip-header b{font-size:12px;text-decoration:underline}
-.slip-meta{display:flex;justify-content:space-between;border-bottom:1px solid #94a3b8;padding:5px 0;font-size:9px}
+.slip-meta{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #94a3b8;padding:5px 0;font-size:9px}
 .fee-slip>h2{text-align:center;font-size:16px;margin:8px 0;padding:3px;border-bottom:1px solid #94a3b8}
 .slip-details{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:4px 0;font-size:9px}
-.slip-details span:last-child{grid-column:1/-1}
+.slip-details span:nth-child(3){grid-column:1/-1}
 .fee-slip>table{width:100%;border-collapse:collapse;margin-top:7px;font-size:10px}
 .fee-slip td{border:1px solid #94a3b8;padding:5px}
 .fee-slip td:last-child{text-align:right;font-weight:600}
 .fee-slip .slip-total{font-weight:800;font-size:12px}
 .slip-signatures{display:flex;justify-content:space-between;gap:5px;margin-top:10px;font-size:8px}
-.urdu-note{text-align:center;font-size:10px;margin:9px 0 0;font-family:'Noto Nastaliq Urdu','Urdu Typesetting',serif}
+.urdu-note-block{text-align:center;margin:8px 0 0;direction:rtl}
+.urdu-note-heading{display:block;font-size:11px;font-weight:800;margin-bottom:2px;font-family:'Noto Nastaliq Urdu','Urdu Typesetting',serif}
+.urdu-note{text-align:center;font-size:10px;margin:0;font-family:'Noto Nastaliq Urdu','Urdu Typesetting',serif}
 .result-card-print{background:white;width:min(100%,760px);margin:0 auto 20px;padding:24px;border:1px solid #dbe2ea;min-height:600px;break-after:page}
 .print-school-header{display:flex;align-items:center;justify-content:center;gap:13px;text-align:center;border-bottom:1px solid #cbd5e1;padding-bottom:14px}
 .print-school-header img,.print-report>img{width:64px;height:64px;object-fit:contain;display:block;background:transparent;border:0;border-radius:0;padding:0;flex-shrink:0}
@@ -510,6 +512,10 @@ button:disabled{opacity:.48;cursor:not-allowed}
   .voucher-sheet[data-slips="6"] .urdu-note {
     font-size: 6.5px !important;
     margin-top: 2px !important;
+  }
+  .voucher-sheet[data-slips="6"] .urdu-note-heading {
+    font-size: 7.5px !important;
+    margin-bottom: 1px !important;
   }
 
   .voucher-sheet .fee-slip:last-child {
@@ -706,6 +712,10 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .voucher-sheet[data-slips="6"] .urdu-note {
   font-size: 7px;
   margin-top: 3px;
+}
+.voucher-sheet[data-slips="6"] .urdu-note-heading {
+  font-size: 8px;
+  margin-bottom: 1px;
 }
 
 /* Screen Print Preview: Result Cards (1 vs 2 per page) */

@@ -366,7 +366,7 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(screen.getByRole('button', { name: /Preview & print/i }).disabled).toBe(true)
     })
 
-    it('enforces eligibility inside PrintPreview and displays Charges, Arrears, Already received, and Remaining on FeeSlip', () => {
+    it('enforces eligibility inside PrintPreview and displays sample FeeSlip rows, labels, and Urdu note', () => {
       const state = { students: [unpaidStudent, partialStudent, paidStudent, noFeeStudent], bills, payments, advanceCredits: [], settings: DEFAULT_SETTINGS }
 
       // Single Paid student prompt
@@ -382,7 +382,7 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(paidPreview.container.textContent).toContain('Hamza Paid has already paid for October 2026. Print the receipt instead?')
       fireEvent.click(screen.getByRole('button', { name: 'Print receipt' }))
       expect(paidPreview.container.textContent).toContain('Fee Receipt')
-      expect(paidPreview.container.textContent).toContain('Already received')
+      expect(paidPreview.container.textContent).toContain('Received Amount')
       paidPreview.unmount()
 
       // Multi-student preview filters out Paid & No Fee even if passed directly
@@ -401,7 +401,36 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(multiPreview.container.textContent).not.toContain('Zaid Orphan')
       multiPreview.unmount()
 
-      // FeeSlip check for Partial student
+      // FeeSlip check for Unpaid student (shows sample 1-4 breakdown & blank Rs. for Received/Remaining)
+      const unpaidSlip = render(
+        <FeeSlip
+          student={unpaidStudent}
+          bill={{ receiptNo: 93, tuition: 1500, paperFund: 500, examFee: 0, arrears: 0, totalPayable: 2000, received: 0, remaining: 2000 }}
+          settings={DEFAULT_SETTINGS}
+          month={month}
+        />
+      )
+      expect(unpaidSlip.container.textContent).toContain('Fee Slip')
+      expect(unpaidSlip.container.textContent).toContain('Receipt No. 93')
+      expect(unpaidSlip.container.textContent).toContain('Due Date: 18 Oct, 2026')
+      expect(unpaidSlip.container.textContent).toContain('Print Date:')
+      expect(unpaidSlip.container.textContent).toContain('Father Name:')
+      expect(unpaidSlip.container.textContent).toContain('Class:')
+      expect(unpaidSlip.container.textContent).toContain('1. Arrears')
+      expect(unpaidSlip.container.textContent).toContain('2. Monthly Fee')
+      expect(unpaidSlip.container.textContent).toContain('3. Exam Fee')
+      expect(unpaidSlip.container.textContent).toContain('4. Paper Fund')
+      expect(unpaidSlip.container.textContent).toContain('Total Amount')
+      expect(unpaidSlip.container.textContent).toContain('Rs. 2,000')
+      expect(unpaidSlip.container.textContent).toContain('Received Amount')
+      expect(unpaidSlip.container.textContent).toContain('Remaining Amount')
+      expect(unpaidSlip.container.textContent).toContain('Signature:')
+      expect(unpaidSlip.container.textContent).toContain('Received on:')
+      expect(unpaidSlip.container.textContent).toContain('نوٹ')
+      expect(unpaidSlip.container.textContent).toContain('اگر مقررہ تاریخ تک فیس جمع نہیں کروائی گئی تو جرمانہ عائد کیا جائے گا۔')
+      unpaidSlip.unmount()
+
+      // FeeSlip check for Partial student (shows received and remaining amounts)
       const slip = render(
         <FeeSlip
           student={partialStudent}
@@ -410,11 +439,14 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
           month={month}
         />
       )
-      expect(slip.container.textContent).toContain('Charges')
-      expect(slip.container.textContent).toContain('Arrears')
-      expect(slip.container.textContent).toContain('Total payable')
-      expect(slip.container.textContent).toContain('Already received')
-      expect(slip.container.textContent).toContain('Remaining to pay')
+      expect(slip.container.textContent).toContain('1. Arrears')
+      expect(slip.container.textContent).toContain('2. Monthly Fee')
+      expect(slip.container.textContent).toContain('3. Exam Fee')
+      expect(slip.container.textContent).toContain('4. Paper Fund')
+      expect(slip.container.textContent).toContain('Total Amount')
+      expect(slip.container.textContent).toContain('Received Amount')
+      expect(slip.container.textContent).toContain('Remaining Amount')
+      expect(slip.container.textContent).toContain('Rs. 1,000')
       expect(slip.container.textContent).toContain('Rs. 1,500')
     })
 

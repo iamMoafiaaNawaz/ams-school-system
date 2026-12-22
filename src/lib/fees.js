@@ -140,7 +140,7 @@ export const DEFAULT_SETTINGS = {
     { grade: 'D', minimum: 40 }, { grade: 'F', minimum: 0 },
   ],
   feeRates: DEFAULT_FEE_RATES,
-  urduSlipNote: 'براہِ کرم مقررہ تاریخ تک فیس جمع کروائیں۔',
+  urduSlipNote: 'اگر مقررہ تاریخ تک فیس جمع نہیں کروائی گئی تو جرمانہ عائد کیا جائے گا۔',
   passPercentage: 33,
   overallPassPercentage: 33,
   defaultSubjectPassPercent: 33,
