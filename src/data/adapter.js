@@ -370,12 +370,13 @@ function validateAndPrepareSettingsUpdate(oldValue = {}, settings = {}) {
     }
   }
   if (persistedSettings.slipsPerPage !== undefined) {
-    if (![2, 4, 6].includes(Number(persistedSettings.slipsPerPage))) {
-      throw new Error('Fee slips per page must be 2, 4, or 6.')
+    if (![2, 3, 4, 6].includes(Number(persistedSettings.slipsPerPage))) {
+      throw new Error('Fee slips per page must be 2, 3, 4, or 6.')
     }
   }
   if (persistedSettings.resultCardsPerPage !== undefined) {
-    if (![1, 2].includes(Number(persistedSettings.resultCardsPerPage))) {
+    const rcp = persistedSettings.resultCardsPerPage
+    if (rcp !== 'auto' && ![1, 2].includes(Number(rcp))) {
       throw new Error('Result cards per page must be 1 or 2.')
     }
   }
@@ -401,6 +402,18 @@ function validateAndPrepareSettingsUpdate(oldValue = {}, settings = {}) {
   }
   if (persistedSettings.schoolAddress && String(persistedSettings.schoolAddress).length > 200) {
     throw new Error('School address cannot exceed 200 characters.')
+  }
+  if (persistedSettings.schoolEmail && String(persistedSettings.schoolEmail).length > 120) {
+    throw new Error('School email cannot exceed 120 characters.')
+  }
+  if (persistedSettings.principalName && String(persistedSettings.principalName).length > 120) {
+    throw new Error('Principal name cannot exceed 120 characters.')
+  }
+  if (persistedSettings.adminName && String(persistedSettings.adminName).length > 120) {
+    throw new Error('Admin name cannot exceed 120 characters.')
+  }
+  if (persistedSettings.schoolTagline && String(persistedSettings.schoolTagline).length > 160) {
+    throw new Error('School tagline cannot exceed 160 characters.')
   }
   if (persistedSettings.urduSlipNote && String(persistedSettings.urduSlipNote).length > 300) {
     throw new Error('Urdu slip note cannot exceed 300 characters.')

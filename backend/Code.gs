@@ -2935,7 +2935,7 @@ function readmitStudent(data, identity) {
 
 function saveSettings(data, identity) {
   const settings = data.settings || {};
-  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes', 'rememberMe'];
+  const ownerOnly = ['classOrder', 'schoolName', 'schoolAddress', 'schoolPhone', 'schoolEmail', 'principalName', 'adminName', 'schoolTagline', 'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter', 'sessionTimeoutMinutes', 'rememberMe'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(canonicalSettingsKey_(key)) >= 0 || ownerOnly.indexOf(key) >= 0; })) {
     throw new Error('Only the Owner can change one or more of these settings.');
   }
@@ -4269,6 +4269,7 @@ function disableDailyAutoBackup() {
 function normalizeSettings(settings, preRead) {
   const stringSettingKeys = [
     'schoolName', 'schoolHeaderText', 'schoolAddress', 'schoolPhone',
+    'schoolEmail', 'principalName', 'adminName', 'schoolTagline',
     'sessionLabel', 'sessionStartMonth', 'logo', 'regNoFormat',
     'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'urduSlipNote',
     'absentRule', 'address', 'phone', 'session',
@@ -4341,7 +4342,7 @@ function normalizeSettings(settings, preRead) {
     paperFundRate: Number(canonicalRaw.paperFundRate !== undefined ? canonicalRaw.paperFundRate : 500),
     examFeeRate: Number(canonicalRaw.examFeeRate || 0),
     examFeeMonths: parseJsonSetting(canonicalRaw.examFeeMonths, []),
-    slipsPerPage: Number(canonicalRaw.slipsPerPage !== undefined ? canonicalRaw.slipsPerPage : 4),
+    slipsPerPage: Number(canonicalRaw.slipsPerPage !== undefined ? canonicalRaw.slipsPerPage : 3),
     grades: Array.isArray(parsedGrades) && parsedGrades.length ? parsedGrades : defaultGrades,
     feeRates: effectiveFeeRates,
     paperFundRates: effectivePaperRates,

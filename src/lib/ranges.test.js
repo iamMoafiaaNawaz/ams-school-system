@@ -237,7 +237,7 @@ describe('Part 8.2 & 8.3: Limits, Ranges, and Grade Bands Validation', () => {
       await adapter.initialize()
       await expect(
         adapter.updateSettings({ slipsPerPage: 5 }, 'Owner')
-      ).rejects.toThrow(/Fee slips per page must be 2, 4, or 6/)
+      ).rejects.toThrow(/Fee slips per page must be 2, 3, 4, or 6/)
 
       await expect(
         adapter.updateSettings({ resultCardsPerPage: 3 }, 'Owner')

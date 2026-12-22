@@ -4,7 +4,7 @@ import {
   Activity, AlertCircle, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowUp, Award, BarChart3, BookOpen,
   Building, Calendar, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, CircleDot,
   ClipboardList, Clock, Copy, Database, Download, Eye, EyeOff, FileSpreadsheet, GraduationCap, Hash, History as HistoryIcon, Home,
-  Info, Key, Lock, LogOut, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
+  Info, Key, Lock, LogOut, Mail, Medal, Menu, Mic, MinusCircle, MoreHorizontal, Percent, Phone, Plus, Printer, RefreshCw, RotateCcw, Save, Search,
   Settings, Shield, Trash2, Upload, UserCheck, Users, WalletCards, X,
 } from 'lucide-react'
 import { dataAdapter } from './data/adapter.js'
@@ -26,6 +26,7 @@ import {
   naturalCompare,
   isNoFeeStudent,
   canPrintVoucher,
+  DEFAULT_CLASS_ORDER,
   DEFAULT_FEE_RATES,
   DEFAULT_SETTINGS,
   mergeClassOrder,
@@ -9658,7 +9659,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
   const availableSections = SECTIONS.filter((s) => isOwner || s.admin).map((s) => s.id)
 
   const keysBySection = {
-    'School info': ['schoolName', 'schoolAddress', 'schoolPhone', 'sessionLabel', 'sessionStartMonth', 'logo', 'schoolHeaderText'],
+    'School info': ['schoolName', 'schoolAddress', 'schoolPhone', 'schoolEmail', 'principalName', 'adminName', 'schoolTagline', 'sessionLabel', 'sessionStartMonth', 'logo', 'schoolHeaderText'],
     Classes: ['classOrder'],
     Fees: ['feeRates', 'paperFundRates', 'examFeeRates'],
     'Paper fund months': ['paperFundMonths', 'examFeeMonths'],
@@ -9960,11 +9961,11 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         if (draft.dueDateDay === '' || draft.dueDateDay === null || Number.isNaN(day) || !Number.isInteger(day) || day < 1 || day > 31) {
           throw new Error('Fee due date must be an integer between 1 and 31.')
         }
-        if (![2, 4, 6].includes(Number(draft.slipsPerPage))) {
-          throw new Error('Fee slips per page must be 2, 4, or 6.')
+        if (![2, 3, 4, 6].includes(Number(draft.slipsPerPage))) {
+          throw new Error('Fee slips per page must be 2, 3, 4, or 6.')
         }
-        if (![1, 2].includes(Number(draft.resultCardsPerPage))) {
-          throw new Error('Result cards per page must be 1 or 2.')
+        if (draft.resultCardsPerPage !== 'auto' && ![1, 2].includes(Number(draft.resultCardsPerPage))) {
+          throw new Error('Result cards per page must be Auto, 1, or 2.')
         }
       }
 
@@ -10234,8 +10235,12 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <Input label="School name" value={draft.schoolName || ''} onChange={(e) => update('schoolName', e.target.value)} />
                   <Input label="Header text (on vouchers/cards)" value={draft.schoolHeaderText || ''} onChange={(e) => update('schoolHeaderText', e.target.value)} />
+                  <Input label="Principal name" value={draft.principalName || ''} onChange={(e) => update('principalName', e.target.value)} />
+                  <Input label="Admin name" value={draft.adminName || ''} onChange={(e) => update('adminName', e.target.value)} />
                   <Input label="Address" value={draft.schoolAddress || ''} onChange={(e) => update('schoolAddress', e.target.value)} />
                   <Input label="Phone" value={draft.schoolPhone || ''} onChange={(e) => update('schoolPhone', e.target.value)} />
+                  <Input label="Email" value={draft.schoolEmail || ''} onChange={(e) => update('schoolEmail', e.target.value)} />
+                  <Input label="School motto / tagline" value={draft.schoolTagline || ''} onChange={(e) => update('schoolTagline', e.target.value)} />
                   <Input label="Session label" placeholder="e.g. 2026-27" value={draft.sessionLabel || ''} onChange={(e) => update('sessionLabel', e.target.value)} />
                   <Select label="Session start month" value={draft.sessionStartMonth || 'April'} onChange={(e) => update('sessionStartMonth', e.target.value)} options={MONTH_NAMES} />
                   <div className="sm:col-span-2 space-y-2">
@@ -10752,21 +10757,23 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                     <Select
                       label="Fee slips per A4 page"
-                      value={draft.slipsPerPage}
+                      value={draft.slipsPerPage ?? 3}
                       onChange={(e) => update('slipsPerPage', Number(e.target.value))}
                       options={[
-                        { value: 2, label: '2 slips per page' },
-                        { value: 4, label: '4 slips per page (default)' },
-                        { value: 6, label: '6 slips per page' },
+                        { value: 3, label: '3 slips per page (Landscape · default)' },
+                        { value: 2, label: '2 slips per page (Portrait)' },
+                        { value: 4, label: '4 slips per page (Portrait)' },
+                        { value: 6, label: '6 slips per page (Portrait)' },
                       ]}
                     />
                     <Select
                       label="Result cards per A4 page"
-                      value={draft.resultCardsPerPage}
-                      onChange={(e) => update('resultCardsPerPage', Number(e.target.value))}
+                      value={draft.resultCardsPerPage ?? 'auto'}
+                      onChange={(e) => update('resultCardsPerPage', e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
                       options={[
-                        { value: 1, label: '1 card per page (full page)' },
-                        { value: 2, label: '2 cards per page' },
+                        { value: 'auto', label: 'Auto by term (2 Landscape 1st/2nd, 1 Portrait Final)' },
+                        { value: 1, label: '1 card per page (Portrait)' },
+                        { value: 2, label: '2 cards per page (Landscape)' },
                       ]}
                     />
                     <NumberField
@@ -12035,8 +12042,20 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
     : resolvedRows.filter(({ eligible }) => eligible)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
 
-  const slipsPerPage = Number(state?.settings?.slipsPerPage) || 4
-  const resultCardsPerPage = Number(state?.settings?.resultCardsPerPage) || 1
+  const slipsPerPage = Number(state?.settings?.slipsPerPage) || 3
+  const isFinalTerm = /final|annual/i.test(String(preview.term || preview.title || ''))
+  const rawCardsSetting = state?.settings?.resultCardsPerPage
+  const resultCardsPerPage = rawCardsSetting === undefined || rawCardsSetting === null || rawCardsSetting === '' || rawCardsSetting === 'auto'
+    ? (isFinalTerm ? 1 : 2)
+    : Number(rawCardsSetting) || (isFinalTerm ? 1 : 2)
+  const isLandscapePrint =
+    (preview.type === 'vouchers' && slipsPerPage === 3)
+    || (preview.type === 'results' && resultCardsPerPage === 2)
+  const layoutSummary = preview.type === 'vouchers'
+    ? `${preview.summary ? `${preview.summary} · ` : ''}${slipsPerPage === 3 ? 'Landscape A4 (3 slips/page)' : `Portrait A4 (${slipsPerPage} slips/page)`}`
+    : preview.type === 'results'
+    ? `${preview.summary ? `${preview.summary} · ` : ''}${resultCardsPerPage === 2 ? 'Landscape A4 (2 cards/page)' : 'Portrait A4 (1 card/page)'}`
+    : preview.summary
 
   if (isNoFeeSingle) {
     return (
@@ -12086,7 +12105,7 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
           <div>
             <span className="eyebrow">PRINT STATION</span>
             <h2>{isReceiptMode ? `Fee Receipt · ${printMonth}` : preview.title}</h2>
-            <p>{preview.summary}</p>
+            <p>{layoutSummary}</p>
           </div>
           <div>
             <button className="print-button" disabled={preview.type === 'vouchers' && slips.length === 0} onClick={() => window.print()}>
@@ -12227,11 +12246,17 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
         {content}
       </div>
       {printRoot && createPortal(
-        <div
-          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
-          data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
-          data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
-        >
+        <>
+          <style media="print">
+            {isLandscapePrint
+              ? '@page { size: A4 landscape; margin: 5mm; }'
+              : '@page { size: A4 portrait; margin: 6mm; }'}
+          </style>
+          <div
+            className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
+            data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
+            data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
+          >
           {preview.type === 'vouchers' ? (
             slips.map(({ student, bill }) => {
               const arrearsDetail = Number(bill.arrears || 0) > 0
@@ -12335,7 +12360,8 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
               </table>
             </div>
           )}
-        </div>,
+          </div>
+        </>,
         printRoot
       )}
     </>
@@ -12393,15 +12419,15 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
       </div>
       <div className="slip-meta">
         <span>Receipt No. {bill.receiptNo || 'Pending'}</span>
-        <span style={{ display: 'grid', textAlign: 'right', gap: '1px' }}>
+        <span>
           <span>Due Date: {dueDate}</span>
           <span>Print Date: {printDate}</span>
         </span>
       </div>
       <h2>{student.name}</h2>
       <div className="slip-details">
-        <span>Father Name: <strong>{student.fatherName}</strong></span>
-        <span>Class: <strong>{student.className}</strong></span>
+        <span>Father Name:<strong>{student.fatherName}</strong></span>
+        <span>Class:<strong>{student.className}</strong></span>
       </div>
       <table>
         <tbody>
@@ -12409,7 +12435,7 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
             <td>
               <span>1. Arrears</span>
               {arrears > 0 && (arrearsDetail || bill.arrearsDetail) && (
-                <div style={{ fontSize: '9px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
+                <div style={{ fontSize: '8.5px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
                   {arrearsDetail || bill.arrearsDetail}
                 </div>
               )}
@@ -12426,19 +12452,19 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
             <tr><td>Advance Credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
           )}
           <tr className="slip-total"><td>Total Amount</td><td>{formatMoney(totalPayable)}</td></tr>
-          <tr>
+          <tr className="slip-received">
             <td>Received Amount</td>
             <td>{showPaidValues ? formatMoney(received) : 'Rs.'}</td>
           </tr>
-          <tr className="slip-total">
+          <tr className={`slip-total ${showPaidValues && remaining === 0 ? 'slip-paid-full' : 'slip-remaining'}`}>
             <td>{isReceipt && remaining === 0 ? 'Remaining Amount (Paid in full)' : 'Remaining Amount'}</td>
             <td>{showPaidValues ? formatMoney(remaining) : 'Rs.'}</td>
           </tr>
         </tbody>
       </table>
       <div className="slip-signatures">
-        <span>Signature: ______________</span>
-        <span>Received on: ___________</span>
+        <span>Signature: ______________________</span>
+        <span>Received on: ___________________</span>
       </div>
       {settings.showUrduSlipNote !== false && (
         <div className="urdu-note-block">
@@ -12450,84 +12476,266 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
   )
 }
 
+function getOrdinalPosition(pos) {
+  const num = Number(pos)
+  if (!Number.isFinite(num) || num <= 0) return '—'
+  const mod100 = num % 100
+  if (mod100 >= 11 && mod100 <= 13) return `${num}th`
+  switch (num % 10) {
+    case 1: return `${num}st`
+    case 2: return `${num}nd`
+    case 3: return `${num}rd`
+    default: return `${num}th`
+  }
+}
+
+function getResultRemarks(result) {
+  if (!result) return '—'
+  if (result.isAllAbsent) return 'ABSENT'
+  if (!result.isPassed) return 'NEEDS IMPROVEMENT'
+  const pct = Number(result.percentage || 0)
+  if (pct >= 90) return 'OUTSTANDING'
+  if (pct >= 80) return 'EXCELLENT'
+  if (pct >= 70) return 'VERY GOOD'
+  if (pct >= 60) return 'GOOD'
+  if (pct >= 50) return 'SATISFACTORY'
+  return 'PASS'
+}
+
+function formatResultPct(value) {
+  const num = Number(value || 0)
+  if (!Number.isFinite(num)) return '0 %'
+  const rounded = Math.round(num * 100) / 100
+  return `${Number.isInteger(rounded) ? rounded : Number(rounded.toFixed(1))} %`
+}
+
 function ResultCard({ student, result, term, session, settings = DEFAULT_SETTINGS }) {
-  const avatar = student.sex?.toLowerCase().startsWith('f') ? '/avatar_female.svg' : '/avatar_male.svg'
-  const status = result ? (result.isPassed ? 'Pass' : result.isAllAbsent ? 'Absent' : 'Fail') : 'Pending'
   const showOral = (result?.marks || []).some((m) => Number(m.maxOral || 0) > 0)
+  const rawHeader = String(settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL').trim()
+  const isAmsBrand = /^ams\b/i.test(rawHeader)
+  const termText = String(term || 'Final').trim()
+  const upperTerm = termText.toUpperCase()
+  const termLabel = upperTerm.includes('TERM') ? upperTerm : `${upperTerm} TERM`
+  const sessionText = session || settings.sessionLabel || ''
+  const isFinalTerm = /final|annual/i.test(termText)
+  const relationPrefix = student.sex?.toLowerCase().startsWith('f') ? 'D/O' : 'S/O'
+  const classOrder = settings.classOrder || DEFAULT_CLASS_ORDER
+  const classIndex = classOrder.findIndex((c) => String(c).toLowerCase() === String(student.className || '').toLowerCase())
+  const nextClass = classIndex >= 0
+    ? (classOrder[classIndex + 1] || 'PASSED OUT')
+    : '—'
+  const promotedTo = isFinalTerm && result?.isPassed
+    ? (student.promotedClass || nextClass)
+    : '—'
+  const tagline = settings.schoolTagline || "TODAY'S READERS, TOMORROW'S LEADERS"
+  const principalName = settings.principalName || 'Mrs. Mazhar Qayyum Sial'
+  const adminName = settings.adminName || 'M. Rizwan Khalid Sial'
+  const schoolPhone = settings.schoolPhone || '0342 1644127 - 0311 6699127'
+  const schoolEmail = settings.schoolEmail || 'mazharqayyumsial@gmail.com'
+  const schoolAddress = settings.schoolAddress || 'ADDA LONA MOR, CHINIOT'
+
   return (
     <article className="result-card-print">
-      <div className="print-school-header">
-        <img src={settings.logo || '/ams_logo.png'} alt="" />
+      <div className="rc-inner-frame">
         <div>
-          <h1>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</h1>
-          {(settings.schoolAddress || settings.schoolPhone) && (
-            <p style={{ fontSize: '10px', opacity: 0.8 }}>{[settings.schoolAddress, settings.schoolPhone].filter(Boolean).join(' · ')}</p>
-          )}
-          <p>Student Result Card · {term} · Session {session || '—'}</p>
-        </div>
-      </div>
-      <div className="result-student">
-        <img src={student.photoLink || avatar} alt="" />
-        <div>
-          <h2>{student.name}</h2>
-          <p>Father: {student.fatherName} · Class: {student.className} · Reg. No: {student.regNo} · Roll No: {student.rollNo || '—'}</p>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Subject</th>
-            <th>Written</th>
-            {showOral && <th>Oral</th>}
-            <th>Subject Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(result?.marks || []).map((mark) => {
-            const absent = Boolean(mark.absent || mark.isAbsent || mark.wholeTermAbsent)
-            const notEntered = Boolean(mark.notEntered)
-            const maxWritten = Number(mark.maxWritten || 0)
-            const maxOral = Number(mark.maxOral || 0)
-            const obtained = Number(mark.written || 0) + Number(mark.oral || 0)
-            if (notEntered) {
-              return (
-                <tr key={mark.subject}>
-                  <td>{mark.subject || 'Subject'}</td>
-                  <td>—</td>
-                  {showOral && <td>—</td>}
-                  <td>—</td>
+          <div className="rc-banner-top">{tagline}</div>
+
+          <div className="rc-header-grid">
+            <div className="rc-brand-box">
+              <div className="rc-brand-top">
+                {isAmsBrand && (
+                  <div className="rc-monogram" aria-hidden="true">
+                    <span className="rc-m-a">A</span>
+                    <span className="rc-m-m">M</span>
+                    <span className="rc-m-s">S</span>
+                  </div>
+                )}
+                <img className="rc-brand-logo" src={settings.logo || '/ams_logo.png'} alt="" />
+              </div>
+              <div className="rc-brand-sub">
+                {isAmsBrand ? (
+                  <>MODEL SCHOOL<sup>®</sup></>
+                ) : (
+                  rawHeader
+                )}
+              </div>
+            </div>
+
+            <div className="rc-student-box">
+              <div className="rc-student-meta">
+                <div className="rc-student-name">{student.name}</div>
+                <div className="rc-student-rel">{relationPrefix}</div>
+                <div className="rc-student-father">{student.fatherName}</div>
+              </div>
+              <div className="rc-class-bar">CLASS : {student.className}</div>
+            </div>
+          </div>
+
+          <div className="rc-term-block">
+            <div className="rc-term-pill">{[termLabel, sessionText].filter(Boolean).join(' ')}</div>
+            <h1 className="rc-report-title">STUDENT RESULT REPORT</h1>
+          </div>
+
+          <div className="rc-summary-row">
+            <div className="rc-summary-emblem">
+              <svg viewBox="0 0 150 96" aria-hidden="true">
+                <path d="M22 10 L22 76 L114 76" fill="none" stroke="#b91c1c" strokeWidth="2.2" />
+                <polygon points="28,12 31,19 38,19 32,23 34,30 28,26 22,30 24,23 18,19 25,19" fill="#ffffff" stroke="#b45309" strokeWidth="1.2" />
+                <polygon points="23,31 28,42 40,42 30,49 34,60 23,53 12,60 16,49 6,42 18,42" fill="#0f766e" stroke="#0f2964" strokeWidth="1" />
+                <polygon points="39,34 42,40 48,40 43,44 45,50 39,46 33,50 35,44 30,40 36,40" fill="#0f766e" />
+                <polygon points="26,56 29,63 36,63 30,67 32,74 26,70 20,74 22,67 16,63 23,63" fill="#ffffff" stroke="#0f2964" strokeWidth="1.2" />
+                <polygon points="48,54 51,61 58,61 52,65 54,72 48,68 42,72 44,65 38,61 45,61" fill="#0f766e" />
+                <polygon points="62,64 66,73 76,73 68,79 71,88 62,82 53,88 56,79 48,73 58,73" fill="#0f766e" />
+                <polygon points="82,58 84,64 90,64 85,68 87,74 82,70 77,74 79,68 74,64 80,64" fill="#d97706" />
+                <polygon points="106,66 109,73 116,73 110,77 112,84 106,80 100,84 102,77 96,73 103,73" fill="#ffffff" stroke="#b91c1c" strokeWidth="1.1" />
+                <text x="86" y="34" textAnchor="middle" fontSize="14.5" fontWeight="900" fill="#0f2964" textDecoration="underline" fontFamily="Georgia, serif">RESULT</text>
+                <text x="86" y="54" textAnchor="middle" fontSize="14.5" fontWeight="900" fill="#0f2964" textDecoration="underline" fontFamily="Georgia, serif">SUMMARY</text>
+              </svg>
+            </div>
+
+            <table className="rc-summary-table">
+              <tbody>
+                <tr>
+                  <td><span className="rc-chev">➢</span>MARKS:</td>
+                  <td><span className="rc-star">★</span>{result?.total || 0} / {result?.maximum || 0}</td>
                 </tr>
-              )
-            }
-            return (
-              <tr key={mark.subject}>
-                <td>{mark.subject || 'Subject'}</td>
-                <td>{absent ? 'ABS' : `${mark.written || 0} / ${maxWritten}`}</td>
-                {showOral && <td>{maxOral === 0 ? '—' : absent ? 'ABS' : `${mark.oral || 0} / ${maxOral}`}</td>}
-                <td>{absent ? 'ABS' : `${obtained} / ${maxWritten + maxOral}`}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th>Grand Total</th>
-            <th>{result?.total || 0} / {result?.maximum || 0}</th>
-            {showOral && <th>Percentage</th>}
-            <th>{!showOral ? `${result?.percentage?.toFixed(2) || '0.00'}% · ` : ''}{showOral ? `${result?.percentage?.toFixed(2) || '0.00'}% · ` : ''}Grade {result?.grade || '—'}</th>
-          </tr>
-          <tr>
-            <th>Position</th>
-            <th colSpan={showOral ? '3' : '2'}>{result?.position && result.position !== '-' ? `#${result.position}` : '—'}</th>
-          </tr>
-        </tfoot>
-      </table>
-      <div className="result-summary">
-        <span>Result status: <strong>{status}</strong></span>
-        <span>Class average: <strong>{result ? `${result.classAverage.toFixed(1)}%` : '—'}</strong></span>
+                <tr>
+                  <td><span className="rc-chev">➢</span>PERCENTAGE:</td>
+                  <td><span className="rc-star">★</span>{formatResultPct(result?.percentage)}</td>
+                </tr>
+                <tr>
+                  <td><span className="rc-chev">➢</span>POSITION</td>
+                  <td><span className="rc-star">★</span>{getOrdinalPosition(result?.position)}</td>
+                </tr>
+                <tr>
+                  <td><span className="rc-chev">➢</span>REMARKS:</td>
+                  <td><span className="rc-star">★</span>{getResultRemarks(result)}</td>
+                </tr>
+                <tr>
+                  <td><span className="rc-chev">➢</span>PROMOTED TO:</td>
+                  <td><span className="rc-star">★</span>{promotedTo}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="rc-marks-section">
+            <h2 className="rc-marks-heading">Detailed Marks</h2>
+            <table className="rc-marks-table">
+              <thead>
+                <tr>
+                  <th rowSpan={showOral ? 2 : 1}>SUBJECT</th>
+                  <th colSpan={showOral ? 3 : 2}>MARKS</th>
+                  <th rowSpan={showOral ? 2 : 1}>PERCENTAGE</th>
+                </tr>
+                {showOral && (
+                  <tr className="rc-subth">
+                    <th>Written</th>
+                    <th>Oral</th>
+                    <th>Total</th>
+                  </tr>
+                )}
+              </thead>
+              <tbody>
+                {(result?.marks || []).map((mark, idx) => {
+                  const absent = Boolean(mark.absent || mark.isAbsent || mark.wholeTermAbsent)
+                  const notEntered = Boolean(mark.notEntered)
+                  const maxWritten = Number(mark.maxWritten || 0)
+                  const maxOral = Number(mark.maxOral || 0)
+                  const maxTotal = maxWritten + maxOral
+                  const obtained = Number(mark.written || 0) + Number(mark.oral || 0)
+                  const pct = maxTotal > 0 ? (obtained / maxTotal) * 100 : 0
+
+                  if (notEntered) {
+                    return (
+                      <tr key={mark.subject}>
+                        <td>{idx + 1}- {String(mark.subject || 'Subject').toUpperCase()}</td>
+                        {showOral ? (
+                          <>
+                            <td>—</td>
+                            <td>—</td>
+                            <td>—</td>
+                          </>
+                        ) : (
+                          <>
+                            <td>—</td>
+                            <td>{maxTotal || '—'}</td>
+                          </>
+                        )}
+                        <td>—</td>
+                      </tr>
+                    )
+                  }
+                  return (
+                    <tr key={mark.subject}>
+                      <td>{idx + 1}- {String(mark.subject || 'Subject').toUpperCase()}</td>
+                      {showOral ? (
+                        <>
+                          <td>{absent ? 'ABS' : `${mark.written || 0}/${maxWritten}`}</td>
+                          <td>{maxOral === 0 ? '—' : absent ? 'ABS' : `${mark.oral || 0}/${maxOral}`}</td>
+                          <td>{absent ? 'ABS' : `${obtained}/${maxTotal}`}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td>{absent ? 'ABS' : obtained}</td>
+                          <td>{maxTotal}</td>
+                        </>
+                      )}
+                      <td>{absent ? 'ABS' : formatResultPct(pct)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th>TOTAL</th>
+                  {showOral ? (
+                    <>
+                      <th colSpan="2">{result?.total || 0}</th>
+                      <th>{result?.maximum || 0}</th>
+                    </>
+                  ) : (
+                    <>
+                      <th>{result?.total || 0}</th>
+                      <th>{result?.maximum || 0}</th>
+                    </>
+                  )}
+                  <th>{formatResultPct(result?.percentage)}</th>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div>
+          <div className="rc-footer-box">
+            <div className="rc-contact-col">
+              <div className="rc-contact-line">
+                <strong>PRINCIPAL:</strong>
+                <span>{principalName}</span>
+              </div>
+              <div className="rc-contact-line">
+                <strong>ADMIN:</strong>
+                <span>{adminName}</span>
+              </div>
+              <div className="rc-contact-line">
+                <Phone size={12} style={{ color: '#15803d', flexShrink: 0 }} />
+                <span>{schoolPhone}</span>
+              </div>
+              <div className="rc-contact-line">
+                <Mail size={12} style={{ color: '#1d4ed8', flexShrink: 0 }} />
+                <span>{schoolEmail}</span>
+              </div>
+            </div>
+            <div className="rc-sign-col">
+              <strong>Teacher Signature</strong>
+              <div className="rc-sign-line" />
+            </div>
+          </div>
+
+          <div className="rc-banner-bottom">{schoolAddress}</div>
+        </div>
       </div>
-      <p>Teacher remarks: ____________________________________</p>
-      <p className="signature-row">Class Teacher: _______________ Principal: _______________</p>
     </article>
   )
 }

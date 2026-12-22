@@ -628,7 +628,7 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(document.activeElement).toBe(written1)
     })
 
-    it('omits Oral column on ResultCard and ResultGazette when all subjects have maxOral === 0', () => {
+    it('omits Oral column on ResultCard and ResultGazette when all subjects have maxOral === 0 and applies term-driven portrait/landscape layout', () => {
       const settings = {
         ...DEFAULT_SETTINGS,
         subjectsByClass: {
@@ -636,20 +636,20 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
           Eight: [{ subject: 'English', maxWritten: 100, maxOral: 0, order: 1 }],
         },
       }
-      const student = { id: 'e1', regNo: '26801', name: 'Class 8 Student', fatherName: 'F8', className: 'Eight', status: 'Active' }
+      const student = { id: 'e1', regNo: '26801', name: 'Class 8 Student', fatherName: 'F8', className: 'Eight', status: 'Active', sex: 'Male' }
       const result = {
         id: 'e1',
         student,
-        marks: [{ subject: 'English', written: 82, oral: 0, maxWritten: 100, maxOral: 0 }],
-        total: 82,
+        marks: [{ subject: 'English', written: 92, oral: 0, maxWritten: 100, maxOral: 0 }],
+        total: 92,
         maximum: 100,
-        percentage: 82,
-        grade: 'A',
+        percentage: 92,
+        grade: 'A+',
         isPassed: true,
         position: 1,
         classAverage: 82,
       }
-      const preview = render(
+      const finalPreview = render(
         <PrintPreview
           preview={{ type: 'results', students: [student], results: [result], term: 'Final', session: '2026-27', title: 'Result Card' }}
           students={[student]}
@@ -658,7 +658,36 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
           onClose={vi.fn()}
         />
       )
-      expect(within(preview.container).queryAllByText('Oral')).toHaveLength(0)
+      expect(within(finalPreview.container).queryAllByText('Oral')).toHaveLength(0)
+      expect(finalPreview.container.textContent).toContain("TODAY'S READERS, TOMORROW'S LEADERS")
+      expect(finalPreview.container.textContent).toContain('FINAL TERM 2026-27')
+      expect(finalPreview.container.textContent).toContain('STUDENT RESULT REPORT')
+      expect(finalPreview.container.textContent).toContain('OUTSTANDING')
+      expect(finalPreview.container.textContent).toContain('1st')
+      expect(finalPreview.container.textContent).toContain('PROMOTED TO:')
+      expect(finalPreview.container.textContent).toContain('Nine')
+      expect(finalPreview.container.textContent).toContain('Detailed Marks')
+      expect(finalPreview.container.textContent).toContain('1- ENGLISH')
+      expect(finalPreview.container.textContent).toContain('Teacher Signature')
+      expect(finalPreview.container.textContent).toContain('Portrait A4 (1 card/page)')
+      const finalSheet = finalPreview.container.querySelector('.result-card-sheet')
+      expect(finalSheet?.getAttribute('data-cards')).toBe('1')
+      finalPreview.unmount()
+
+      const firstTermPreview = render(
+        <PrintPreview
+          preview={{ type: 'results', students: [student], results: [result], term: '1st', session: '2026-27', title: '1st term cards' }}
+          students={[student]}
+          state={{ students: [student], settings }}
+          month="October 2026"
+          onClose={vi.fn()}
+        />
+      )
+      expect(firstTermPreview.container.textContent).toContain('1ST TERM 2026-27')
+      expect(firstTermPreview.container.textContent).toContain('Landscape A4 (2 cards/page)')
+      const firstTermSheet = firstTermPreview.container.querySelector('.result-card-sheet')
+      expect(firstTermSheet?.getAttribute('data-cards')).toBe('2')
+      firstTermPreview.unmount()
     })
   })
 
