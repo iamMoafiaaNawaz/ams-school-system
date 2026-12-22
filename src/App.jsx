@@ -12428,11 +12428,11 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
           <tr className="slip-total"><td>Total Amount</td><td>{formatMoney(totalPayable)}</td></tr>
           <tr>
             <td>Received Amount</td>
-            <td>{showPaidValues ? formatMoney(received) : 'Rs.\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0'}</td>
+            <td>{showPaidValues ? formatMoney(received) : 'Rs.'}</td>
           </tr>
           <tr className="slip-total">
             <td>{isReceipt && remaining === 0 ? 'Remaining Amount (Paid in full)' : 'Remaining Amount'}</td>
-            <td>{showPaidValues ? formatMoney(remaining) : 'Rs.\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0'}</td>
+            <td>{showPaidValues ? formatMoney(remaining) : 'Rs.'}</td>
           </tr>
         </tbody>
       </table>

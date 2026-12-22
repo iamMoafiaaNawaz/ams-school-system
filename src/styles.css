@@ -324,7 +324,7 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .slip-details span:nth-child(3){grid-column:1/-1}
 .fee-slip>table{width:100%;border-collapse:collapse;margin-top:7px;font-size:10px}
 .fee-slip td{border:1px solid #94a3b8;padding:5px}
-.fee-slip td:last-child{text-align:right;font-weight:600}
+.fee-slip td:last-child{text-align:left;font-weight:600}
 .fee-slip .slip-total{font-weight:800;font-size:12px}
 .slip-signatures{display:flex;justify-content:space-between;gap:5px;margin-top:10px;font-size:8px}
 .urdu-note-block{text-align:center;margin:8px 0 0;direction:rtl}
