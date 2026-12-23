@@ -5909,537 +5909,327 @@ export function FeeRegister({
                   const visibleGroup = group.filter((s) => visibleIds.has(String(s.id)))
                   if (!visibleGroup.length) return null
 
-                  const isSingleStudent = group.length === 1
-
-                  if (!isSingleStudent) {
-                    const billableChildren = group.filter((s) => !studentAccountData.get(s.id)?.isNoFee)
-                    const totalBillable = billableChildren.length
-                    const paidCount = billableChildren.filter((s) => studentAccountData.get(s.id)?.status === 'Paid').length
-                    const familyTotalPayable = billableChildren.reduce(
-                      (sum, s) => sum + (studentAccountData.get(s.id)?.totalPayable || 0),
-                      0
-                    )
-                    const familyCharges = billableChildren.reduce(
-                      (sum, s) => sum + (studentAccountData.get(s.id)?.chargesThisMonth || 0),
-                      0
-                    )
-                    const familyArrears = billableChildren.reduce(
-                      (sum, s) => sum + (studentAccountData.get(s.id)?.arrears || 0),
-                      0
-                    )
-                    const familyAlreadyReceived = billableChildren.reduce(
-                      (sum, s) => sum + (studentAccountData.get(s.id)?.alreadyReceived || 0) + (studentAccountData.get(s.id)?.enteredNow || 0),
-                      0
-                    )
-                    const familyRemaining = Math.max(0, familyTotalPayable - familyAlreadyReceived)
-                    const allPaid = totalBillable > 0 && paidCount === totalBillable && familyRemaining === 0
-                    const somePaid = (paidCount > 0 || familyAlreadyReceived > 0) && !allPaid
-                    const progressPercent = familyTotalPayable > 0 ? Math.min(100, Math.round((familyAlreadyReceived / familyTotalPayable) * 100)) : 100
-                    const progressBarColor = allPaid ? 'bg-emerald-500' : somePaid ? 'bg-amber-500' : 'bg-rose-400'
-
-                    return (
-                      <Fragment key={familyId}>
-                        <TableRow
-                          data-family-header={familyId}
-                          className="bg-white hover:bg-white font-bold border-t-2 border-t-amber-300/80 border-b border-b-slate-200 transition-colors"
-                        >
-                          <TableCell className="bg-amber-100/95 border-l-4 border-l-amber-500 border-r border-r-amber-200/90 text-slate-950">
-                            <div className="flex flex-col">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-amber-700 font-black text-base leading-none select-none" aria-hidden="true">*</span>
-                                <span className="font-extrabold text-slate-950 text-[14.5px]">
-                                  {group[0].fatherName || 'Family'}
-                                </span>
-                                <span className="text-[11px] font-mono font-bold text-amber-950 bg-white/85 border border-amber-300/80 px-1.5 py-0.5 rounded">
-                                  Family {group[0].familyId || familyId}
-                                </span>
-                                <span className="text-xs font-semibold text-amber-900/85">
-                                  · {group.length} children
-                                </span>
-                              </div>
-                              <div className="mt-1.5 pl-4 w-full max-w-xs space-y-1">
-                                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                                  <span data-family-paid-count={paidCount}>{paidCount} of {totalBillable} students paid</span>
-                                  <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-800 font-bold' : 'text-rose-700 font-bold'}>
-                                    {formatMoney(familyRemaining)} remaining
-                                  </span>
-                                </div>
-                                <div className="w-full h-1.5 bg-white/90 border border-amber-200/80 rounded-full overflow-hidden">
-                                  <div
-                                    className={`h-full ${progressBarColor} transition-all duration-300`}
-                                    style={{ width: `${progressPercent}%` }}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          </TableCell>
-                          <TableCell className="bg-white text-right text-slate-800 font-bold">{formatMoney(familyCharges)}</TableCell>
-                          <TableCell className="bg-white text-right text-slate-700 font-bold">{formatMoney(familyArrears)}</TableCell>
-                          <TableCell className="bg-white text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
-                          <TableCell className={`bg-white text-right font-bold ${allPaid ? 'text-emerald-700 font-extrabold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
-                            {formatMoney(familyAlreadyReceived)}
-                          </TableCell>
-                          <TableCell colSpan={2} className={`bg-white text-right font-black ${familyRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
-                            {formatMoney(familyRemaining)}
-                          </TableCell>
-                          <TableCell className="bg-white text-center font-bold text-slate-500 text-xs">
-                            <FeeStatusChip status={allPaid ? 'Paid' : somePaid ? 'Partial' : 'Unpaid'} remaining={familyRemaining} />
-                          </TableCell>
-                          <TableCell className="bg-white text-center">
-                            {familyRemaining === 0 ? (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                icon={CheckCircle2}
-                                disabled
-                                className="opacity-70 cursor-not-allowed"
-                              >
-                                Fully paid
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                icon={CircleDollarSign}
-                                onClick={() => {
-                                  setFamilyModal({
-                                    familyId: group[0].familyId || familyId,
-                                    fatherName: group[0].fatherName || 'Family',
-                                    familyStudents: group,
-                                  })
-                                }}
-                              >
-                                Receive for family
-                              </Button>
-                            )}
-                          </TableCell>
-                        </TableRow>
-
-                        {visibleGroup.map((student, childIdx) => {
-                            const acc = studentAccountData.get(student.id)
-                            if (!acc) return null
-                            const {
-                              bill,
-                              isNoFee,
-                              chargesThisMonth,
-                              arrears,
-                              totalPayable,
-                              alreadyReceived,
-                              remainingDues,
-                              liveRemaining,
-                              status,
-                              draft,
-                              studentPayments,
-                            } = acc
-
-                            const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
-                            const paymentDate = latestPayment?.date || bill.paymentDate
-                            const isLastChild = childIdx === visibleGroup.length - 1
-
-                            return (
-                              <TableRow
-                                key={student.id}
-                                data-student-id={student.id}
-                                data-student-status={status}
-                                data-family-child={group[0].familyId || familyId}
-                                className={`bg-white hover:bg-white ${isLastChild ? 'border-b-2 border-b-indigo-200' : 'border-b border-b-slate-200/80'} transition-colors`}
-                              >
-                                <TableCell className={`pl-7 relative border-r border-r-slate-200/90 border-l-4 ${justSavedIds.has(student.id) ? 'bg-emerald-50/75 border-l-emerald-500' : 'bg-sky-50/70 border-l-sky-300'}`}>
-                                  <div className="flex items-start gap-2.5">
-                                    <span className="mt-1 text-sky-600 font-bold text-xs select-none shrink-0" aria-hidden="true">↳</span>
-                                    <div className="flex flex-col min-w-0">
-                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => onProfile && onProfile(student)}
-                                          className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
-                                          title="Click to view student profile"
-                                        >
-                                          {student.name}
-                                        </button>
-                                        <span className="text-[11px] font-semibold text-slate-600">
-                                          · Child of {group[0].fatherName || 'Family'} ({group[0].familyId || familyId})
-                                        </span>
-                                      </div>
-                                      <span className="text-xs text-slate-500">
-                                        Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
-                                      </span>
-                                      {isNoFee ? (
-                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
-                                          100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
-                                        </span>
-                                      ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
-                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
-                                          Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </TableCell>
-
-                                <TableCell className="bg-white text-right font-medium text-slate-800">
-                                  <div className="inline-flex items-center gap-1 justify-end">
-                                    <span>{formatMoney(chargesThisMonth)}</span>
-                                    {!isNoFee && (
-                                      <div className="relative group inline-block">
-                                        <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
-                                          <Info size={13} />
-                                        </button>
-                                        <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-52 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
-                                          <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
-                                          <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                                          {(Number(bill.siblingDiscount || 0) > 0 || Number(bill.discountAmount || 0) > 0) && (
-                                            <div className="flex justify-between text-emerald-400">
-                                              <span>Concession ({bill.discountPercent || student.discountPercent || 0}%):</span>
-                                              <span>-{formatMoney(bill.siblingDiscount || bill.discountAmount)}</span>
-                                            </div>
-                                          )}
-                                          {Number(bill.paperFund || 0) > 0 && (
-                                            <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
-                                          )}
-                                          {Number(bill.examFee || 0) > 0 && (
-                                            <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
-                                          )}
-                                          {Number(bill.other || 0) > 0 && (
-                                            <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
-                                          )}
-                                          <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
-                                            <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                </TableCell>
-
-                                <TableCell className="bg-white text-right text-slate-600 font-medium">
-                                  {(() => {
-                                    const arrInfo = studentArrearsMap.get(student.id)
-                                    if (arrears <= 0) return <span>{formatMoney(0)}</span>
-                                    return (
-                                      <div className="flex flex-col items-end">
-                                        <span className="font-bold text-rose-700">{formatMoney(arrears)}</span>
-                                        {arrInfo?.summaryText && (
-                                          <button
-                                            type="button"
-                                            onClick={() => setFeeTab('arrears')}
-                                            className="text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 text-right max-w-[140px] truncate"
-                                            title={`Click to open Arrears Tab · ${arrInfo.summaryText}`}
-                                          >
-                                            {arrInfo.summaryText}
-                                          </button>
-                                        )}
-                                      </div>
-                                    )
-                                  })()}
-                                </TableCell>
-                                <TableCell className="bg-white text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                                <TableCell className="bg-white text-right">
-                                  <span className={`font-bold ${
-                                    isNoFee
-                                      ? 'text-slate-400 font-medium'
-                                      : status === 'Paid'
-                                      ? 'text-emerald-700 font-extrabold'
-                                      : status === 'Partial'
-                                      ? 'text-amber-700 font-bold'
-                                      : 'text-rose-700 font-bold'
-                                  }`}>
-                                    {formatMoney(alreadyReceived)}
-                                  </span>
-                                </TableCell>
-
-                                <TableCell className="bg-white">
-                                  <div className="space-y-1 min-w-[116px]">
-                                    <NumberField
-                                      data-student-id={student.id}
-                                      aria-label={`Received for ${student.name}`}
-                                      disabled={isNoFee}
-                                      placeholder="0"
-                                      className={`text-right font-mono ${Number(draft.receiveNow || 0) > 0 && !draft.error ? 'border-amber-500 ring-1 ring-amber-200' : ''}`}
-                                      value={draft.receiveNow}
-                                      onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
-                                    />
-                                    {draft.error && (
-                                      <p className="text-[11px] text-red-600 font-semibold">{draft.error}</p>
-                                    )}
-                                  </div>
-                                </TableCell>
-
-                                <TableCell className={`bg-white text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
-                                  {formatMoney(liveRemaining)}
-                                </TableCell>
-
-                                <TableCell className="bg-white text-center">
-                                  <div className="flex flex-wrap items-center justify-center gap-1">
-                                    <FeeStatusChip
-                                      status={status}
-                                      remaining={liveRemaining}
-                                      date={paymentDate}
-                                      isJustSaved={justSavedIds.has(student.id)}
-                                    />
-                                    {acc.isOverpaid && (
-                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                                        Overpaid by {formatMoney(acc.excessAmount)}
-                                      </span>
-                                    )}
-                                  </div>
-                                </TableCell>
-
-                                <TableCell className="bg-white text-center">
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={isNoFee || remainingDues === 0}
-                                      onClick={() => fillPaidInFull(student.id, remainingDues)}
-                                      className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
-                                        isNoFee || remainingDues === 0
-                                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                          : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                                      }`}
-                                      title={remainingDues > 0 ? `Pay remaining Rs. ${formatMoney(remainingDues)} in full` : 'No dues remaining'}
-                                    >
-                                      Paid in full
-                                    </button>
-                                    {onPreview && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openIndividualVoucher(student, status)}
-                                        className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
-                                        title={`Print voucher for ${student.name}`}
-                                        aria-label={`Voucher for ${student.name}`}
-                                      >
-                                        <Printer size={16} />
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => setPaymentHistoryModal({
-                                        student,
-                                        month,
-                                        payments: state?.payments || [],
-                                        totalPayable,
-                                      })}
-                                      className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
-                                      title="Payment history & receipts"
-                                    >
-                                      <HistoryIcon size={16} />
-                                    </button>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            )
-                          })}
-                      </Fragment>
-                    )
-                  }
-
-                  const student = visibleGroup[0]
-                  const acc = studentAccountData.get(student.id)
-                  if (!acc) return null
-                  const {
-                    bill,
-                    isNoFee,
-                    chargesThisMonth,
-                    arrears,
-                    totalPayable,
-                    alreadyReceived,
-                    remainingDues,
-                    liveRemaining,
-                    status,
-                    draft,
-                    studentPayments,
-                  } = acc
-
-                  const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
-                  const paymentDate = latestPayment?.date || bill.paymentDate
+                  const billableChildren = group.filter((s) => !studentAccountData.get(s.id)?.isNoFee)
+                  const totalBillable = billableChildren.length
+                  const paidCount = billableChildren.filter((s) => studentAccountData.get(s.id)?.status === 'Paid').length
+                  const familyTotalPayable = billableChildren.reduce(
+                    (sum, s) => sum + (studentAccountData.get(s.id)?.totalPayable || 0),
+                    0
+                  )
+                  const familyCharges = billableChildren.reduce(
+                    (sum, s) => sum + (studentAccountData.get(s.id)?.chargesThisMonth || 0),
+                    0
+                  )
+                  const familyArrears = billableChildren.reduce(
+                    (sum, s) => sum + (studentAccountData.get(s.id)?.arrears || 0),
+                    0
+                  )
+                  const familyAlreadyReceived = billableChildren.reduce(
+                    (sum, s) => sum + (studentAccountData.get(s.id)?.alreadyReceived || 0) + (studentAccountData.get(s.id)?.enteredNow || 0),
+                    0
+                  )
+                  const familyRemaining = Math.max(0, familyTotalPayable - familyAlreadyReceived)
+                  const allPaid = totalBillable > 0 && paidCount === totalBillable && familyRemaining === 0
+                  const somePaid = (paidCount > 0 || familyAlreadyReceived > 0) && !allPaid
+                  const progressPercent = familyTotalPayable > 0 ? Math.min(100, Math.round((familyAlreadyReceived / familyTotalPayable) * 100)) : 100
+                  const progressBarColor = allPaid ? 'bg-emerald-500' : somePaid ? 'bg-amber-500' : 'bg-rose-400'
+                  const displayFamilyId = group[0].familyId || familyId
 
                   return (
-                    <TableRow
-                      key={student.id}
-                      data-student-id={student.id}
-                      data-student-status={status}
-                      className="bg-white hover:bg-white border-b border-b-slate-200/80 transition-colors"
-                    >
-                      <TableCell className={`border-r border-r-slate-200/90 border-l-4 ${justSavedIds.has(student.id) ? 'bg-emerald-50/75 border-l-emerald-500' : 'bg-slate-50/75 border-l-slate-300'}`}>
-                        <div className="flex flex-col">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onProfile && onProfile(student)}
-                              className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
-                              title="Click to view student profile"
-                            >
-                              {student.name}
-                            </button>
-                            <span className="text-[11px] font-mono font-semibold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
-                              Family {student.familyId || familyId}
-                            </span>
-                          </div>
-                          <span className="text-xs text-slate-500">
-                            Father: {student.fatherName || '—'} · Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
-                          </span>
-                          {isNoFee ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
-                              100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
-                            </span>
-                          ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
-                              Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
-                            </span>
-                          ))}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="bg-white text-right font-medium text-slate-800">
-                        <div className="inline-flex items-center gap-1 justify-end">
-                          <span>{formatMoney(chargesThisMonth)}</span>
-                          {!isNoFee && (
-                            <div className="relative group inline-block">
-                              <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
-                                <Info size={13} />
-                              </button>
-                              <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-52 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
-                                <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
-                                <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
-                                {(Number(bill.siblingDiscount || 0) > 0 || Number(bill.discountAmount || 0) > 0) && (
-                                  <div className="flex justify-between text-emerald-400">
-                                    <span>Concession ({bill.discountPercent || student.discountPercent || 0}%):</span>
-                                    <span>-{formatMoney(bill.siblingDiscount || bill.discountAmount)}</span>
-                                  </div>
-                                )}
-                                {Number(bill.paperFund || 0) > 0 && (
-                                  <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
-                                )}
-                                {Number(bill.examFee || 0) > 0 && (
-                                  <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
-                                )}
-                                {Number(bill.other || 0) > 0 && (
-                                  <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
-                                )}
-                                <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
-                                  <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
-                                </div>
+                    <Fragment key={familyId}>
+                      <TableRow
+                        data-family-header={familyId}
+                        className="bg-white hover:bg-white font-bold border-t-2 border-t-amber-300/80 border-b border-b-slate-200 transition-colors"
+                      >
+                        <TableCell className="bg-amber-100/95 border-l-4 border-l-amber-500 border-r border-r-amber-200/90 text-slate-950">
+                          <div className="flex flex-col">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-amber-700 font-black text-base leading-none select-none" aria-hidden="true">*</span>
+                              <span className="font-extrabold text-slate-950 text-[14.5px]">
+                                {group[0].fatherName || 'Family'}
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-amber-950 bg-white/85 border border-amber-300/80 px-1.5 py-0.5 rounded">
+                                Family {displayFamilyId}
+                              </span>
+                              <span className="text-xs font-semibold text-amber-900/85">
+                                · {group.length} {group.length === 1 ? 'child' : 'children'}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 pl-4 w-full max-w-xs space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                                <span data-family-paid-count={paidCount}>
+                                  {paidCount} of {totalBillable} {totalBillable === 1 ? 'student' : 'students'} paid
+                                </span>
+                                <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-800 font-bold' : 'text-rose-700 font-bold'}>
+                                  {formatMoney(familyRemaining)} remaining
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-white/90 border border-amber-200/80 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full ${progressBarColor} transition-all duration-300`}
+                                  style={{ width: `${progressPercent}%` }}
+                                />
                               </div>
                             </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="bg-white text-right text-slate-800 font-bold">{formatMoney(familyCharges)}</TableCell>
+                        <TableCell className="bg-white text-right text-slate-700 font-bold">{formatMoney(familyArrears)}</TableCell>
+                        <TableCell className="bg-white text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
+                        <TableCell className={`bg-white text-right font-bold ${allPaid ? 'text-emerald-700 font-extrabold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
+                          {formatMoney(familyAlreadyReceived)}
+                        </TableCell>
+                        <TableCell colSpan={2} className={`bg-white text-right font-black ${familyRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
+                          {formatMoney(familyRemaining)}
+                        </TableCell>
+                        <TableCell className="bg-white text-center font-bold text-slate-500 text-xs">
+                          <FeeStatusChip status={allPaid ? 'Paid' : somePaid ? 'Partial' : 'Unpaid'} remaining={familyRemaining} />
+                        </TableCell>
+                        <TableCell className="bg-white text-center">
+                          {familyRemaining === 0 ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={CheckCircle2}
+                              disabled
+                              className="opacity-70 cursor-not-allowed"
+                            >
+                              Fully paid
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={CircleDollarSign}
+                              onClick={() => {
+                                setFamilyModal({
+                                  familyId: displayFamilyId,
+                                  fatherName: group[0].fatherName || 'Family',
+                                  familyStudents: group,
+                                })
+                              }}
+                            >
+                              Receive for family
+                            </Button>
                           )}
-                        </div>
-                      </TableCell>
+                        </TableCell>
+                      </TableRow>
 
-                      <TableCell className="bg-white text-right text-slate-600 font-medium">
-                        {(() => {
-                          const arrInfo = studentArrearsMap.get(student.id)
-                          if (arrears <= 0) return <span>{formatMoney(0)}</span>
-                          return (
-                            <div className="flex flex-col items-end">
-                              <span className="font-bold text-rose-700">{formatMoney(arrears)}</span>
-                              {arrInfo?.summaryText && (
+                      {visibleGroup.map((student, childIdx) => {
+                        const acc = studentAccountData.get(student.id)
+                        if (!acc) return null
+                        const {
+                          bill,
+                          isNoFee,
+                          chargesThisMonth,
+                          arrears,
+                          totalPayable,
+                          alreadyReceived,
+                          remainingDues,
+                          liveRemaining,
+                          status,
+                          draft,
+                          studentPayments,
+                        } = acc
+
+                        const latestPayment = studentPayments.length ? studentPayments[studentPayments.length - 1] : null
+                        const paymentDate = latestPayment?.date || bill.paymentDate
+                        const isLastChild = childIdx === visibleGroup.length - 1
+
+                        return (
+                          <TableRow
+                            key={student.id}
+                            data-student-id={student.id}
+                            data-student-status={status}
+                            data-family-child={displayFamilyId}
+                            className={`bg-white hover:bg-white ${isLastChild ? 'border-b-2 border-b-indigo-200' : 'border-b border-b-slate-200/80'} transition-colors`}
+                          >
+                            <TableCell className={`pl-7 relative border-r border-r-slate-200/90 border-l-4 ${justSavedIds.has(student.id) ? 'bg-emerald-50/75 border-l-emerald-500' : 'bg-sky-50/70 border-l-sky-300'}`}>
+                              <div className="flex items-start gap-2.5">
+                                <span className="mt-1 text-sky-600 font-bold text-xs select-none shrink-0" aria-hidden="true">↳</span>
+                                <div className="flex flex-col min-w-0">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => onProfile && onProfile(student)}
+                                      className="font-bold text-slate-900 hover:text-blue-700 text-left text-sm"
+                                      title="Click to view student profile"
+                                    >
+                                      {student.name}
+                                    </button>
+                                    <span className="text-[11px] font-semibold text-slate-600">
+                                      · Child of {group[0].fatherName || 'Family'} ({displayFamilyId})
+                                    </span>
+                                  </div>
+                                  <span className="text-xs text-slate-500">
+                                    Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
+                                  </span>
+                                  {isNoFee ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
+                                      100% Concession · {student.exemptionStatus || 'No Fee (Voucher Blocked)'}
+                                    </span>
+                                  ) : (Number(bill.discountPercent || student.discountPercent || 0) > 0 && (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5 w-fit">
+                                      Already given concession: {Number(bill.discountPercent || student.discountPercent)}%
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="bg-white text-right font-medium text-slate-800">
+                              <div className="inline-flex items-center gap-1 justify-end">
+                                <span>{formatMoney(chargesThisMonth)}</span>
+                                {!isNoFee && (
+                                  <div className="relative group inline-block">
+                                    <button type="button" className="text-slate-400 hover:text-blue-600 focus:outline-hidden" title="View charges breakdown">
+                                      <Info size={13} />
+                                    </button>
+                                    <div className="hidden group-hover:block absolute right-0 bottom-full mb-1 w-52 p-2.5 bg-slate-900 text-white text-[11px] rounded-lg shadow-xl z-30 pointer-events-none text-left">
+                                      <div className="font-bold border-b border-slate-700 pb-1 mb-1 text-slate-200">Charges Breakdown</div>
+                                      <div className="flex justify-between"><span>Tuition:</span> <span>{formatMoney(bill.tuition || 0)}</span></div>
+                                      {(Number(bill.siblingDiscount || 0) > 0 || Number(bill.discountAmount || 0) > 0) && (
+                                        <div className="flex justify-between text-emerald-400">
+                                          <span>Concession ({bill.discountPercent || student.discountPercent || 0}%):</span>
+                                          <span>-{formatMoney(bill.siblingDiscount || bill.discountAmount)}</span>
+                                        </div>
+                                      )}
+                                      {Number(bill.paperFund || 0) > 0 && (
+                                        <div className="flex justify-between"><span>Paper Fund:</span> <span>{formatMoney(bill.paperFund)}</span></div>
+                                      )}
+                                      {Number(bill.examFee || 0) > 0 && (
+                                        <div className="flex justify-between"><span>Exam Fee:</span> <span>{formatMoney(bill.examFee)}</span></div>
+                                      )}
+                                      {Number(bill.other || 0) > 0 && (
+                                        <div className="flex justify-between"><span>Other:</span> <span>{formatMoney(bill.other)}</span></div>
+                                      )}
+                                      <div className="flex justify-between font-bold border-t border-slate-700 pt-1 mt-1 text-amber-300">
+                                        <span>Total Charges:</span> <span>{formatMoney(chargesThisMonth)}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="bg-white text-right text-slate-600 font-medium">
+                              {(() => {
+                                const arrInfo = studentArrearsMap.get(student.id)
+                                if (arrears <= 0) return <span>{formatMoney(0)}</span>
+                                return (
+                                  <div className="flex flex-col items-end">
+                                    <span className="font-bold text-rose-700">{formatMoney(arrears)}</span>
+                                    {arrInfo?.summaryText && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setFeeTab('arrears')}
+                                        className="text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 text-right max-w-[140px] truncate"
+                                        title={`Click to open Arrears Tab · ${arrInfo.summaryText}`}
+                                      >
+                                        {arrInfo.summaryText}
+                                      </button>
+                                    )}
+                                  </div>
+                                )
+                              })()}
+                            </TableCell>
+                            <TableCell className="bg-white text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
+                            <TableCell className="bg-white text-right">
+                              <span className={`font-bold ${
+                                isNoFee
+                                  ? 'text-slate-400 font-medium'
+                                  : status === 'Paid'
+                                  ? 'text-emerald-700 font-extrabold'
+                                  : status === 'Partial'
+                                  ? 'text-amber-700 font-bold'
+                                  : 'text-rose-700 font-bold'
+                              }`}>
+                                {formatMoney(alreadyReceived)}
+                              </span>
+                            </TableCell>
+
+                            <TableCell className="bg-white">
+                              <div className="space-y-1 min-w-[116px]">
+                                <NumberField
+                                  data-student-id={student.id}
+                                  aria-label={`Received for ${student.name}`}
+                                  disabled={isNoFee}
+                                  placeholder="0"
+                                  className={`text-right font-mono ${Number(draft.receiveNow || 0) > 0 && !draft.error ? 'border-amber-500 ring-1 ring-amber-200' : ''}`}
+                                  value={draft.receiveNow}
+                                  onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
+                                />
+                                {draft.error && (
+                                  <p className="text-[11px] text-red-600 font-semibold">{draft.error}</p>
+                                )}
+                              </div>
+                            </TableCell>
+
+                            <TableCell className={`bg-white text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
+                              {formatMoney(liveRemaining)}
+                            </TableCell>
+
+                            <TableCell className="bg-white text-center">
+                              <div className="flex flex-wrap items-center justify-center gap-1">
+                                <FeeStatusChip
+                                  status={status}
+                                  remaining={liveRemaining}
+                                  date={paymentDate}
+                                  isJustSaved={justSavedIds.has(student.id)}
+                                />
+                                {acc.isOverpaid && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                    Overpaid by {formatMoney(acc.excessAmount)}
+                                  </span>
+                                )}
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="bg-white text-center">
+                              <div className="flex items-center justify-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setFeeTab('arrears')}
-                                  className="text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5 text-right max-w-[140px] truncate"
-                                  title={`Click to open Arrears Tab · ${arrInfo.summaryText}`}
+                                  disabled={isNoFee || remainingDues === 0}
+                                  onClick={() => fillPaidInFull(student.id, remainingDues)}
+                                  className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
+                                    isNoFee || remainingDues === 0
+                                      ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                  }`}
+                                  title={remainingDues > 0 ? `Pay remaining Rs. ${formatMoney(remainingDues)} in full` : 'No dues remaining'}
                                 >
-                                  {arrInfo.summaryText}
+                                  Paid in full
                                 </button>
-                              )}
-                            </div>
-                          )
-                        })()}
-                      </TableCell>
-                      <TableCell className="bg-white text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                      <TableCell className="bg-white text-right">
-                        <span className={`font-bold ${
-                          isNoFee
-                            ? 'text-slate-400 font-medium'
-                            : status === 'Paid'
-                            ? 'text-emerald-700 font-extrabold'
-                            : status === 'Partial'
-                            ? 'text-amber-700 font-bold'
-                            : 'text-rose-700 font-bold'
-                        }`}>
-                          {formatMoney(alreadyReceived)}
-                        </span>
-                      </TableCell>
-
-                      <TableCell className="bg-white">
-                        <div className="space-y-1 min-w-[116px]">
-                          <NumberField
-                            data-student-id={student.id}
-                            aria-label={`Received for ${student.name}`}
-                            disabled={isNoFee}
-                            placeholder="0"
-                            className={`text-right font-mono ${Number(draft.receiveNow || 0) > 0 && !draft.error ? 'border-amber-500 ring-1 ring-amber-200' : ''}`}
-                            value={draft.receiveNow}
-                            onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
-                          />
-                          {draft.error && (
-                            <p className="text-[11px] text-red-600 font-semibold">{draft.error}</p>
-                          )}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className={`bg-white text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
-                        {formatMoney(liveRemaining)}
-                      </TableCell>
-
-                      <TableCell className="bg-white text-center">
-                        <div className="flex flex-wrap items-center justify-center gap-1">
-                          <FeeStatusChip
-                            status={status}
-                            remaining={liveRemaining}
-                            date={paymentDate}
-                            isJustSaved={justSavedIds.has(student.id)}
-                          />
-                          {acc.isOverpaid && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                              Overpaid by {formatMoney(acc.excessAmount)}
-                            </span>
-                          )}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="bg-white text-center">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isNoFee || remainingDues === 0}
-                            onClick={() => fillPaidInFull(student.id, remainingDues)}
-                            className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors ${
-                              isNoFee || remainingDues === 0
-                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                            }`}
-                            title={remainingDues > 0 ? `Pay remaining Rs. ${formatMoney(remainingDues)} in full` : 'No dues remaining'}
-                          >
-                            Paid in full
-                          </button>
-                          {onPreview && (
-                            <button
-                              type="button"
-                              onClick={() => openIndividualVoucher(student, status)}
-                              className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
-                              title={`Print voucher for ${student.name}`}
-                              aria-label={`Voucher for ${student.name}`}
-                            >
-                              <Printer size={16} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setPaymentHistoryModal({
-                              student,
-                              month,
-                              payments: state?.payments || [],
-                              totalPayable,
-                            })}
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
-                            title="Payment history & receipts"
-                          >
-                            <HistoryIcon size={16} />
-                          </button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                                {onPreview && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openIndividualVoucher(student, status)}
+                                    className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                    title={`Print voucher for ${student.name}`}
+                                    aria-label={`Voucher for ${student.name}`}
+                                  >
+                                    <Printer size={16} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setPaymentHistoryModal({
+                                    student,
+                                    month,
+                                    payments: state?.payments || [],
+                                    totalPayable,
+                                  })}
+                                  className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                  title="Payment history & receipts"
+                                >
+                                  <HistoryIcon size={16} />
+                                </button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </Fragment>
                   )
                 })}
               </TableBody>
@@ -9330,10 +9120,10 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
                     <th>Father</th>
                     <th>Class</th>
                     <th>Reg. No.</th>
-                    <th style={{ textAlign: 'right' }}>Total Fee</th>
-                    <th style={{ textAlign: 'right' }}>Amount Received</th>
-                    <th>Date Received</th>
-                    <th style={{ textAlign: 'right' }}>Remaining Fee</th>
+                    <th style={{ textAlign: 'left' }}>Total Fee</th>
+                    <th style={{ textAlign: 'left' }}>Amount Received</th>
+                    <th style={{ textAlign: 'left' }}>Date Received</th>
+                    <th style={{ textAlign: 'left' }}>Remaining Fee</th>
                     <th>Fee Status</th>
                   </tr>
                 </thead>
@@ -9347,10 +9137,10 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
                         <td>{student.fatherName || '—'}</td>
                         <td>{student.className}</td>
                         <td>{student.regNo}</td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(acc.alreadyReceived)}</td>
-                        <td>{acc.paymentDate ? toDisplayDate(acc.paymentDate) : '—'}</td>
-                        <td className="amount-red font-bold" style={{ textAlign: 'right' }}>{formatMoney(acc.remaining)}</td>
+                        <td style={{ textAlign: 'left' }}>{formatMoney(acc.totalPayable)}</td>
+                        <td style={{ textAlign: 'left' }}>{formatMoney(acc.alreadyReceived)}</td>
+                        <td style={{ textAlign: 'left' }}>{acc.paymentDate ? toDisplayDate(acc.paymentDate) : '—'}</td>
+                        <td className="amount-red font-bold" style={{ textAlign: 'left' }}>{formatMoney(acc.remaining)}</td>
                         <td><FeeStatusChip status={acc.status} remaining={acc.remaining} date={acc.paymentDate} /></td>
                       </tr>
                     )
@@ -9358,11 +9148,11 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
                 </tbody>
                 <tfoot>
                   <tr>
-                    <th colSpan="5" style={{ textAlign: 'right' }}>Totals ({defaulters.length} students):</th>
-                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).totalPayable, 0))}</th>
-                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).alreadyReceived, 0))}</th>
+                    <th colSpan="5" style={{ textAlign: 'left' }}>Totals ({defaulters.length} students):</th>
+                    <th style={{ textAlign: 'left' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).totalPayable, 0))}</th>
+                    <th style={{ textAlign: 'left' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).alreadyReceived, 0))}</th>
                     <th></th>
-                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).remaining, 0))}</th>
+                    <th style={{ textAlign: 'left' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).remaining, 0))}</th>
                     <th></th>
                   </tr>
                 </tfoot>
@@ -12151,9 +11941,9 @@ function FeeDefaultersPrint({ preview, state, printMonth, effectiveSettings }) {
             <th>Student Name</th>
             <th>Father Name</th>
             <th>Class / Reg. #</th>
-            <th style={{ textAlign: 'right' }}>Total Fee</th>
-            <th style={{ textAlign: 'right' }}>Already Received</th>
-            <th style={{ textAlign: 'right' }}>Current Remaining</th>
+            <th style={{ textAlign: 'left' }}>Total Fee</th>
+            <th style={{ textAlign: 'left' }}>Already Received</th>
+            <th style={{ textAlign: 'left' }}>Current Remaining</th>
             <th className="defaulters-manual-col">Amount Received (Offline)</th>
             <th className="defaulters-manual-col">Date Received</th>
             <th className="defaulters-manual-col">Remaining Fee</th>
@@ -12166,9 +11956,9 @@ function FeeDefaultersPrint({ preview, state, printMonth, effectiveSettings }) {
               <td><strong>{student.name}</strong></td>
               <td>{student.fatherName || '—'}</td>
               <td>{student.className} · {student.regNo}</td>
-              <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
-              <td style={{ textAlign: 'right' }}>{formatMoney(acc.alreadyReceived)}</td>
-              <td style={{ textAlign: 'right', fontWeight: 800 }}>{formatMoney(acc.remaining)}</td>
+              <td style={{ textAlign: 'left' }}>{formatMoney(acc.totalPayable)}</td>
+              <td style={{ textAlign: 'left' }}>{formatMoney(acc.alreadyReceived)}</td>
+              <td style={{ textAlign: 'left', fontWeight: 800 }}>{formatMoney(acc.remaining)}</td>
               <td className="defaulters-write-cell"><span className="defaulters-write-prefix">Rs.</span></td>
               <td className="defaulters-write-cell"><span className="defaulters-write-date">/&nbsp;&nbsp;&nbsp;&nbsp;/20</span></td>
               <td className="defaulters-write-cell"><span className="defaulters-write-prefix">Rs.</span></td>
@@ -12177,10 +11967,10 @@ function FeeDefaultersPrint({ preview, state, printMonth, effectiveSettings }) {
         </tbody>
         <tfoot>
           <tr>
-            <th colSpan="4" style={{ textAlign: 'right' }}>Grand Totals ({rows.length} Defaulters):</th>
-            <th style={{ textAlign: 'right' }}>{formatMoney(grandTotalFee)}</th>
-            <th style={{ textAlign: 'right' }}>{formatMoney(grandAlreadyReceived)}</th>
-            <th style={{ textAlign: 'right' }}>{formatMoney(grandRemaining)}</th>
+            <th colSpan="4" style={{ textAlign: 'left' }}>Grand Totals ({rows.length} Defaulters):</th>
+            <th style={{ textAlign: 'left' }}>{formatMoney(grandTotalFee)}</th>
+            <th style={{ textAlign: 'left' }}>{formatMoney(grandAlreadyReceived)}</th>
+            <th style={{ textAlign: 'left' }}>{formatMoney(grandRemaining)}</th>
             <th className="defaulters-manual-foot">Total Offline: Rs.</th>
             <th className="defaulters-manual-foot">Batch Date:</th>
             <th className="defaulters-manual-foot">Entered App: Yes / No</th>

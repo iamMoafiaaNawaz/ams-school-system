@@ -1179,10 +1179,18 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
         />
       )
 
-      const rowFamilyOrder = [...document.querySelectorAll('tbody tr[data-family-header], tbody tr[data-student-id]:not([data-family-child])')].map((row) =>
-        row.getAttribute('data-family-header') || row.getAttribute('data-student-id')
+      const rowFamilyOrder = [...document.querySelectorAll('tbody tr[data-family-header]')].map((row) =>
+        row.getAttribute('data-family-header')
       )
-      expect(rowFamilyOrder).toEqual(['F0001', 's5', 'F0271'])
+      expect(rowFamilyOrder).toEqual(['F0001', 'F0100', 'F0271'])
+
+      // Single-child family (F0100) also renders with amber Father header Col-1 & sky Child Col-1 + white numeric columns
+      const singleFamHeader = document.querySelector('tr[data-family-header="F0100"]')
+      expect(singleFamHeader.querySelectorAll('td')[0].className).toContain('bg-amber-100')
+      expect(singleFamHeader.querySelectorAll('td')[1].className).toContain('bg-white')
+      const singleFamChild = document.querySelector('tr[data-family-child="F0100"]')
+      expect(singleFamChild.querySelectorAll('td')[0].className).toContain('bg-sky-50')
+      expect(singleFamChild.querySelectorAll('td')[1].className).toContain('bg-white')
 
       const f0001ChildNames = [...document.querySelectorAll('tr[data-family-child="F0001"]')].map((r) => r.textContent)
       expect(f0001ChildNames[0]).toContain('Ayesha Ghaffar')
@@ -1235,6 +1243,9 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(bodyRows[1].textContent).toContain('Rs. 2,000')
       expect(bodyRows[1].textContent).toContain('Rs. 700')
       expect(bodyRows[1].textContent).toContain('Rs. 1,300')
+      expect(bodyRows[1].querySelectorAll('td')[5].style.textAlign).toBe('left')
+      expect(bodyRows[1].querySelectorAll('td')[6].style.textAlign).toBe('left')
+      expect(bodyRows[1].querySelectorAll('td')[8].style.textAlign).toBe('left')
 
       fireEvent.click(defaultersSection.querySelector('button.print-button'))
       expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({
@@ -1263,6 +1274,9 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(printTable.textContent).toContain('Amount Received (Offline)')
       expect(printTable.textContent).toContain('Date Received')
       expect(printTable.textContent).toContain('Remaining Fee')
+      expect(printRows[0].querySelectorAll('td')[4].style.textAlign).toBe('left')
+      expect(printRows[0].querySelectorAll('td')[5].style.textAlign).toBe('left')
+      expect(printRows[0].querySelectorAll('td')[6].style.textAlign).toBe('left')
       expect(printTable.querySelectorAll('td.defaulters-write-cell').length).toBe(6)
     })
   })
