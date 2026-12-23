@@ -4754,7 +4754,7 @@ export function FeeRegister({
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
-  const [sortBy, setSortBy] = useState('default')
+  const [sortBy, setSortBy] = useState('alphabetical')
   const [justSavedIds, setJustSavedIds] = useState(() => new Set())
   const [familyModal, setFamilyModal] = useState(null)
   const [paymentHistoryModal, setPaymentHistoryModal] = useState(null)
@@ -4976,7 +4976,21 @@ export function FeeRegister({
   const visibleIds = useMemo(() => new Set(visibleStudents.map((s) => String(s.id))), [visibleStudents])
 
   const sortedFamilyGroups = useMemo(() => {
-    const entries = [...familyGroups.entries()]
+    const entries = [...familyGroups.entries()].map(([familyId, group]) => {
+      const sortedChildren = [...group].sort((a, b) => {
+        const nameCmp = naturalCompare(String(a?.name || '').trim(), String(b?.name || '').trim())
+        if (nameCmp !== 0) return nameCmp
+        return naturalCompare(String(a?.regNo || ''), String(b?.regNo || ''))
+      })
+      return [familyId, sortedChildren]
+    })
+    const compareFamiliesAlpha = (a, b) => {
+      const labelA = String(a[1][0]?.fatherName || a[1][0]?.name || a[0] || '').trim()
+      const labelB = String(b[1][0]?.fatherName || b[1][0]?.name || b[0] || '').trim()
+      const cmp = naturalCompare(labelA, labelB)
+      if (cmp !== 0) return cmp
+      return naturalCompare(String(a[0] || ''), String(b[0] || ''))
+    }
     if (sortBy === 'unpaid-first') {
       const getScore = (group) => {
         let score = 3
@@ -4989,9 +5003,12 @@ export function FeeRegister({
         }
         return score
       }
-      return entries.sort((a, b) => getScore(a[1]) - getScore(b[1]))
+      return entries.sort((a, b) => {
+        const diff = getScore(a[1]) - getScore(b[1])
+        return diff !== 0 ? diff : compareFamiliesAlpha(a, b)
+      })
     }
-    return entries
+    return entries.sort(compareFamiliesAlpha)
   }, [familyGroups, studentAccountData, sortBy])
 
   const dirtyCount = useMemo(() => {
@@ -5402,6 +5419,33 @@ export function FeeRegister({
                   }}
                 >
                   Print Register
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Printer}
+                  disabled={!onPreview}
+                  onClick={() => {
+                    const defaulterStudents = visibleStudents
+                      .filter((s) => {
+                        const acc = studentAccountData.get(s.id)
+                        return acc && !acc.isNoFee && acc.remainingDues > 0
+                      })
+                      .sort((a, b) => {
+                        const nameCmp = naturalCompare(String(a?.name || '').trim(), String(b?.name || '').trim())
+                        if (nameCmp !== 0) return nameCmp
+                        return naturalCompare(String(a?.fatherName || ''), String(b?.fatherName || '')) || naturalCompare(String(a?.regNo || ''), String(b?.regNo || ''))
+                      })
+                    onPreview?.({
+                      type: 'defaulters',
+                      students: defaulterStudents,
+                      month,
+                      title: 'Fee defaulters report',
+                      summary: `${classFilter} · ${defaulterStudents.length} students with outstanding balances`,
+                    })
+                  }}
+                >
+                  Print Defaulters
                 </Button>
               </>
             ) : (
@@ -5831,7 +5875,7 @@ export function FeeRegister({
                 onChange={(e) => setSortBy(e.target.value)}
                 className="h-8 px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-blue-500"
               >
-                <option value="default">Default (Class / Family)</option>
+                <option value="alphabetical">Alphabetical (Families A–Z)</option>
                 <option value="unpaid-first">Not received first</option>
               </select>
             </div>
@@ -8969,7 +9013,15 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
   const getAccount = (student) => accountsByStudent.get(String(student.id)) || {
     totalPayable: 0, alreadyReceived: 0, remaining: 0, excessAmount: 0, isOverpaid: false, status: 'Unpaid',
   }
-  const defaulters = students.filter((student) => getAccount(student).remaining > 0)
+  const defaulters = students
+    .filter((student) => getAccount(student).remaining > 0)
+    .sort((a, b) => {
+      const nameCmp = naturalCompare(String(a?.name || '').trim(), String(b?.name || '').trim())
+      if (nameCmp !== 0) return nameCmp
+      const fatherCmp = naturalCompare(String(a?.fatherName || '').trim(), String(b?.fatherName || '').trim())
+      if (fatherCmp !== 0) return fatherCmp
+      return naturalCompare(String(a?.regNo || ''), String(b?.regNo || ''))
+    })
   const overpaidStudents = students.filter((student) => getAccount(student).isOverpaid)
   const collected = students.reduce((sum, student) => sum + getAccount(student).alreadyReceived, 0)
   const monthPayments = payments.filter((payment) => payment.month === month)
@@ -9250,35 +9302,70 @@ export function ReportsPage({ students, bills, payments, settings = DEFAULT_SETT
           <div className="table-wrap"><table className="data-table"><thead><tr><th>Class</th><th>Students</th><th>Expected</th><th>Received</th><th>Remaining</th></tr></thead><tbody>{classSummaries.map(([className, summary]) => <tr key={className}><td>{className}</td><td>{summary.count}</td><td>{formatMoney(summary.expected)}</td><td>{formatMoney(summary.received)}</td><td>{formatMoney(summary.remaining)}</td></tr>)}</tbody></table></div>
         </section>
         <section className="panel grid-panel">
-          <div className="panel-heading"><div><h3>Fee defaulters</h3><p>Students whose {month} bill still has a balance.</p></div><button className="print-button" onClick={() => onPreview({ type: 'defaulters', students: defaulters, title: 'Fee defaulters report', summary: `${defaulters.length} students with outstanding balances` })}><Printer size={16} />Print report</button></div>
+          <div className="panel-heading">
+            <div>
+              <h3>Fee defaulters</h3>
+              <p>Alphabetical list (A–Z) of students whose {month} bill has a balance — ready to print for offline collection during power/internet outages.</p>
+            </div>
+            <button
+              className="print-button"
+              onClick={() => onPreview({
+                type: 'defaulters',
+                students: defaulters,
+                month,
+                title: 'Fee defaulters report',
+                summary: `${defaulters.length} students with outstanding balances (Alphabetical A–Z)`,
+              })}
+            >
+              <Printer size={16} />Print report
+            </button>
+          </div>
           {defaulters.length ? (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th>Sr.</th>
                     <th>Student</th>
                     <th>Father</th>
                     <th>Class</th>
                     <th>Reg. No.</th>
+                    <th style={{ textAlign: 'right' }}>Total Fee</th>
+                    <th style={{ textAlign: 'right' }}>Amount Received</th>
+                    <th>Date Received</th>
+                    <th style={{ textAlign: 'right' }}>Remaining Fee</th>
                     <th>Fee Status</th>
-                    <th>Remaining</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {defaulters.map((student) => {
+                  {defaulters.map((student, idx) => {
                     const acc = getAccount(student)
                     return (
                       <tr key={student.id} className={FeeRowTint(acc.status)}>
-                        <td>{student.name}</td>
-                        <td>{student.fatherName}</td>
+                        <td>{idx + 1}</td>
+                        <td><strong>{student.name}</strong></td>
+                        <td>{student.fatherName || '—'}</td>
                         <td>{student.className}</td>
                         <td>{student.regNo}</td>
+                        <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
+                        <td style={{ textAlign: 'right' }}>{formatMoney(acc.alreadyReceived)}</td>
+                        <td>{acc.paymentDate ? toDisplayDate(acc.paymentDate) : '—'}</td>
+                        <td className="amount-red font-bold" style={{ textAlign: 'right' }}>{formatMoney(acc.remaining)}</td>
                         <td><FeeStatusChip status={acc.status} remaining={acc.remaining} date={acc.paymentDate} /></td>
-                        <td className="amount-red font-bold">{formatMoney(acc.remaining)}</td>
                       </tr>
                     )
                   })}
                 </tbody>
+                <tfoot>
+                  <tr>
+                    <th colSpan="5" style={{ textAlign: 'right' }}>Totals ({defaulters.length} students):</th>
+                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).totalPayable, 0))}</th>
+                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).alreadyReceived, 0))}</th>
+                    <th></th>
+                    <th style={{ textAlign: 'right' }}>{formatMoney(defaulters.reduce((sum, s) => sum + getAccount(s).remaining, 0))}</th>
+                    <th></th>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           ) : (
@@ -11937,14 +12024,24 @@ function FeeRegisterPrint({ preview, state }) {
           </tr>
         </thead>
         <tbody>
-          {[...familyGroups.entries()].map(([famKey, items]) => {
-            const first = items[0].student
-            const famCharges = items.reduce((s, r) => s + r.charges, 0)
-            const famArrears = items.reduce((s, r) => s + r.arrears, 0)
-            const famTotal = items.reduce((s, r) => s + r.total, 0)
-            const famReceived = items.reduce((s, r) => s + r.received, 0)
-            const famRemaining = items.reduce((s, r) => s + r.remaining, 0)
-            const famStatus = famRemaining === 0 && famTotal > 0 ? 'Paid' : famReceived > 0 ? 'Partial' : items.every((r) => r.status === 'No Fee') ? 'No Fee' : 'Unpaid'
+          {[...familyGroups.entries()]
+            .sort((a, b) => {
+              const labelA = String(a[1][0]?.student?.fatherName || a[1][0]?.student?.name || a[0] || '').trim()
+              const labelB = String(b[1][0]?.student?.fatherName || b[1][0]?.student?.name || b[0] || '').trim()
+              return naturalCompare(labelA, labelB) || naturalCompare(String(a[0] || ''), String(b[0] || ''))
+            })
+            .map(([famKey, items]) => {
+            const sortedItems = [...items].sort((a, b) =>
+              naturalCompare(String(a.student?.name || '').trim(), String(b.student?.name || '').trim()) ||
+              naturalCompare(String(a.student?.regNo || ''), String(b.student?.regNo || ''))
+            )
+            const first = sortedItems[0].student
+            const famCharges = sortedItems.reduce((s, r) => s + r.charges, 0)
+            const famArrears = sortedItems.reduce((s, r) => s + r.arrears, 0)
+            const famTotal = sortedItems.reduce((s, r) => s + r.total, 0)
+            const famReceived = sortedItems.reduce((s, r) => s + r.received, 0)
+            const famRemaining = sortedItems.reduce((s, r) => s + r.remaining, 0)
+            const famStatus = famRemaining === 0 && famTotal > 0 ? 'Paid' : famReceived > 0 ? 'Partial' : sortedItems.every((r) => r.status === 'No Fee') ? 'No Fee' : 'Unpaid'
             const displayFamId = first.familyId || famKey
 
             return (
@@ -11960,7 +12057,7 @@ function FeeRegisterPrint({ preview, state }) {
                   <td className="frp-num-cell"><strong>{formatMoney(famRemaining)}</strong></td>
                   <td className="frp-status-cell">{famStatus}</td>
                 </tr>
-                {items.map(({ student, charges, arrears, total, received, remaining, status }) => (
+                {sortedItems.map(({ student, charges, arrears, total, received, remaining, status }) => (
                   <tr key={student.id} className="frp-child-row">
                     <td className="frp-child-cell">
                       <span className="frp-child-arrow" aria-hidden="true">↳</span>
@@ -11993,6 +12090,107 @@ function FeeRegisterPrint({ preview, state }) {
       <div className="signature-row" style={{ display: 'flex', justifyContent: 'space-between', marginTop: '24px', paddingTop: '12px', borderTop: '1px solid #ccc' }}>
         <span>Accountant: _______________________</span>
         <span>Verified By: _______________________</span>
+        <span>Principal: _______________________</span>
+      </div>
+    </article>
+  )
+}
+
+function FeeDefaultersPrint({ preview, state, printMonth, effectiveSettings }) {
+  const sortedStudents = [...(preview.students || [])].sort((a, b) => {
+    const nameCmp = naturalCompare(String(a?.name || '').trim(), String(b?.name || '').trim())
+    if (nameCmp !== 0) return nameCmp
+    const fatherCmp = naturalCompare(String(a?.fatherName || '').trim(), String(b?.fatherName || '').trim())
+    if (fatherCmp !== 0) return fatherCmp
+    return naturalCompare(String(a?.regNo || ''), String(b?.regNo || ''))
+  })
+
+  const printDate = new Date().toLocaleDateString('en-GB')
+  let grandTotalFee = 0
+  let grandAlreadyReceived = 0
+  let grandRemaining = 0
+
+  const rows = sortedStudents.map((student) => {
+    const rawBill = (state.bills || []).find((item) =>
+      (String(item.studentId) === String(student.id) || String(item.studentId) === String(student.regNo)) && item.month === printMonth
+    )
+    const acc = resolveStudentMonthAccount({
+      student,
+      bill: rawBill,
+      bills: state.bills || [],
+      payments: state.payments || [],
+      settings: effectiveSettings,
+      month: printMonth,
+      advanceCredits: state.advanceCredits || [],
+    })
+    grandTotalFee += acc.totalPayable
+    grandAlreadyReceived += acc.alreadyReceived
+    grandRemaining += acc.remaining
+    return { student, acc }
+  })
+
+  return (
+    <article className="defaulters-print-report w-full">
+      <div className="print-school-header">
+        <img src={effectiveSettings.logo || '/ams_logo.png'} alt="" />
+        <div>
+          <h1>{effectiveSettings.schoolHeaderText || effectiveSettings.schoolName || 'AMS MODEL SCHOOL'}</h1>
+          <p>
+            Fee Defaulters Offline Collection Sheet · Month: {printMonth} · Alphabetical A–Z ({rows.length} students) · Print Date: {printDate}
+          </p>
+          <p className="defaulters-offline-note">
+            Hardcopy Offline Register: Write payments received during internet/electricity outage in the blank columns, then enter them into AMS Fee Register once back online.
+          </p>
+        </div>
+      </div>
+
+      <table className="defaulters-print-table w-full">
+        <thead>
+          <tr>
+            <th style={{ width: '32px', textAlign: 'center' }}>Sr.</th>
+            <th>Student Name</th>
+            <th>Father Name</th>
+            <th>Class / Reg. #</th>
+            <th style={{ textAlign: 'right' }}>Total Fee</th>
+            <th style={{ textAlign: 'right' }}>Already Received</th>
+            <th style={{ textAlign: 'right' }}>Current Remaining</th>
+            <th className="defaulters-manual-col">Amount Received (Offline)</th>
+            <th className="defaulters-manual-col">Date Received</th>
+            <th className="defaulters-manual-col">Remaining Fee</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ student, acc }, idx) => (
+            <tr key={student.id}>
+              <td style={{ textAlign: 'center', fontWeight: 700 }}>{idx + 1}</td>
+              <td><strong>{student.name}</strong></td>
+              <td>{student.fatherName || '—'}</td>
+              <td>{student.className} · {student.regNo}</td>
+              <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
+              <td style={{ textAlign: 'right' }}>{formatMoney(acc.alreadyReceived)}</td>
+              <td style={{ textAlign: 'right', fontWeight: 800 }}>{formatMoney(acc.remaining)}</td>
+              <td className="defaulters-write-cell"><span className="defaulters-write-prefix">Rs.</span></td>
+              <td className="defaulters-write-cell"><span className="defaulters-write-date">/&nbsp;&nbsp;&nbsp;&nbsp;/20</span></td>
+              <td className="defaulters-write-cell"><span className="defaulters-write-prefix">Rs.</span></td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th colSpan="4" style={{ textAlign: 'right' }}>Grand Totals ({rows.length} Defaulters):</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(grandTotalFee)}</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(grandAlreadyReceived)}</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(grandRemaining)}</th>
+            <th className="defaulters-manual-foot">Total Offline: Rs.</th>
+            <th className="defaulters-manual-foot">Batch Date:</th>
+            <th className="defaulters-manual-foot">Entered App: Yes / No</th>
+          </tr>
+        </tfoot>
+      </table>
+
+      <div className="signature-row" style={{ display: 'flex', justifyContent: 'space-between', marginTop: '18px', paddingTop: '10px', borderTop: '1px solid #94a3b8', fontSize: '11px' }}>
+        <span>Collector / Clerk: _______________________</span>
+        <span>Data Entered By: _______________________</span>
         <span>Principal: _______________________</span>
       </div>
     </article>
@@ -12069,6 +12267,7 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
   const isLandscapePrint =
     (preview.type === 'vouchers' && slipsPerPage === 3)
     || (preview.type === 'results' && resultCardsPerPage === 2)
+    || preview.type === 'defaulters'
   const slipPages = preview.type === 'vouchers' ? chunkPrintItems(slips, slipsPerPage) : []
   const cardPages = preview.type === 'results' ? chunkPrintItems(students, resultCardsPerPage) : []
   const pageCount = preview.type === 'vouchers'
@@ -12080,6 +12279,8 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
     ? `${preview.summary ? `${preview.summary} · ` : ''}${slipsPerPage === 3 ? 'Landscape A4 (3 slips/page)' : `Portrait A4 (${slipsPerPage} slips/page)`}`
     : preview.type === 'results'
     ? `${preview.summary ? `${preview.summary} · ` : ''}${resultCardsPerPage === 2 ? 'Landscape A4 (2 cards/page)' : 'Portrait A4 (1 card/page)'}`
+    : preview.type === 'defaulters'
+    ? `${preview.summary ? `${preview.summary} · ` : ''}Landscape A4 · Alphabetical Offline Register`
     : preview.summary
 
   if (isNoFeeSingle) {
@@ -12228,6 +12429,13 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
             </tbody>
           </table>
         </div>
+      ) : preview.type === 'defaulters' ? (
+        <FeeDefaultersPrint
+          preview={preview}
+          state={state}
+          printMonth={printMonth}
+          effectiveSettings={effectiveSettings}
+        />
       ) : (
         <div className="print-report">
           <img src={state.settings.logo || '/ams_logo.png'} alt="" />

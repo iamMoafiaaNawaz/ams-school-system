@@ -857,3 +857,19 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .frp-family-row .frp-father-cell,.frp-family-row .frp-status-cell{border-top:1.5px solid #94a3b8}
 .frp-table tfoot th{background:#f8fafc;color:#0f172a;font-weight:800;padding:7px 9px;border:1px solid #94a3b8;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 
+/* Offline Fee Defaulters Collection Sheet (Landscape A4 Printable) */
+.defaulters-print-report{width:100%;background:#fff;color:#0f172a}
+.defaulters-offline-note{margin:3px 0 0;font-size:10.5px;color:#475569;font-weight:600}
+.defaulters-print-table{width:100%;border-collapse:collapse;font-size:10.5px;background:#fff;margin-top:8px}
+.defaulters-print-table thead th{background:#0f2d56;color:#fff;font-weight:800;font-size:10px;padding:6px 7px;border:1px solid #1e3a8a;text-align:left;white-space:nowrap;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.defaulters-print-table thead th.defaulters-manual-col{background:#92400e;border-color:#78350f;text-align:center;min-width:96px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.defaulters-print-table td{padding:6px 7px;border:1px solid #94a3b8;font-variant-numeric:tabular-nums;color:#0f172a;background:#fff;vertical-align:middle}
+.defaulters-print-table tbody tr:nth-child(even) td{background:#f8fafc}
+.defaulters-print-table tbody td.defaulters-write-cell{background:#fff !important;min-width:96px;height:28px;border:1px solid #64748b}
+.defaulters-write-prefix,.defaulters-write-date{font-size:9.5px;color:#94a3b8;font-weight:600;user-select:none}
+.defaulters-write-date{display:block;text-align:center;letter-spacing:1px}
+.defaulters-print-table tfoot th{background:#f1f5f9;color:#0f172a;font-weight:800;padding:7px;border:1px solid #64748b;font-size:10.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.defaulters-print-table tfoot th.defaulters-manual-foot{background:#fffbeb !important;color:#78350f;text-align:left;font-size:9.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+@media print{.defaulters-print-report{max-width:none!important;padding:0!important;margin:0!important}.defaulters-print-table{font-size:9.5px!important}.defaulters-print-table tbody td.defaulters-write-cell{height:24px!important}}
+
+

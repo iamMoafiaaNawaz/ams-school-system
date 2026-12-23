@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import App, { BillsPage, FeeRegister, Login, PrintPreview, ProfilePage, ResultsPage, SettingsPage } from './App.jsx'
+import App, { BillsPage, FeeRegister, Login, PrintPreview, ProfilePage, ReportsPage, ResultsPage, SettingsPage } from './App.jsx'
 import { dataAdapter } from './data/adapter.js'
 import {
   DEFAULT_SETTINGS,
@@ -1134,6 +1134,136 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
         expect(screen.getByText(/Connected to School Google Sheet/i)).toBeTruthy()
       }, { timeout: 3500 })
       expect(screen.queryByText(/Unable to Connect/i)).toBeNull()
+    })
+
+    it('sorts families alphabetically A-Z in FeeRegister by default and sorts children alphabetically within each family', () => {
+      const students = [
+        { id: 's1', regNo: '26001', rollNo: '1', name: 'Zainab Shakeel', fatherName: 'Shakeel Ahmad', familyId: 'F0271', className: 'PGJ', status: 'Active' },
+        { id: 's2', regNo: '26002', rollNo: '2', name: 'Bilal Shakeel', fatherName: 'Shakeel Ahmad', familyId: 'F0271', className: 'PGJ', status: 'Active' },
+        { id: 's3', regNo: '26003', rollNo: '3', name: 'Hafsa Fatima', fatherName: 'Abdul Ghaffar', familyId: 'F0001', className: 'PGJ', status: 'Active' },
+        { id: 's4', regNo: '26004', rollNo: '4', name: 'Ayesha Ghaffar', fatherName: 'Abdul Ghaffar', familyId: 'F0001', className: 'PGJ', status: 'Active' },
+        { id: 's5', regNo: '26005', rollNo: '5', name: 'Umar Azhar', fatherName: 'Azhar Ali', familyId: 'F0100', className: 'One', status: 'Active' },
+      ]
+      const bills = students.map((s) => ({
+        id: `b-${s.id}`,
+        studentId: s.id,
+        month: 'December 2026',
+        tuition: 1200,
+        charges: 0,
+        arrears: 0,
+        totalPayable: 1200,
+      }))
+      const billsMap = new Map(bills.map((b) => [b.studentId, b]))
+
+      render(
+        <FeeRegister
+          students={students}
+          allStudents={students}
+          state={{ students, bills, payments: [], settings: DEFAULT_SETTINGS, advanceCredits: [] }}
+          month="December 2026"
+          setMonth={vi.fn()}
+          classFilter="All Classes"
+          classes={['All Classes', 'PGJ', 'One']}
+          setClassFilter={vi.fn()}
+          bills={billsMap}
+          onSave={vi.fn()}
+          onSetReceived={vi.fn()}
+          refresh={vi.fn()}
+          flash={vi.fn()}
+          onProfile={vi.fn()}
+          expanded={{}}
+          setExpanded={vi.fn()}
+          onPreview={vi.fn()}
+          onMakeBills={vi.fn()}
+          role="Owner"
+        />
+      )
+
+      const rowFamilyOrder = [...document.querySelectorAll('tbody tr[data-family-header], tbody tr[data-student-id]:not([data-family-child])')].map((row) =>
+        row.getAttribute('data-family-header') || row.getAttribute('data-student-id')
+      )
+      expect(rowFamilyOrder).toEqual(['F0001', 's5', 'F0271'])
+
+      const f0001ChildNames = [...document.querySelectorAll('tr[data-family-child="F0001"]')].map((r) => r.textContent)
+      expect(f0001ChildNames[0]).toContain('Ayesha Ghaffar')
+      expect(f0001ChildNames[1]).toContain('Hafsa Fatima')
+
+      const f0271ChildNames = [...document.querySelectorAll('tr[data-family-child="F0271"]')].map((r) => r.textContent)
+      expect(f0271ChildNames[0]).toContain('Bilal Shakeel')
+      expect(f0271ChildNames[1]).toContain('Zainab Shakeel')
+    })
+
+    it('renders alphabetical Fee Defaulters List in ReportsPage and PrintPreview with Total Fee, Amount Received, Date Received, Remaining Fee and blank offline columns', () => {
+      const month = 'December 2026'
+      const students = [
+        { id: 's1', regNo: '26011', name: 'Zainab Tariq', fatherName: 'Tariq Mehmood', className: 'Two', status: 'Active', familyId: 'F10' },
+        { id: 's2', regNo: '26012', name: 'Ayesha Bilal', fatherName: 'Bilal Khan', className: 'One', status: 'Active', familyId: 'F11' },
+      ]
+      const bills = [
+        { id: 'b1', studentId: 's1', month, tuition: 1500, arrears: 500, totalPayable: 2000 },
+        { id: 'b2', studentId: 's2', month, tuition: 1200, arrears: 0, totalPayable: 1200 },
+      ]
+      const payments = [
+        { id: 'p1', studentId: 's1', month, amount: 700, date: '2026-12-05' },
+      ]
+      const billsMap = new Map(bills.map((b) => [b.studentId, b]))
+      const onPreview = vi.fn()
+
+      const { unmount } = render(
+        <ReportsPage
+          students={students}
+          bills={billsMap}
+          payments={payments}
+          settings={DEFAULT_SETTINGS}
+          month={month}
+          setMonth={vi.fn()}
+          onPreview={onPreview}
+          role="Owner"
+        />
+      )
+
+      const defaultersSection = screen.getByRole('heading', { name: 'Fee defaulters' }).closest('section')
+      const bodyRows = [...defaultersSection.querySelectorAll('tbody tr')]
+      expect(bodyRows.length).toBe(2)
+      // Strict A-Z order: Ayesha Bilal before Zainab Tariq
+      expect(bodyRows[0].textContent).toContain('Ayesha Bilal')
+      expect(bodyRows[1].textContent).toContain('Zainab Tariq')
+      expect(defaultersSection.textContent).toContain('Total Fee')
+      expect(defaultersSection.textContent).toContain('Amount Received')
+      expect(defaultersSection.textContent).toContain('Date Received')
+      expect(defaultersSection.textContent).toContain('Remaining Fee')
+      expect(bodyRows[1].textContent).toContain('Rs. 2,000')
+      expect(bodyRows[1].textContent).toContain('Rs. 700')
+      expect(bodyRows[1].textContent).toContain('Rs. 1,300')
+
+      fireEvent.click(defaultersSection.querySelector('button.print-button'))
+      expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'defaulters',
+        month,
+      }))
+      const previewPayload = onPreview.mock.calls[0][0]
+      unmount()
+
+      render(
+        <PrintPreview
+          preview={previewPayload}
+          students={students}
+          state={{ students, bills, payments, settings: DEFAULT_SETTINGS, advanceCredits: [] }}
+          month={month}
+          onClose={vi.fn()}
+        />
+      )
+
+      const printTable = document.querySelector('.defaulters-print-table')
+      expect(printTable).toBeTruthy()
+      const printRows = [...printTable.querySelectorAll('tbody tr')]
+      expect(printRows.length).toBe(2)
+      expect(printRows[0].textContent).toContain('Ayesha Bilal')
+      expect(printRows[1].textContent).toContain('Zainab Tariq')
+      expect(printTable.textContent).toContain('Amount Received (Offline)')
+      expect(printTable.textContent).toContain('Date Received')
+      expect(printTable.textContent).toContain('Remaining Fee')
+      expect(printTable.querySelectorAll('td.defaulters-write-cell').length).toBe(6)
     })
   })
 })
