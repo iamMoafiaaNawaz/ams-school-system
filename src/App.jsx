@@ -5868,7 +5868,6 @@ export function FeeRegister({
                   const isSingleStudent = group.length === 1
 
                   if (!isSingleStudent) {
-                    const familyOpen = expanded[familyId] !== false
                     const billableChildren = group.filter((s) => !studentAccountData.get(s.id)?.isNoFee)
                     const totalBillable = billableChildren.length
                     const paidCount = billableChildren.filter((s) => studentAccountData.get(s.id)?.status === 'Paid').length
@@ -5898,42 +5897,30 @@ export function FeeRegister({
                       <Fragment key={familyId}>
                         <TableRow
                           data-family-header={familyId}
-                          className={`font-bold border-t-2 border-t-indigo-200 border-b border-b-indigo-200/80 cursor-pointer transition-colors ${
-                            allPaid
-                              ? 'bg-emerald-50/80 hover:bg-emerald-100/80'
-                              : somePaid
-                              ? 'bg-amber-50/80 hover:bg-amber-100/80'
-                              : 'bg-indigo-50/80 hover:bg-indigo-100/80'
-                          }`}
-                          onClick={() => setExpanded({ ...expanded, [familyId]: !familyOpen })}
+                          className="bg-white hover:bg-white font-bold border-t-2 border-t-amber-300/80 border-b border-b-slate-200 transition-colors"
                         >
-                          <TableCell>
+                          <TableCell className="bg-amber-100/95 border-l-4 border-l-amber-500 border-r border-r-amber-200/90 text-slate-950">
                             <div className="flex flex-col">
                               <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  className="flex items-center gap-1.5 font-extrabold text-slate-900 hover:text-blue-700 text-left"
-                                >
-                                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-white border border-indigo-200 text-indigo-700 shrink-0 shadow-2xs">
-                                    {familyOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                                  </span>
-                                  <span>{group[0].fatherName || 'Family'}</span>
-                                </button>
-                                <span className="text-[11px] font-mono font-bold text-indigo-900 bg-white/90 border border-indigo-200/90 px-1.5 py-0.5 rounded">
+                                <span className="text-amber-700 font-black text-base leading-none select-none" aria-hidden="true">*</span>
+                                <span className="font-extrabold text-slate-950 text-[14.5px]">
+                                  {group[0].fatherName || 'Family'}
+                                </span>
+                                <span className="text-[11px] font-mono font-bold text-amber-950 bg-white/85 border border-amber-300/80 px-1.5 py-0.5 rounded">
                                   Family {group[0].familyId || familyId}
                                 </span>
-                                <span className="text-xs font-medium text-slate-600">
+                                <span className="text-xs font-semibold text-amber-900/85">
                                   · {group.length} children
                                 </span>
                               </div>
-                              <div className="mt-1.5 pl-6 w-full max-w-xs space-y-1">
-                                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                              <div className="mt-1.5 pl-4 w-full max-w-xs space-y-1">
+                                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
                                   <span data-family-paid-count={paidCount}>{paidCount} of {totalBillable} students paid</span>
-                                  <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}>
+                                  <span className={allPaid ? 'text-emerald-700 font-bold' : somePaid ? 'text-amber-800 font-bold' : 'text-rose-700 font-bold'}>
                                     {formatMoney(familyRemaining)} remaining
                                   </span>
                                 </div>
-                                <div className="w-full h-1.5 bg-white/90 border border-slate-200/70 rounded-full overflow-hidden">
+                                <div className="w-full h-1.5 bg-white/90 border border-amber-200/80 rounded-full overflow-hidden">
                                   <div
                                     className={`h-full ${progressBarColor} transition-all duration-300`}
                                     style={{ width: `${progressPercent}%` }}
@@ -5942,41 +5929,35 @@ export function FeeRegister({
                               </div>
                             </div>
                           </TableCell>
-                          <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyCharges)}</TableCell>
-                          <TableCell className="text-right text-slate-700 font-semibold">{formatMoney(familyArrears)}</TableCell>
-                          <TableCell className="text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
-                          <TableCell className={`text-right font-bold ${allPaid ? 'text-emerald-700 font-extrabold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
+                          <TableCell className="bg-white text-right text-slate-800 font-bold">{formatMoney(familyCharges)}</TableCell>
+                          <TableCell className="bg-white text-right text-slate-700 font-bold">{formatMoney(familyArrears)}</TableCell>
+                          <TableCell className="bg-white text-right text-[#1e3a8a] font-extrabold">{formatMoney(familyTotalPayable)}</TableCell>
+                          <TableCell className={`bg-white text-right font-bold ${allPaid ? 'text-emerald-700 font-extrabold' : somePaid ? 'text-amber-700 font-bold' : 'text-rose-700 font-bold'}`}>
                             {formatMoney(familyAlreadyReceived)}
                           </TableCell>
-                          <TableCell colSpan={2} className={`text-right font-black ${familyRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
+                          <TableCell colSpan={2} className={`bg-white text-right font-black ${familyRemaining === 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
                             {formatMoney(familyRemaining)}
                           </TableCell>
-                          <TableCell className="text-center font-bold text-slate-500 text-xs">
+                          <TableCell className="bg-white text-center font-bold text-slate-500 text-xs">
                             <FeeStatusChip status={allPaid ? 'Paid' : somePaid ? 'Partial' : 'Unpaid'} remaining={familyRemaining} />
                           </TableCell>
-                          <TableCell className="text-center">
+                          <TableCell className="bg-white text-center">
                             {familyRemaining === 0 ? (
-                              <div className="flex items-center justify-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg border border-emerald-300">
-                                  <CheckCircle2 size={13} className="text-emerald-600" /> Fully paid
-                                </span>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  icon={CircleDollarSign}
-                                  disabled
-                                  className="opacity-50 cursor-not-allowed"
-                                >
-                                  Receive
-                                </Button>
-                              </div>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={CheckCircle2}
+                                disabled
+                                className="opacity-70 cursor-not-allowed"
+                              >
+                                Fully paid
+                              </Button>
                             ) : (
                               <Button
                                 variant="secondary"
                                 size="sm"
                                 icon={CircleDollarSign}
-                                onClick={(e) => {
-                                  e.stopPropagation()
+                                onClick={() => {
                                   setFamilyModal({
                                     familyId: group[0].familyId || familyId,
                                     fatherName: group[0].fatherName || 'Family',
@@ -5990,8 +5971,7 @@ export function FeeRegister({
                           </TableCell>
                         </TableRow>
 
-                        {familyOpen &&
-                          visibleGroup.map((student, childIdx) => {
+                        {visibleGroup.map((student, childIdx) => {
                             const acc = studentAccountData.get(student.id)
                             if (!acc) return null
                             const {
@@ -6002,7 +5982,6 @@ export function FeeRegister({
                               totalPayable,
                               alreadyReceived,
                               remainingDues,
-                              enteredNow,
                               liveRemaining,
                               status,
                               draft,
@@ -6019,11 +5998,11 @@ export function FeeRegister({
                                 data-student-id={student.id}
                                 data-student-status={status}
                                 data-family-child={group[0].familyId || familyId}
-                                className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/75' : status === 'Paid' ? 'bg-emerald-50/35' : 'bg-indigo-50/25 hover:bg-indigo-50/45'} ${isLastChild ? 'border-b-2 border-b-indigo-200' : 'border-b border-b-slate-200/80'} transition-colors`}
+                                className={`bg-white hover:bg-white ${isLastChild ? 'border-b-2 border-b-indigo-200' : 'border-b border-b-slate-200/80'} transition-colors`}
                               >
-                                <TableCell className="pl-7 relative">
+                                <TableCell className={`pl-7 relative border-r border-r-slate-200/90 border-l-4 ${justSavedIds.has(student.id) ? 'bg-emerald-50/75 border-l-emerald-500' : 'bg-sky-50/70 border-l-sky-300'}`}>
                                   <div className="flex items-start gap-2.5">
-                                    <span className="mt-1 text-indigo-400 font-bold text-xs select-none shrink-0" aria-hidden="true">↳</span>
+                                    <span className="mt-1 text-sky-600 font-bold text-xs select-none shrink-0" aria-hidden="true">↳</span>
                                     <div className="flex flex-col min-w-0">
                                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                         <button
@@ -6034,7 +6013,7 @@ export function FeeRegister({
                                         >
                                           {student.name}
                                         </button>
-                                        <span className="text-[11px] font-semibold text-indigo-700/85">
+                                        <span className="text-[11px] font-semibold text-slate-600">
                                           · Child of {group[0].fatherName || 'Family'} ({group[0].familyId || familyId})
                                         </span>
                                       </div>
@@ -6054,7 +6033,7 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className="text-right font-medium text-slate-800">
+                                <TableCell className="bg-white text-right font-medium text-slate-800">
                                   <div className="inline-flex items-center gap-1 justify-end">
                                     <span>{formatMoney(chargesThisMonth)}</span>
                                     {!isNoFee && (
@@ -6089,7 +6068,7 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className="text-right text-slate-600 font-medium">
+                                <TableCell className="bg-white text-right text-slate-600 font-medium">
                                   {(() => {
                                     const arrInfo = studentArrearsMap.get(student.id)
                                     if (arrears <= 0) return <span>{formatMoney(0)}</span>
@@ -6110,8 +6089,8 @@ export function FeeRegister({
                                     )
                                   })()}
                                 </TableCell>
-                                <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                                <TableCell className="text-right">
+                                <TableCell className="bg-white text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
+                                <TableCell className="bg-white text-right">
                                   <span className={`font-bold ${
                                     isNoFee
                                       ? 'text-slate-400 font-medium'
@@ -6125,14 +6104,14 @@ export function FeeRegister({
                                   </span>
                                 </TableCell>
 
-                                <TableCell>
+                                <TableCell className="bg-white">
                                   <div className="space-y-1 min-w-[116px]">
                                     <NumberField
                                       data-student-id={student.id}
                                       aria-label={`Received for ${student.name}`}
                                       disabled={isNoFee}
                                       placeholder="0"
-                                      className="text-right font-mono"
+                                      className={`text-right font-mono ${Number(draft.receiveNow || 0) > 0 && !draft.error ? 'border-amber-500 ring-1 ring-amber-200' : ''}`}
                                       value={draft.receiveNow}
                                       onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
                                     />
@@ -6142,11 +6121,11 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className={`text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
+                                <TableCell className={`bg-white text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
                                   {formatMoney(liveRemaining)}
                                 </TableCell>
 
-                                <TableCell className="text-center">
+                                <TableCell className="bg-white text-center">
                                   <div className="flex flex-wrap items-center justify-center gap-1">
                                     <FeeStatusChip
                                       status={status}
@@ -6162,7 +6141,7 @@ export function FeeRegister({
                                   </div>
                                 </TableCell>
 
-                                <TableCell className="text-center">
+                                <TableCell className="bg-white text-center">
                                   <div className="flex items-center justify-center gap-1.5">
                                     <button
                                       type="button"
@@ -6235,11 +6214,11 @@ export function FeeRegister({
                       key={student.id}
                       data-student-id={student.id}
                       data-student-status={status}
-                      className={`${Number(draft.receiveNow || 0) > 0 ? 'bg-amber-50/70 border-l-4 border-l-amber-500' : FeeRowTint(status, justSavedIds.has(student.id))} transition-colors`}
+                      className="bg-white hover:bg-white border-b border-b-slate-200/80 transition-colors"
                     >
-                      <TableCell>
+                      <TableCell className={`border-r border-r-slate-200/90 border-l-4 ${justSavedIds.has(student.id) ? 'bg-emerald-50/75 border-l-emerald-500' : 'bg-slate-50/75 border-l-slate-300'}`}>
                         <div className="flex flex-col">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => onProfile && onProfile(student)}
@@ -6248,12 +6227,12 @@ export function FeeRegister({
                             >
                               {student.name}
                             </button>
-                            <Badge variant="neutral" className="text-[11px] font-mono">
+                            <span className="text-[11px] font-mono font-semibold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
                               Family {student.familyId || familyId}
-                            </Badge>
+                            </span>
                           </div>
-                          <span className="text-xs text-slate-400">
-                            Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
+                          <span className="text-xs text-slate-500">
+                            Father: {student.fatherName || '—'} · Class {student.className} · Reg. {student.regNo} · Roll #{student.rollNo || '—'}
                           </span>
                           {isNoFee ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-0.5 w-fit">
@@ -6267,7 +6246,7 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className="text-right font-medium text-slate-800">
+                      <TableCell className="bg-white text-right font-medium text-slate-800">
                         <div className="inline-flex items-center gap-1 justify-end">
                           <span>{formatMoney(chargesThisMonth)}</span>
                           {!isNoFee && (
@@ -6302,7 +6281,7 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className="text-right text-slate-600 font-medium">
+                      <TableCell className="bg-white text-right text-slate-600 font-medium">
                         {(() => {
                           const arrInfo = studentArrearsMap.get(student.id)
                           if (arrears <= 0) return <span>{formatMoney(0)}</span>
@@ -6323,8 +6302,8 @@ export function FeeRegister({
                           )
                         })()}
                       </TableCell>
-                      <TableCell className="text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="bg-white text-right font-extrabold text-slate-900">{formatMoney(totalPayable)}</TableCell>
+                      <TableCell className="bg-white text-right">
                         <span className={`font-bold ${
                           isNoFee
                             ? 'text-slate-400 font-medium'
@@ -6338,14 +6317,14 @@ export function FeeRegister({
                         </span>
                       </TableCell>
 
-                      <TableCell>
+                      <TableCell className="bg-white">
                         <div className="space-y-1 min-w-[116px]">
                           <NumberField
                             data-student-id={student.id}
                             aria-label={`Received for ${student.name}`}
                             disabled={isNoFee}
                             placeholder="0"
-                            className="text-right font-mono"
+                            className={`text-right font-mono ${Number(draft.receiveNow || 0) > 0 && !draft.error ? 'border-amber-500 ring-1 ring-amber-200' : ''}`}
                             value={draft.receiveNow}
                             onChange={(e) => handleReceiveNowChange(student.id, e.target.value, remainingDues)}
                           />
@@ -6355,11 +6334,11 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className={`text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
+                      <TableCell className={`bg-white text-right font-black ${liveRemaining === 0 && !isNoFee ? 'text-emerald-700' : 'text-slate-900'}`}>
                         {formatMoney(liveRemaining)}
                       </TableCell>
 
-                      <TableCell className="text-center">
+                      <TableCell className="bg-white text-center">
                         <div className="flex flex-wrap items-center justify-center gap-1">
                           <FeeStatusChip
                             status={status}
@@ -6375,7 +6354,7 @@ export function FeeRegister({
                         </div>
                       </TableCell>
 
-                      <TableCell className="text-center">
+                      <TableCell className="bg-white text-center">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
                             type="button"
@@ -11901,11 +11880,14 @@ function FeeRegisterPrint({ preview, state }) {
   const bills = preview.bills || state.bills || new Map()
   const printDate = new Date().toLocaleDateString('en-GB')
 
+  let totalCharges = 0
+  let totalArrears = 0
   let totalBilled = 0
   let totalReceived = 0
   let totalRemaining = 0
 
-  const rows = students.map((student) => {
+  const familyGroups = new Map()
+  for (const student of students) {
     const acc = resolveStudentMonthAccount({
       student,
       bills,
@@ -11914,11 +11896,15 @@ function FeeRegisterPrint({ preview, state }) {
       month,
       advanceCredits: state.advanceCredits || [],
     })
+    totalCharges += acc.charges
+    totalArrears += acc.arrears
     totalBilled += acc.totalPayable
     totalReceived += acc.alreadyReceived
     totalRemaining += acc.remaining
 
-    return {
+    const famKey = student.familyId || student.fatherName || student.id
+    if (!familyGroups.has(famKey)) familyGroups.set(famKey, [])
+    familyGroups.get(famKey).push({
       student,
       charges: acc.charges,
       arrears: acc.arrears,
@@ -11926,8 +11912,8 @@ function FeeRegisterPrint({ preview, state }) {
       received: acc.alreadyReceived,
       remaining: acc.remaining,
       status: acc.status,
-    }
-  })
+    })
+  }
 
   return (
     <article className="fee-register-print w-full">
@@ -11938,43 +11924,66 @@ function FeeRegisterPrint({ preview, state }) {
           <p>Fee Register · Month: {month} · {preview.summary || `${students.length} students`} · Print Date: {printDate}</p>
         </div>
       </div>
-      <table className="data-table w-full">
+      <table className="frp-table w-full">
         <thead>
           <tr>
-            <th>Reg. No.</th>
-            <th>Roll #</th>
-            <th>Student</th>
-            <th>Father Name</th>
-            <th>Class</th>
+            <th>Name</th>
             <th style={{ textAlign: 'right' }}>Charges</th>
             <th style={{ textAlign: 'right' }}>Arrears</th>
             <th style={{ textAlign: 'right' }}>Total</th>
             <th style={{ textAlign: 'right' }}>Received</th>
             <th style={{ textAlign: 'right' }}>Remaining</th>
-            <th>Status</th>
+            <th style={{ textAlign: 'center' }}>Status</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ student, charges, arrears, total, received, remaining, status }) => (
-            <tr key={student.id}>
-              <td>{student.regNo}</td>
-              <td>{student.rollNo || '—'}</td>
-              <td><strong>{student.name}</strong></td>
-              <td>{student.fatherName}</td>
-              <td>{student.className}</td>
-              <td style={{ textAlign: 'right' }}>{formatMoney(charges)}</td>
-              <td style={{ textAlign: 'right' }}>{formatMoney(arrears)}</td>
-              <td style={{ textAlign: 'right' }}><strong>{formatMoney(total)}</strong></td>
-              <td style={{ textAlign: 'right' }}>{formatMoney(received)}</td>
-              <td style={{ textAlign: 'right' }}><strong>{formatMoney(remaining)}</strong></td>
-              <td>{status}</td>
-            </tr>
-          ))}
+          {[...familyGroups.entries()].map(([famKey, items]) => {
+            const first = items[0].student
+            const famCharges = items.reduce((s, r) => s + r.charges, 0)
+            const famArrears = items.reduce((s, r) => s + r.arrears, 0)
+            const famTotal = items.reduce((s, r) => s + r.total, 0)
+            const famReceived = items.reduce((s, r) => s + r.received, 0)
+            const famRemaining = items.reduce((s, r) => s + r.remaining, 0)
+            const famStatus = famRemaining === 0 && famTotal > 0 ? 'Paid' : famReceived > 0 ? 'Partial' : items.every((r) => r.status === 'No Fee') ? 'No Fee' : 'Unpaid'
+            const displayFamId = first.familyId || famKey
+
+            return (
+              <Fragment key={famKey}>
+                <tr className="frp-family-row">
+                  <td className="frp-father-cell">
+                    <strong>* {first.fatherName || 'Family'} [{displayFamId}]</strong>
+                  </td>
+                  <td className="frp-num-cell">{formatMoney(famCharges)}</td>
+                  <td className="frp-num-cell">{formatMoney(famArrears)}</td>
+                  <td className="frp-num-cell"><strong>{formatMoney(famTotal)}</strong></td>
+                  <td className="frp-num-cell">{formatMoney(famReceived)}</td>
+                  <td className="frp-num-cell"><strong>{formatMoney(famRemaining)}</strong></td>
+                  <td className="frp-status-cell">{famStatus}</td>
+                </tr>
+                {items.map(({ student, charges, arrears, total, received, remaining, status }) => (
+                  <tr key={student.id} className="frp-child-row">
+                    <td className="frp-child-cell">
+                      <span className="frp-child-arrow" aria-hidden="true">↳</span>
+                      <span>{student.name} [{student.className}] [{student.regNo}]</span>
+                    </td>
+                    <td className="frp-num-cell">{formatMoney(charges)}</td>
+                    <td className="frp-num-cell">{formatMoney(arrears)}</td>
+                    <td className="frp-num-cell">{formatMoney(total)}</td>
+                    <td className="frp-num-cell">{formatMoney(received)}</td>
+                    <td className="frp-num-cell">{formatMoney(remaining)}</td>
+                    <td className="frp-status-cell">{status}</td>
+                  </tr>
+                ))}
+              </Fragment>
+            )
+          })}
         </tbody>
         <tfoot>
           <tr>
-            <th colSpan="5" style={{ textAlign: 'right' }}>Grand Totals ({students.length} students):</th>
-            <th colSpan="3" style={{ textAlign: 'right' }}>{formatMoney(totalBilled)}</th>
+            <th>Grand Totals ({students.length} students)</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(totalCharges)}</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(totalArrears)}</th>
+            <th style={{ textAlign: 'right' }}>{formatMoney(totalBilled)}</th>
             <th style={{ textAlign: 'right' }}>{formatMoney(totalReceived)}</th>
             <th style={{ textAlign: 'right' }}>{formatMoney(totalRemaining)}</th>
             <th></th>

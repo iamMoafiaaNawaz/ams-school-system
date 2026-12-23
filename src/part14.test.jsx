@@ -831,7 +831,7 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       sessionStorage.clear()
     })
 
-    it('visually separates expanded multi-child families in FeeRegister with family header & child markers', () => {
+    it('always expands multi-child families in FeeRegister with no dropdown and colors only Column 1 while keeping numeric columns white', () => {
       const students = [
         { id: 's1', regNo: '26047', rollNo: '6', name: 'Shah Zain Abbas', fatherName: 'Azhar Ali', familyId: 'F297', className: 'PGJ', status: 'Active' },
         { id: 's2', regNo: '26044', rollNo: '7', name: 'Hafsa Fatima', fatherName: 'Azhar Ali', familyId: 'F297', className: 'PGJ', status: 'Active' },
@@ -865,7 +865,7 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
           refresh={vi.fn()}
           flash={vi.fn()}
           onProfile={vi.fn()}
-          expanded={{ F297: true }}
+          expanded={{ F297: false, F0271: false }}
           setExpanded={vi.fn()}
           onPreview={vi.fn()}
           onMakeBills={vi.fn()}
@@ -877,6 +877,7 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(azharHeader).toBeTruthy()
       expect(document.querySelector('[data-family-header="F0271"]')).toBeTruthy()
 
+      // Children must remain visible even when expanded prop contains false (no dropdown collapse)
       const f297Children = document.querySelectorAll('[data-family-child="F297"]')
       const f0271Children = document.querySelectorAll('[data-family-child="F0271"]')
       expect(f297Children.length).toBe(2)
@@ -884,6 +885,19 @@ describe('PART 14: Oral Marks Toggle, 100% Concession Voucher Blocking & Arrears
       expect(screen.getAllByText(/Child of Azhar Ali \(F297\)/i).length).toBe(2)
       expect(screen.getAllByText(/Child of Shakeel Ahmad \(F0271\)/i).length).toBe(2)
       expect(f297Children[1].className).toContain('border-b-indigo-200')
+
+      // Column 1 gets Father amber tint / Child light tint; all data columns stay pure white
+      const headerCells = azharHeader.querySelectorAll('td')
+      expect(headerCells[0].className).toContain('bg-amber-100')
+      for (let i = 1; i < headerCells.length; i++) {
+        expect(headerCells[i].className).toContain('bg-white')
+      }
+
+      const childCells = f297Children[0].querySelectorAll('td')
+      expect(childCells[0].className).toContain('bg-sky-50')
+      for (let i = 1; i < childCells.length; i++) {
+        expect(childCells[i].className).toContain('bg-white')
+      }
     })
 
     it('renders Login hero headline and retouched founder portrait cleanly', () => {
