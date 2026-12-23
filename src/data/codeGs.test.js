@@ -1244,5 +1244,27 @@ describe('backend/Code.gs v2.6.0 simulation', () => {
     expect(Number(fee2026._rows[3][45])).toBeGreaterThan(0)
     expect(Number(fee2026._rows[4][45])).toBeGreaterThan(0)
   })
+
+  it('automatically upgrades legacy Slips_Per_Page=4 spreadsheets without printLayoutVersion to 3-up Landscape and auto result cards', () => {
+    const gas = createAppsScriptHarness()
+    gas.api.setupQuickStart('Rizwan', 'owner@1234', 'Clerk', 'admin@1234')
+    const { data: { token } } = gas.callPost('login', { name: 'Rizwan', password: 'owner@1234', role: 'Owner' })
+
+    // Simulate an older spreadsheet whose Settings tab had Slips_Per_Page = 4 and no printLayoutVersion row
+    const settingsSheet = gas.sheets.get('Settings')
+    const filteredRows = settingsSheet._rows.filter(
+      (row) => String(row[0] || '') !== 'printLayoutVersion'
+        && String(row[0] || '') !== 'slipsPerPage'
+        && String(row[0] || '') !== 'Slips_Per_Page'
+    )
+    filteredRows.push(['Slips_Per_Page', '4'])
+    settingsSheet._rows = filteredRows
+
+    const allDataRes = gas.callGet({ action: 'getAllData', token, callback: 'cbLegacyPrint' })
+    expect(allDataRes.ok).toBe(true)
+    expect(allDataRes.data.settings.slipsPerPage).toBe(3)
+    expect(allDataRes.data.settings.resultCardsPerPage).toBe('auto')
+    expect(allDataRes.data.settings.printLayoutVersion).toBe(2)
+  })
 })
 

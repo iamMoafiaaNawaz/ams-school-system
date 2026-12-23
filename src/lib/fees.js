@@ -123,6 +123,7 @@ export const DEFAULT_SETTINGS = {
   familyIdFormat: 'F####',
   slipsPerPage: 3,
   resultCardsPerPage: 'auto',
+  printLayoutVersion: 2,
   dueDateDay: 18,
   sessionTimeoutMinutes: 60,
   rememberMe: false,

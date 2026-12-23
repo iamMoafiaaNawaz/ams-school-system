@@ -668,17 +668,26 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(finalPreview.container.textContent).toContain('Nine')
       expect(finalPreview.container.textContent).toContain('Detailed Marks')
       expect(finalPreview.container.textContent).toContain('1- ENGLISH')
+      expect(finalPreview.container.textContent).toContain('GRADING SCALE')
+      expect(finalPreview.container.textContent).toContain('RESULT')
+      expect(finalPreview.container.textContent).toContain('SUMMARY')
       expect(finalPreview.container.textContent).toContain('Teacher Signature')
       expect(finalPreview.container.textContent).toContain('Portrait A4 (1 card/page)')
       const finalSheet = finalPreview.container.querySelector('.result-card-sheet')
       expect(finalSheet?.getAttribute('data-cards')).toBe('1')
+      expect(finalPreview.container.querySelectorAll('.print-page-sheet--portrait')).toHaveLength(1)
       finalPreview.unmount()
 
+      const threeStudents = [
+        student,
+        { id: 'e2', regNo: '26802', name: 'Class 8 Student Two', fatherName: 'F8-2', className: 'Eight', status: 'Active', sex: 'Female' },
+        { id: 'e3', regNo: '26803', name: 'Class 8 Student Three', fatherName: 'F8-3', className: 'Eight', status: 'Active', sex: 'Male' },
+      ]
       const firstTermPreview = render(
         <PrintPreview
-          preview={{ type: 'results', students: [student], results: [result], term: '1st', session: '2026-27', title: '1st term cards' }}
-          students={[student]}
-          state={{ students: [student], settings }}
+          preview={{ type: 'results', students: threeStudents, results: [result], term: '1st', session: '2026-27', title: '1st term cards' }}
+          students={threeStudents}
+          state={{ students: threeStudents, settings }}
           month="October 2026"
           onClose={vi.fn()}
         />
@@ -687,7 +696,45 @@ describe('PART 13: Single source of truth, Voucher eligibility, Overpayments, Or
       expect(firstTermPreview.container.textContent).toContain('Landscape A4 (2 cards/page)')
       const firstTermSheet = firstTermPreview.container.querySelector('.result-card-sheet')
       expect(firstTermSheet?.getAttribute('data-cards')).toBe('2')
+      expect(firstTermPreview.container.querySelectorAll('.print-page-sheet--landscape')).toHaveLength(2)
       firstTermPreview.unmount()
+
+      // Legacy settings (slipsPerPage: 4 without printLayoutVersion: 2) must still render 3-up Landscape pages cleanly
+      const voucherStudents = [
+        { id: 'v1', regNo: '26901', name: 'V One', fatherName: 'FV1', className: 'One', status: 'Active' },
+        { id: 'v2', regNo: '26902', name: 'V Two', fatherName: 'FV2', className: 'One', status: 'Active' },
+        { id: 'v3', regNo: '26903', name: 'V Three', fatherName: 'FV3', className: 'One', status: 'Active' },
+        { id: 'v4', regNo: '26904', name: 'V Four', fatherName: 'FV4', className: 'One', status: 'Active' },
+      ]
+      const voucherBills = voucherStudents.map((s) => ({
+        id: `${s.id}-October-2026`,
+        studentId: s.id,
+        month: 'October 2026',
+        tuition: 1500,
+        charges: 1500,
+        arrears: 0,
+        totalPayable: 1500,
+        received: 0,
+        remaining: 1500,
+      }))
+      const staleSettings = { ...DEFAULT_SETTINGS, slipsPerPage: 4 }
+      delete staleSettings.printLayoutVersion
+      const voucherPreview = render(
+        <PrintPreview
+          preview={{ type: 'vouchers', students: voucherStudents, month: 'October 2026', title: 'Fee slip preview' }}
+          students={voucherStudents}
+          state={{ students: voucherStudents, bills: voucherBills, payments: [], advanceCredits: [], settings: staleSettings }}
+          month="October 2026"
+          onClose={vi.fn()}
+        />
+      )
+      expect(voucherPreview.container.textContent).toContain('Landscape A4 (3 slips/page)')
+      const voucherPages = voucherPreview.container.querySelectorAll('.print-page-sheet--landscape')
+      expect(voucherPages).toHaveLength(2)
+      expect(voucherPages[0].querySelectorAll('.fee-slip')).toHaveLength(3)
+      expect(voucherPages[1].querySelectorAll('.fee-slip')).toHaveLength(1)
+      expect(voucherPreview.container.querySelector('.print-page-grid')?.getAttribute('data-cols')).toBe('3')
+      voucherPreview.unmount()
     })
   })
 

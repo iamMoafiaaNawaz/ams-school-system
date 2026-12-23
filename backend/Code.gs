@@ -487,7 +487,9 @@ function setupSchoolSheets() {
     ['paperFundRate', '500', 'Paper_Fund_Rate'],
     ['examFeeRate', '0', 'Exam_Fee_Rate'],
     ['examFeeMonths', '[]', 'Exam_Fee_Months'],
-    ['slipsPerPage', '4', 'Slips_Per_Page'],
+    ['slipsPerPage', '3', 'Slips_Per_Page'],
+    ['resultCardsPerPage', 'auto'],
+    ['printLayoutVersion', '2'],
     ['receiptCounter', '1', 'Receipt_Counter'],
     ['sessionLabel', curYr + '-' + String(curYr + 1).slice(-2), 'Session'],
     ['dataVersion', '1'],
@@ -2939,7 +2941,7 @@ function saveSettings(data, identity) {
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return ownerOnly.indexOf(canonicalSettingsKey_(key)) >= 0 || ownerOnly.indexOf(key) >= 0; })) {
     throw new Error('Only the Owner can change one or more of these settings.');
   }
-  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'overallPassPercentage', 'subjectPassPercentage', 'defaultSubjectPassPercent', 'failedStudentsGetPosition', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
+  const adminAllowed = ['feeRates', 'feeRateHistory', 'paperFundRates', 'examFeeRates', 'paperFundMonths', 'examFeeMonths', 'siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses', 'subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'overallPassPercentage', 'subjectPassPercentage', 'defaultSubjectPassPercent', 'failedStudentsGetPosition', 'termNames', 'absentRule', 'slipsPerPage', 'resultCardsPerPage', 'printLayoutVersion', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote', 'schoolHeaderText'];
   if (identity.role !== 'Owner' && Object.keys(settings).some(function (key) { return adminAllowed.indexOf(key) < 0 && adminAllowed.indexOf(canonicalSettingsKey_(key)) < 0; })) {
     throw new Error('This setting is not available to Admin.');
   }
@@ -4343,6 +4345,7 @@ function normalizeSettings(settings, preRead) {
     examFeeRate: Number(canonicalRaw.examFeeRate || 0),
     examFeeMonths: parseJsonSetting(canonicalRaw.examFeeMonths, []),
     slipsPerPage: Number(canonicalRaw.slipsPerPage !== undefined ? canonicalRaw.slipsPerPage : 3),
+    resultCardsPerPage: canonicalRaw.resultCardsPerPage || 'auto',
     grades: Array.isArray(parsedGrades) && parsedGrades.length ? parsedGrades : defaultGrades,
     feeRates: effectiveFeeRates,
     paperFundRates: effectivePaperRates,
@@ -4350,6 +4353,11 @@ function normalizeSettings(settings, preRead) {
     subjectsByClass: effectiveSubjects,
     urduSlipNote: canonicalRaw.urduSlipNote || '',
   }, decoded);
+  if (Number(out.printLayoutVersion || 0) < 2) {
+    out.slipsPerPage = 3;
+    out.resultCardsPerPage = 'auto';
+    out.printLayoutVersion = 2;
+  }
   if (out.passPercentage === undefined && out.overallPassPercentage !== undefined) {
     out.passPercentage = out.overallPassPercentage;
   } else if (out.overallPassPercentage === undefined && out.passPercentage !== undefined) {

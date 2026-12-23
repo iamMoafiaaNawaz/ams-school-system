@@ -156,9 +156,13 @@ export function migrateAndValidateState(raw) {
   state.dataVersion = Number(raw.dataVersion || raw.settings?.dataVersion || 0)
 
   const rawSettings = { ...(state.settings || {}) }
+  const hasModernPrintLayout = Number(rawSettings.printLayoutVersion || 0) >= 2
   state.settings = {
     ...DEFAULT_SETTINGS,
     ...rawSettings,
+    slipsPerPage: hasModernPrintLayout ? (Number(rawSettings.slipsPerPage) || 3) : 3,
+    resultCardsPerPage: hasModernPrintLayout ? (rawSettings.resultCardsPerPage ?? 'auto') : 'auto',
+    printLayoutVersion: 2,
     schoolAddress: rawSettings.schoolAddress || rawSettings.address || '',
     schoolPhone: rawSettings.schoolPhone || rawSettings.phone || '',
     dueDateDay: rawSettings.dueDateDay ?? (rawSettings.dueDay !== undefined && rawSettings.dueDay !== '' ? Number(rawSettings.dueDay) : DEFAULT_SETTINGS.dueDateDay),

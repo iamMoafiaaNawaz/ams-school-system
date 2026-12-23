@@ -9666,7 +9666,7 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
     'Discounts and No Fee': ['siblingDiscountEnabled', 'siblingDiscountChild', 'siblingDiscountPercent', 'maxDiscountPercent', 'noFeeStatuses'],
     Results: ['subjectsByClass', 'oralMarksEnabledByClass', 'grades', 'passPercentage', 'subjectPassPercentage', 'failedStudentsGetPosition', 'termNames', 'absentRule'],
     Numbering: ['regNoFormat', 'numberingPrefix', 'rollNoRule', 'familyIdFormat', 'receiptCounter'],
-    Printing: ['slipsPerPage', 'resultCardsPerPage', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote'],
+    Printing: ['slipsPerPage', 'resultCardsPerPage', 'printLayoutVersion', 'dueDateDay', 'urduSlipNote', 'showUrduSlipNote'],
     'Users and security': ['sessionTimeoutMinutes', 'rememberMe'],
     Backup: [],
     Connection: [],
@@ -9960,12 +9960,6 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
         const day = Number(draft.dueDateDay)
         if (draft.dueDateDay === '' || draft.dueDateDay === null || Number.isNaN(day) || !Number.isInteger(day) || day < 1 || day > 31) {
           throw new Error('Fee due date must be an integer between 1 and 31.')
-        }
-        if (![2, 3, 4, 6].includes(Number(draft.slipsPerPage))) {
-          throw new Error('Fee slips per page must be 2, 3, 4, or 6.')
-        }
-        if (draft.resultCardsPerPage !== 'auto' && ![1, 2].includes(Number(draft.resultCardsPerPage))) {
-          throw new Error('Result cards per page must be Auto, 1, or 2.')
         }
       }
 
@@ -10756,25 +10750,28 @@ export function SettingsPage({ state, refresh, flash, role, username = '', onDir
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                     <Select
-                      label="Fee slips per A4 page"
-                      value={draft.slipsPerPage ?? 3}
-                      onChange={(e) => update('slipsPerPage', Number(e.target.value))}
+                      label="Fee vouchers per A4 page"
+                      value={3}
+                      onChange={() => {
+                        update('slipsPerPage', 3)
+                        update('printLayoutVersion', 2)
+                      }}
                       options={[
-                        { value: 3, label: '3 slips per page (Landscape · default)' },
-                        { value: 2, label: '2 slips per page (Portrait)' },
-                        { value: 4, label: '4 slips per page (Portrait)' },
-                        { value: 6, label: '6 slips per page (Portrait)' },
+                        { value: 3, label: '3 vouchers per page (Landscape A4)' },
                       ]}
+                      helperText="Monthly fee slips and receipts always print 3 side-by-side on Landscape A4."
                     />
                     <Select
                       label="Result cards per A4 page"
-                      value={draft.resultCardsPerPage ?? 'auto'}
-                      onChange={(e) => update('resultCardsPerPage', e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
+                      value="auto"
+                      onChange={() => {
+                        update('resultCardsPerPage', 'auto')
+                        update('printLayoutVersion', 2)
+                      }}
                       options={[
-                        { value: 'auto', label: 'Auto by term (2 Landscape 1st/2nd, 1 Portrait Final)' },
-                        { value: 1, label: '1 card per page (Portrait)' },
-                        { value: 2, label: '2 cards per page (Landscape)' },
+                        { value: 'auto', label: '1st & 2nd Term: 2 Landscape · Final: 1 Portrait' },
                       ]}
+                      helperText="Automatically formats 1st & 2nd Term (2-up Landscape) and Final Term (1-up Portrait)."
                     />
                     <NumberField
                       id="input-fee-due-date-day"
@@ -11993,6 +11990,15 @@ function FeeRegisterPrint({ preview, state }) {
   )
 }
 
+function chunkPrintItems(items, perPage) {
+  const size = Math.max(1, Number(perPage) || 1)
+  const chunks = []
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size))
+  }
+  return chunks
+}
+
 export function PrintPreview({ preview, students: allStudents, state, month, onClose }) {
   const [forceReceipt, setForceReceipt] = useState(Boolean(preview?.isReceipt))
   const students = preview.students || []
@@ -12042,15 +12048,25 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
     : resolvedRows.filter(({ eligible }) => eligible)
   const recordCount = preview.type === 'vouchers' ? slips.length : students.length
 
-  const slipsPerPage = Number(state?.settings?.slipsPerPage) || 3
+  const hasModernPrint = Number(state?.settings?.printLayoutVersion || 0) >= 2
+  const slipsPerPage = preview.type === 'vouchers'
+    ? 3
+    : (hasModernPrint ? (Number(state?.settings?.slipsPerPage) || 3) : 3)
   const isFinalTerm = /final|annual/i.test(String(preview.term || preview.title || ''))
-  const rawCardsSetting = state?.settings?.resultCardsPerPage
+  const rawCardsSetting = hasModernPrint ? state?.settings?.resultCardsPerPage : 'auto'
   const resultCardsPerPage = rawCardsSetting === undefined || rawCardsSetting === null || rawCardsSetting === '' || rawCardsSetting === 'auto'
     ? (isFinalTerm ? 1 : 2)
     : Number(rawCardsSetting) || (isFinalTerm ? 1 : 2)
   const isLandscapePrint =
     (preview.type === 'vouchers' && slipsPerPage === 3)
     || (preview.type === 'results' && resultCardsPerPage === 2)
+  const slipPages = preview.type === 'vouchers' ? chunkPrintItems(slips, slipsPerPage) : []
+  const cardPages = preview.type === 'results' ? chunkPrintItems(students, resultCardsPerPage) : []
+  const pageCount = preview.type === 'vouchers'
+    ? slipPages.length
+    : preview.type === 'results'
+    ? cardPages.length
+    : 1
   const layoutSummary = preview.type === 'vouchers'
     ? `${preview.summary ? `${preview.summary} · ` : ''}${slipsPerPage === 3 ? 'Landscape A4 (3 slips/page)' : `Portrait A4 (${slipsPerPage} slips/page)`}`
     : preview.type === 'results'
@@ -12098,6 +12114,152 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
     )
   }
 
+  const renderPrintableSheets = (isPrintPortal = false) => (
+    <div
+      className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
+      data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
+      data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
+    >
+      {preview.type === 'vouchers' ? (
+        slips.length > 0 ? (
+          slipPages.map((pageSlips, pageIndex) => (
+            <div
+              key={`voucher-page-${pageIndex}`}
+              className={`print-page-sheet ${isLandscapePrint ? 'print-page-sheet--landscape' : 'print-page-sheet--portrait'} print-page-sheet--vouchers`}
+              data-page-number={pageIndex + 1}
+            >
+              <div className="print-page-grid print-page-grid--vouchers" data-cols={slipsPerPage === 3 ? 3 : 2}>
+                {pageSlips.map(({ student, bill }) => {
+                  const arrearsDetail = Number(bill.arrears || 0) > 0
+                    ? getStudentArrearsBreakdown(student, printMonth, {
+                        bills: state.bills || [],
+                        payments: state.payments || [],
+                        settings: effectiveSettings,
+                        advanceCredits: state.advanceCredits || [],
+                      }).summaryText
+                    : ''
+                  return (
+                    <FeeSlip
+                      key={student.id}
+                      student={student}
+                      bill={bill}
+                      settings={state.settings}
+                      month={printMonth}
+                      isReceipt={isReceiptMode}
+                      arrearsDetail={arrearsDetail}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+          ))
+        ) : !isPrintPortal ? (
+          <div className="p-8 text-center text-sm text-slate-600">
+            No eligible vouchers to print for {printMonth}. Everybody selected has already paid or has No Fee status.
+          </div>
+        ) : null
+      ) : preview.type === 'results' ? (
+        cardPages.map((pageStudents, pageIndex) => (
+          <div
+            key={`result-page-${pageIndex}`}
+            className={`print-page-sheet ${isLandscapePrint ? 'print-page-sheet--landscape' : 'print-page-sheet--portrait'} print-page-sheet--results`}
+            data-page-number={pageIndex + 1}
+          >
+            <div className="print-page-grid print-page-grid--results" data-cols={resultCardsPerPage}>
+              {pageStudents.map((student) => (
+                <ResultCard
+                  key={student.id}
+                  student={student}
+                  result={preview.results?.find((item) => item.id === student.id)}
+                  term={preview.term || preview.title}
+                  session={preview.session}
+                  settings={state.settings}
+                />
+              ))}
+            </div>
+          </div>
+        ))
+      ) : preview.type === 'gazette' ? (
+        <ResultGazette
+          results={preview.results || []}
+          term={preview.term || preview.title}
+          session={preview.session}
+          settings={state.settings}
+        />
+      ) : preview.type === 'fee-register' ? (
+        <FeeRegisterPrint preview={preview} state={state} />
+      ) : preview.type === 'arrears-report' ? (
+        <div className="print-report">
+          <img src={state.settings.logo || '/ams_logo.png'} alt="" />
+          <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
+          <h2>{preview.title}</h2>
+          <p>{preview.summary}</p>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Class / Reg. No.</th>
+                <th>Month-by-Month Arrears Breakdown</th>
+                <th style={{ textAlign: 'right' }}>Total Arrears</th>
+                <th style={{ textAlign: 'right' }}>Current + Arrears</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(preview.arrearsRows || []).map(({ student, acc, arrInfo }) => (
+                <tr key={student.id}>
+                  <td><strong>{student.name}</strong><br /><small>{student.fatherName}</small></td>
+                  <td>{student.className} · {student.regNo}</td>
+                  <td>
+                    {arrInfo.breakdown.map((b) => `${b.month}: ${formatMoney(b.unpaid)}`).join(' | ')}
+                  </td>
+                  <td style={{ textAlign: 'right' }}><strong>{formatMoney(arrInfo.totalArrears)}</strong></td>
+                  <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="print-report">
+          <img src={state.settings.logo || '/ams_logo.png'} alt="" />
+          <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
+          <h2>{preview.title}</h2>
+          <p>{preview.summary}</p>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Class</th>
+                <th>Reg. No.</th>
+                <th>Amount due</th>
+              </tr>
+            </thead>
+            <tbody>
+              {students.map((student) => {
+                const acc = resolveStudentMonthAccount({
+                  student,
+                  bills: state.bills || [],
+                  payments: state.payments || [],
+                  settings: effectiveSettings,
+                  month: printMonth,
+                  advanceCredits: state.advanceCredits || [],
+                })
+                return (
+                  <tr key={student.id}>
+                    <td>{student.name}</td>
+                    <td>{student.className}</td>
+                    <td>{student.regNo}</td>
+                    <td>{formatMoney(acc.remaining)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+
   const content = (
     <div className="modal-overlay print-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="print-preview-modal">
@@ -12116,123 +12278,9 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
             </button>
           </div>
         </div>
-        <div
-          className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
-          data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
-          data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
-        >
-          {preview.type === 'vouchers' ? (
-            slips.length > 0 ? (
-              slips.map(({ student, bill }) => {
-                const arrearsDetail = Number(bill.arrears || 0) > 0
-                  ? getStudentArrearsBreakdown(student, printMonth, {
-                      bills: state.bills || [],
-                      payments: state.payments || [],
-                      settings: effectiveSettings,
-                      advanceCredits: state.advanceCredits || [],
-                    }).summaryText
-                  : ''
-                return (
-                  <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} arrearsDetail={arrearsDetail} />
-                )
-              })
-            ) : (
-              <div className="p-8 text-center text-sm text-slate-600">
-                No eligible vouchers to print for {printMonth}. Everybody selected has already paid or has No Fee status.
-              </div>
-            )
-          ) : preview.type === 'results' ? (
-            students.map((student) => (
-              <ResultCard
-                key={student.id}
-                student={student}
-                result={preview.results?.find((item) => item.id === student.id)}
-                term={preview.term || preview.title}
-                session={preview.session}
-                settings={state.settings}
-              />
-            ))
-          ) : preview.type === 'gazette' ? (
-            <ResultGazette
-              results={preview.results || []}
-              term={preview.term || preview.title}
-              session={preview.session}
-              settings={state.settings}
-            />
-          ) : preview.type === 'fee-register' ? (
-            <FeeRegisterPrint preview={preview} state={state} />
-          ) : preview.type === 'arrears-report' ? (
-            <div className="print-report">
-              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
-              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
-              <h2>{preview.title}</h2>
-              <p>{preview.summary}</p>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Class / Reg. No.</th>
-                    <th>Month-by-Month Arrears Breakdown</th>
-                    <th style={{ textAlign: 'right' }}>Total Arrears</th>
-                    <th style={{ textAlign: 'right' }}>Current + Arrears</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(preview.arrearsRows || []).map(({ student, acc, arrInfo }) => (
-                    <tr key={student.id}>
-                      <td><strong>{student.name}</strong><br /><small>{student.fatherName}</small></td>
-                      <td>{student.className} · {student.regNo}</td>
-                      <td>
-                        {arrInfo.breakdown.map((b) => `${b.month}: ${formatMoney(b.unpaid)}`).join(' | ')}
-                      </td>
-                      <td style={{ textAlign: 'right' }}><strong>{formatMoney(arrInfo.totalArrears)}</strong></td>
-                      <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="print-report">
-              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
-              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
-              <h2>{preview.title}</h2>
-              <p>{preview.summary}</p>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Class</th>
-                    <th>Reg. No.</th>
-                    <th>Amount due</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {students.map((student) => {
-                    const acc = resolveStudentMonthAccount({
-                      student,
-                      bills: state.bills || [],
-                      payments: state.payments || [],
-                      settings: effectiveSettings,
-                      month: printMonth,
-                      advanceCredits: state.advanceCredits || [],
-                    })
-                    return (
-                      <tr key={student.id}>
-                        <td>{student.name}</td>
-                        <td>{student.className}</td>
-                        <td>{student.regNo}</td>
-                        <td>{formatMoney(acc.remaining)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        {renderPrintableSheets(false)}
         <div className="print-footer">
-          <span>Page preview · {recordCount} record{recordCount === 1 ? '' : 's'}</span>
+          <span>Page preview · {recordCount} record{recordCount === 1 ? '' : 's'} · {pageCount} page{pageCount === 1 ? '' : 's'}</span>
           <button className="secondary-button" onClick={onClose}>Done</button>
         </div>
       </section>
@@ -12252,115 +12300,7 @@ export function PrintPreview({ preview, students: allStudents, state, month, onC
               ? '@page { size: A4 landscape; margin: 5mm; }'
               : '@page { size: A4 portrait; margin: 6mm; }'}
           </style>
-          <div
-            className={`print-preview-content ${preview.type === 'vouchers' ? 'voucher-sheet' : ''} ${preview.type === 'results' ? 'result-card-sheet' : ''}`}
-            data-slips={preview.type === 'vouchers' ? slipsPerPage : undefined}
-            data-cards={preview.type === 'results' ? resultCardsPerPage : undefined}
-          >
-          {preview.type === 'vouchers' ? (
-            slips.map(({ student, bill }) => {
-              const arrearsDetail = Number(bill.arrears || 0) > 0
-                ? getStudentArrearsBreakdown(student, printMonth, {
-                    bills: state.bills || [],
-                    payments: state.payments || [],
-                    settings: effectiveSettings,
-                    advanceCredits: state.advanceCredits || [],
-                  }).summaryText
-                : ''
-              return (
-                <FeeSlip key={student.id} student={student} bill={bill} settings={state.settings} month={printMonth} isReceipt={isReceiptMode} arrearsDetail={arrearsDetail} />
-              )
-            })
-          ) : preview.type === 'results' ? (
-            students.map((student) => (
-              <ResultCard
-                key={student.id}
-                student={student}
-                result={preview.results?.find((item) => item.id === student.id)}
-                term={preview.term || preview.title}
-                session={preview.session}
-                settings={state.settings}
-              />
-            ))
-          ) : preview.type === 'gazette' ? (
-            <ResultGazette
-              results={preview.results || []}
-              term={preview.term || preview.title}
-              session={preview.session}
-              settings={state.settings}
-            />
-          ) : preview.type === 'fee-register' ? (
-            <FeeRegisterPrint preview={preview} state={state} />
-          ) : preview.type === 'arrears-report' ? (
-            <div className="print-report">
-              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
-              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
-              <h2>{preview.title}</h2>
-              <p>{preview.summary}</p>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Class / Reg. No.</th>
-                    <th>Month-by-Month Arrears Breakdown</th>
-                    <th style={{ textAlign: 'right' }}>Total Arrears</th>
-                    <th style={{ textAlign: 'right' }}>Current + Arrears</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(preview.arrearsRows || []).map(({ student, acc, arrInfo }) => (
-                    <tr key={student.id}>
-                      <td><strong>{student.name}</strong><br /><small>{student.fatherName}</small></td>
-                      <td>{student.className} · {student.regNo}</td>
-                      <td>
-                        {arrInfo.breakdown.map((b) => `${b.month}: ${formatMoney(b.unpaid)}`).join(' | ')}
-                      </td>
-                      <td style={{ textAlign: 'right' }}><strong>{formatMoney(arrInfo.totalArrears)}</strong></td>
-                      <td style={{ textAlign: 'right' }}>{formatMoney(acc.totalPayable)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="print-report">
-              <img src={state.settings.logo || '/ams_logo.png'} alt="" />
-              <h1>{state.settings.schoolHeaderText || state.settings.schoolName || 'AMS Model School'}</h1>
-              <h2>{preview.title}</h2>
-              <p>{preview.summary}</p>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Student</th>
-                    <th>Class</th>
-                    <th>Reg. No.</th>
-                    <th>Amount due</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {students.map((student) => {
-                    const acc = resolveStudentMonthAccount({
-                      student,
-                      bills: state.bills || [],
-                      payments: state.payments || [],
-                      settings: effectiveSettings,
-                      month: printMonth,
-                      advanceCredits: state.advanceCredits || [],
-                    })
-                    return (
-                      <tr key={student.id}>
-                        <td>{student.name}</td>
-                        <td>{student.className}</td>
-                        <td>{student.regNo}</td>
-                        <td>{formatMoney(acc.remaining)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-          </div>
+          {renderPrintableSheets(true)}
         </>,
         printRoot
       )}
@@ -12410,68 +12350,78 @@ export function FeeSlip({ student, bill, settings, month, isReceipt = false, arr
 
   return (
     <article className="fee-slip">
-      <div className="slip-header">
-        <img src={settings.logo || '/ams_logo.png'} alt="" />
-        <div>
-          <strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong>
-          <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'}</b>
+      <div className="slip-top-zone">
+        <div className="slip-header">
+          <img src={settings.logo || '/ams_logo.png'} alt="" />
+          <div>
+            <strong>{settings.schoolHeaderText || settings.schoolName || 'AMS MODEL SCHOOL'}</strong>
+            <b>{isReceipt ? 'Fee Receipt' : 'Fee Slip'}</b>
+          </div>
         </div>
-      </div>
-      <div className="slip-meta">
-        <span>Receipt No. {bill.receiptNo || 'Pending'}</span>
-        <span>
-          <span>Due Date: {dueDate}</span>
-          <span>Print Date: {printDate}</span>
-        </span>
-      </div>
-      <h2>{student.name}</h2>
-      <div className="slip-details">
-        <span>Father Name:<strong>{student.fatherName}</strong></span>
-        <span>Class:<strong>{student.className}</strong></span>
-      </div>
-      <table>
-        <tbody>
-          <tr>
-            <td>
-              <span>1. Arrears</span>
-              {arrears > 0 && (arrearsDetail || bill.arrearsDetail) && (
-                <div style={{ fontSize: '8.5px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
-                  {arrearsDetail || bill.arrearsDetail}
-                </div>
-              )}
-            </td>
-            <td>{formatMoney(arrears)}</td>
-          </tr>
-          <tr><td>2. Monthly Fee</td><td>{formatMoney(monthlyFee)}</td></tr>
-          <tr><td>3. Exam Fee</td><td>{formatMoney(examFee)}</td></tr>
-          <tr><td>4. Paper Fund</td><td>{formatMoney(paperFund)}</td></tr>
-          {otherCharges > 0 && (
-            <tr><td>5. Other Charges</td><td>{formatMoney(otherCharges)}</td></tr>
-          )}
-          {advanceCredit > 0 && (
-            <tr><td>Advance Credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
-          )}
-          <tr className="slip-total"><td>Total Amount</td><td>{formatMoney(totalPayable)}</td></tr>
-          <tr className="slip-received">
-            <td>Received Amount</td>
-            <td>{showPaidValues ? formatMoney(received) : 'Rs.'}</td>
-          </tr>
-          <tr className={`slip-total ${showPaidValues && remaining === 0 ? 'slip-paid-full' : 'slip-remaining'}`}>
-            <td>{isReceipt && remaining === 0 ? 'Remaining Amount (Paid in full)' : 'Remaining Amount'}</td>
-            <td>{showPaidValues ? formatMoney(remaining) : 'Rs.'}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div className="slip-signatures">
-        <span>Signature: ______________________</span>
-        <span>Received on: ___________________</span>
-      </div>
-      {settings.showUrduSlipNote !== false && (
-        <div className="urdu-note-block">
-          <strong className="urdu-note-heading">نوٹ</strong>
-          <p className="urdu-note">{urduNoteText}</p>
+        <div className="slip-meta">
+          <span>Receipt No. {bill.receiptNo || 'Pending'}</span>
+          <span>
+            <span>Due Date: {dueDate}</span>
+            <span>Print Date: {printDate}</span>
+          </span>
         </div>
-      )}
+        <h2>{student.name}</h2>
+        <div className="slip-details">
+          <span>Father Name:<strong>{student.fatherName}</strong></span>
+          <span>Class:<strong>{student.className}</strong></span>
+        </div>
+        <table>
+          <tbody>
+            <tr>
+              <td>
+                <span>1. Arrears</span>
+                {arrears > 0 && (arrearsDetail || bill.arrearsDetail) && (
+                  <div style={{ fontSize: '8.5px', color: '#991b1b', fontWeight: 600, marginTop: '1px' }}>
+                    {arrearsDetail || bill.arrearsDetail}
+                  </div>
+                )}
+              </td>
+              <td>{formatMoney(arrears)}</td>
+            </tr>
+            <tr><td>2. Monthly Fee</td><td>{formatMoney(monthlyFee)}</td></tr>
+            <tr><td>3. Exam Fee</td><td>{formatMoney(examFee)}</td></tr>
+            <tr><td>4. Paper Fund</td><td>{formatMoney(paperFund)}</td></tr>
+            {otherCharges > 0 && (
+              <tr><td>5. Other Charges</td><td>{formatMoney(otherCharges)}</td></tr>
+            )}
+            {advanceCredit > 0 && (
+              <tr><td>Advance Credit</td><td>-{formatMoney(advanceCredit)}</td></tr>
+            )}
+            <tr className="slip-total"><td>Total Amount</td><td>{formatMoney(totalPayable)}</td></tr>
+            <tr className="slip-received">
+              <td>Received Amount</td>
+              <td>{showPaidValues ? formatMoney(received) : 'Rs.'}</td>
+            </tr>
+            <tr className={`slip-total ${showPaidValues && remaining === 0 ? 'slip-paid-full' : 'slip-remaining'}`}>
+              <td>{isReceipt && remaining === 0 ? 'Remaining Amount (Paid in full)' : 'Remaining Amount'}</td>
+              <td>{showPaidValues ? formatMoney(remaining) : 'Rs.'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="slip-bottom-zone">
+        <div className="slip-signatures">
+          <div className="slip-sign-row">
+            <span>Signature:</span>
+            <span className="slip-sign-line" aria-hidden="true" />
+          </div>
+          <div className="slip-sign-row">
+            <span>Received on:</span>
+            <span className="slip-sign-line" aria-hidden="true" />
+          </div>
+        </div>
+        {settings.showUrduSlipNote !== false && (
+          <div className="urdu-note-block">
+            <strong className="urdu-note-heading">نوٹ</strong>
+            <p className="urdu-note">{urduNoteText}</p>
+          </div>
+        )}
+      </div>
     </article>
   )
 }
@@ -12533,11 +12483,15 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
   const schoolPhone = settings.schoolPhone || '0342 1644127 - 0311 6699127'
   const schoolEmail = settings.schoolEmail || 'mazharqayyumsial@gmail.com'
   const schoolAddress = settings.schoolAddress || 'ADDA LONA MOR, CHINIOT'
+  const gradeBands = [...(settings.grades || DEFAULT_SETTINGS.grades)]
+    .filter((g) => g && g.grade)
+    .sort((a, b) => Number(b.minimum || 0) - Number(a.minimum || 0))
+  const secondLowestMin = gradeBands.length >= 2 ? Number(gradeBands[gradeBands.length - 2]?.minimum || 40) : 40
 
   return (
     <article className="result-card-print">
       <div className="rc-inner-frame">
-        <div>
+        <div className="rc-top-zone">
           <div className="rc-banner-top">{tagline}</div>
 
           <div className="rc-header-grid">
@@ -12570,53 +12524,59 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
               <div className="rc-class-bar">CLASS : {student.className}</div>
             </div>
           </div>
+        </div>
 
+        <div className="rc-main-body">
           <div className="rc-term-block">
             <div className="rc-term-pill">{[termLabel, sessionText].filter(Boolean).join(' ')}</div>
             <h1 className="rc-report-title">STUDENT RESULT REPORT</h1>
           </div>
 
-          <div className="rc-summary-row">
-            <div className="rc-summary-emblem">
-              <svg viewBox="0 0 150 96" aria-hidden="true">
-                <path d="M22 10 L22 76 L114 76" fill="none" stroke="#b91c1c" strokeWidth="2.2" />
-                <polygon points="28,12 31,19 38,19 32,23 34,30 28,26 22,30 24,23 18,19 25,19" fill="#ffffff" stroke="#b45309" strokeWidth="1.2" />
-                <polygon points="23,31 28,42 40,42 30,49 34,60 23,53 12,60 16,49 6,42 18,42" fill="#0f766e" stroke="#0f2964" strokeWidth="1" />
-                <polygon points="39,34 42,40 48,40 43,44 45,50 39,46 33,50 35,44 30,40 36,40" fill="#0f766e" />
-                <polygon points="26,56 29,63 36,63 30,67 32,74 26,70 20,74 22,67 16,63 23,63" fill="#ffffff" stroke="#0f2964" strokeWidth="1.2" />
-                <polygon points="48,54 51,61 58,61 52,65 54,72 48,68 42,72 44,65 38,61 45,61" fill="#0f766e" />
-                <polygon points="62,64 66,73 76,73 68,79 71,88 62,82 53,88 56,79 48,73 58,73" fill="#0f766e" />
-                <polygon points="82,58 84,64 90,64 85,68 87,74 82,70 77,74 79,68 74,64 80,64" fill="#d97706" />
-                <polygon points="106,66 109,73 116,73 110,77 112,84 106,80 100,84 102,77 96,73 103,73" fill="#ffffff" stroke="#b91c1c" strokeWidth="1.1" />
-                <text x="86" y="34" textAnchor="middle" fontSize="14.5" fontWeight="900" fill="#0f2964" textDecoration="underline" fontFamily="Georgia, serif">RESULT</text>
-                <text x="86" y="54" textAnchor="middle" fontSize="14.5" fontWeight="900" fill="#0f2964" textDecoration="underline" fontFamily="Georgia, serif">SUMMARY</text>
-              </svg>
-            </div>
+          <div className="rc-summary-card">
+            <div className="rc-summary-row">
+              <div className="rc-summary-emblem">
+                <svg viewBox="0 0 36 74" className="rc-crest-stars" aria-hidden="true">
+                  <path d="M18 6 L18 66" fill="none" stroke="#b91c1c" strokeWidth="2" />
+                  <polygon points="18,6 21,13 28,13 22,17 24,24 18,20 12,24 14,17 8,13 15,13" fill="#ffffff" stroke="#d97706" strokeWidth="1.2" />
+                  <polygon points="18,27 22,36 32,36 24,42 27,51 18,45 9,51 12,42 4,36 14,36" fill="#0f766e" stroke="#0f2964" strokeWidth="1" />
+                  <polygon points="18,53 21,60 28,60 22,64 24,71 18,67 12,71 14,64 8,60 15,60" fill="#ffffff" stroke="#0f2964" strokeWidth="1.2" />
+                </svg>
+                <div className="rc-summary-heading">
+                  <span>RESULT</span>
+                  <span>SUMMARY</span>
+                  <div className="rc-heading-stars" aria-hidden="true">
+                    <span className="rc-hs-teal">★</span>
+                    <span className="rc-hs-gold">★</span>
+                    <span className="rc-hs-red">★</span>
+                  </div>
+                </div>
+              </div>
 
-            <table className="rc-summary-table">
-              <tbody>
-                <tr>
-                  <td><span className="rc-chev">➢</span>MARKS:</td>
-                  <td><span className="rc-star">★</span>{result?.total || 0} / {result?.maximum || 0}</td>
-                </tr>
-                <tr>
-                  <td><span className="rc-chev">➢</span>PERCENTAGE:</td>
-                  <td><span className="rc-star">★</span>{formatResultPct(result?.percentage)}</td>
-                </tr>
-                <tr>
-                  <td><span className="rc-chev">➢</span>POSITION</td>
-                  <td><span className="rc-star">★</span>{getOrdinalPosition(result?.position)}</td>
-                </tr>
-                <tr>
-                  <td><span className="rc-chev">➢</span>REMARKS:</td>
-                  <td><span className="rc-star">★</span>{getResultRemarks(result)}</td>
-                </tr>
-                <tr>
-                  <td><span className="rc-chev">➢</span>PROMOTED TO:</td>
-                  <td><span className="rc-star">★</span>{promotedTo}</td>
-                </tr>
-              </tbody>
-            </table>
+              <table className="rc-summary-table">
+                <tbody>
+                  <tr>
+                    <td><span className="rc-chev">➢</span>MARKS:</td>
+                    <td><span className="rc-star">★</span>{result?.total || 0} / {result?.maximum || 0}</td>
+                  </tr>
+                  <tr>
+                    <td><span className="rc-chev">➢</span>PERCENTAGE:</td>
+                    <td><span className="rc-star">★</span>{formatResultPct(result?.percentage)}</td>
+                  </tr>
+                  <tr>
+                    <td><span className="rc-chev">➢</span>POSITION</td>
+                    <td><span className="rc-star">★</span>{getOrdinalPosition(result?.position)}</td>
+                  </tr>
+                  <tr>
+                    <td><span className="rc-chev">➢</span>REMARKS:</td>
+                    <td><span className="rc-star">★</span>{getResultRemarks(result)}</td>
+                  </tr>
+                  <tr>
+                    <td><span className="rc-chev">➢</span>PROMOTED TO:</td>
+                    <td><span className="rc-star">★</span>{promotedTo}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="rc-marks-section">
@@ -12705,9 +12665,23 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
               </tfoot>
             </table>
           </div>
+
+          {gradeBands.length > 0 && (
+            <div className="rc-grade-strip">
+              <span className="rc-grade-strip-label">GRADING SCALE</span>
+              <span className="rc-grade-strip-items">
+                {gradeBands.map((band) => (
+                  <span key={band.grade} className="rc-grade-chip">
+                    <strong>{band.grade}</strong>{' '}
+                    {Number(band.minimum || 0) > 0 ? `${band.minimum}%+` : `<${secondLowestMin}%`}
+                  </span>
+                ))}
+              </span>
+            </div>
+          )}
         </div>
 
-        <div>
+        <div className="rc-bottom-zone">
           <div className="rc-footer-box">
             <div className="rc-contact-col">
               <div className="rc-contact-line">
@@ -12719,7 +12693,7 @@ function ResultCard({ student, result, term, session, settings = DEFAULT_SETTING
                 <span>{adminName}</span>
               </div>
               <div className="rc-contact-line">
-                <Phone size={12} style={{ color: '#15803d', flexShrink: 0 }} />
+                <Phone size={12} style={{ color: '#0f766e', flexShrink: 0 }} />
                 <span>{schoolPhone}</span>
               </div>
               <div className="rc-contact-line">
